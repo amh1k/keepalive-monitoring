@@ -1,43 +1,84 @@
-# Keepalive
+<p align="center">
+  <img src="./docs/brand/ka-logo.svg" alt="KA - Keepalive" width="560">
+</p>
 
-Keepalive is a self-hosted uptime monitor for HTTP services. It runs scheduled
-checks in background workers, records response times and outages, inspects TLS
-certificates, and presents the results in a React dashboard.
+<h1 align="center">Know when your services stop breathing.</h1>
 
-![Keepalive dashboard](./docs/images/260625_23h30m10s_screenshot.png)
+<p align="center">
+  A self-hosted uptime monitor for scheduled HTTP checks, incident tracking,<br>
+  TLS visibility, latency trends, and Discord alerts.
+</p>
 
-## What it does
+<p align="center">
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=111">
+  <img alt="Express 5" src="https://img.shields.io/badge/Express-5-EEE?style=flat-square&logo=express&logoColor=111">
+  <img alt="BullMQ" src="https://img.shields.io/badge/Jobs-BullMQ-EA5A0C?style=flat-square">
+  <img alt="PostgreSQL 15" src="https://img.shields.io/badge/PostgreSQL-15-4169E1?style=flat-square&logo=postgresql&logoColor=white">
+  <img alt="Redis 7" src="https://img.shields.io/badge/Redis-7-DC382D?style=flat-square&logo=redis&logoColor=white">
+</p>
 
-- Runs HTTP checks on a configurable schedule
-- Marks a monitor as down after a configurable number of consecutive failures
-- Opens incidents when a service goes down and resolves them when it recovers
-- Records response time, status code, and check history
-- Detects unusual latency using a rolling z-score
-- Reads certificate validity, issuer, and expiration for HTTPS targets
-- Sends down and recovery alerts to Discord webhooks
-- Uses access and refresh tokens stored in HTTP-only cookies
+<p align="center">
+  <a href="#features">Features</a> &nbsp;·&nbsp;
+  <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Run locally</a> &nbsp;·&nbsp;
+  <a href="#testing">Testing</a> &nbsp;·&nbsp;
+  <a href="./deployment_guide.md">Deploy</a> &nbsp;·&nbsp;
+  <a href="./next_level_roadmap.md">Roadmap</a>
+</p>
 
-## Screenshots
+---
+
+![Keepalive dashboard showing monitor health, latency, uptime, and alerts](./docs/images/260625_23h30m10s_screenshot.png)
+
+## Why Keepalive?
+
+Keepalive keeps monitoring work out of the HTTP request path. Creating a
+monitor schedules a repeatable BullMQ job; workers perform checks, persist the
+result, transition monitor state, manage incidents, and enqueue notifications.
+The dashboard automatically refreshes status, uptime, alerts, and 24-hour
+latency data.
+
+## Features
+
+| Capability | What is implemented |
+| --- | --- |
+| Scheduled checks | Repeatable HTTP `GET` checks with configurable interval and failure threshold |
+| State tracking | `PENDING`, `UP`, and `DOWN` states based on consecutive check results |
+| Incident lifecycle | Opens an incident when a threshold is reached and resolves it on recovery |
+| Check history | Stores status code, latency, error details, timestamp, and anomaly state |
+| Latency analysis | Calculates a rolling z-score from recent successful, non-anomalous checks |
+| TLS visibility | Stores certificate validity, issuer, expiration date, and latest inspection time |
+| Dashboard | Monitor totals, current states, recent alerts, uptime percentages, and 24-hour latency trends |
+| Notifications | Discord webhook alerts for down, recovery, and latency-anomaly events |
+| Authentication | JWT access and refresh tokens stored in HTTP-only cookies |
+| API protection | Zod request validation, CORS, and Redis-backed request rate limiting |
+
+An HTTP response from `200` through `399` is considered available. Certificates
+expiring in fewer than 30 days are marked `EXPIRING_SOON`. Anomaly detection
+starts after three baseline samples, uses up to ten recent checks, and marks a
+result anomalous when its z-score is greater than `3`.
+
+## Screens
 
 <table>
   <tr>
     <td width="50%">
-      <img src="./docs/images/260625_23h30m10s_screenshot.png" alt="Dashboard with uptime statistics and latency history" width="100%">
-      <p align="center"><sub>Dashboard</sub></p>
+      <img src="./docs/images/260625_23h30m10s_screenshot.png" alt="Keepalive dashboard">
+      <p align="center"><sub>Health overview, latency trends, uptime, and alerts</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/images/260625_23h29m38s_screenshot.png" alt="Monitor list with status and certificate information" width="100%">
-      <p align="center"><sub>Monitors</sub></p>
+      <img src="./docs/images/260625_23h29m38s_screenshot.png" alt="Keepalive monitor list">
+      <p align="center"><sub>Monitor state, recent latency, failures, and TLS status</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="./docs/images/260625_23h29m23s_screenshot.png" alt="Notification channel settings" width="100%">
-      <p align="center"><sub>Notification settings</sub></p>
+      <img src="./docs/images/260625_23h29m23s_screenshot.png" alt="Keepalive notification settings">
+      <p align="center"><sub>Notification channel configuration</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/images/260625_23h30m30s_screenshot.png" alt="Keepalive login page" width="100%">
-      <p align="center"><sub>Authentication</sub></p>
+      <img src="./docs/images/260625_23h30m30s_screenshot.png" alt="Keepalive authentication screen">
+      <p align="center"><sub>Cookie-based authentication</sub></p>
     </td>
   </tr>
 </table>
@@ -45,55 +86,62 @@ certificates, and presents the results in a React dashboard.
 ## Architecture
 
 ```text
-React client
-    |
-    | HTTP
-    v
-Express API --------> PostgreSQL
-    |
-    | schedules jobs
-    v
-Redis / BullMQ
-    |
-    +--> monitor worker ------> target services
-    |
-    +--> notification worker -> Discord
+Browser
+  |
+  v
+React 19 + Vite
+  |
+  | /api/v1
+  v
+Express 5 API ----------------------> PostgreSQL 15
+  |
+  | schedules jobs                       ^
+  v                                      |
+Redis 7 / BullMQ                         |
+  |                                      |
+  +-- monitor-pings worker --------------+
+  |      |-- HTTP availability
+  |      |-- TLS certificate inspection
+  |      |-- latency anomaly detection
+  |      `-- incident state transitions
+  |
+  `-- notification-pings worker --------> Discord webhooks
 ```
 
-The API and both workers currently start in the same Node.js process. BullMQ
-keeps check execution outside the request path and makes it possible to split
-the workers into separate processes later.
+The project uses two queues and two worker processors. In the current runtime,
+the API imports both workers and all three run in one Node.js process. The queue
+boundary keeps check execution asynchronous, but this repository does not yet
+deploy independently scaled or geographically distributed workers.
 
-| Area | Technology |
+| Layer | Stack |
 | --- | --- |
-| Frontend | React 19, Vite, TanStack Query, Recharts |
-| API | Express 5, TypeScript, Zod |
-| Database | PostgreSQL 15, Prisma |
-| Jobs | BullMQ, Redis |
-| Authentication | JWT access and refresh tokens |
-| Tests | Vitest, Supertest |
+| Web | React 19, Vite 8, React Router, TanStack Query, Recharts |
+| API | Node.js, Express 5, TypeScript, Zod |
+| Data | PostgreSQL 15, Prisma 7 |
+| Jobs | BullMQ 5, Redis 7 |
+| Auth | JWT, bcrypt, HTTP-only cookies |
+| Tests | Vitest, Supertest, Prisma mocks |
 
-## Local setup
+## Quick Start
 
 ### Requirements
 
 - Node.js 20 or newer
 - npm
-- Docker with Docker Compose
+- Docker Engine with Docker Compose
 
-### 1. Clone and install
+### 1. Install
 
 ```bash
 git clone https://github.com/amh1k/keepalive-monitoring.git
 cd keepalive-monitoring
-
-npm install
-npm --prefix monitoring-frontend install
+npm ci
+npm --prefix monitoring-frontend ci
 ```
 
-### 2. Configure the environment
+### 2. Configure
 
-Create `.env` in the project root:
+Create `.env` in the repository root:
 
 ```env
 DATABASE_URL="postgresql://user:password@localhost:5433/keepalive?schema=public"
@@ -111,23 +159,20 @@ PORT=3000
 FRONTEND_URL="http://localhost:5173"
 ```
 
-Generate each token secret with:
+Generate each JWT secret independently:
 
 ```bash
 node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
 ```
 
-Do not commit `.env`. It is already excluded by `.gitignore`.
-
-### 3. Start PostgreSQL and Redis
+### 3. Start dependencies
 
 ```bash
 docker compose up -d
 ```
 
-PostgreSQL is exposed on `localhost:5433` because port `5432` is commonly used
-by local PostgreSQL installations. Redis is exposed on `localhost:6379`.
-Database files are stored in a named Docker volume.
+The development Compose file exposes PostgreSQL on `localhost:5433` and Redis
+on `localhost:6379`. PostgreSQL data is retained in a named Docker volume.
 
 ### 4. Prepare the database
 
@@ -136,153 +181,112 @@ npx prisma migrate dev
 npx prisma generate
 ```
 
-`prisma migrate dev` applies the migrations in `prisma/migrations` to the local
-database. `prisma generate` creates the typed Prisma client used by the API.
+### 5. Run the application
 
-### 5. Start the application
-
-Run the backend and frontend in separate terminals.
-
-Backend:
+Start the API and workers:
 
 ```bash
-npx tsx watch src/index.ts
+npm run dev
 ```
 
-Frontend:
+In a second terminal, start the dashboard:
 
 ```bash
 npm --prefix monitoring-frontend run dev
 ```
 
-Open [http://localhost:5173](http://localhost:5173). The API runs on
-[http://localhost:3000](http://localhost:3000), and its health endpoint is
-[http://localhost:3000/health](http://localhost:3000/health).
+Open [http://localhost:5173](http://localhost:5173). The API is available at
+`http://localhost:3000`, with a Redis-aware health check at
+`http://localhost:3000/health`. There is no seeded account; register through
+the application.
 
-There is no seeded account. Create one from the registration page.
+## Production Build
 
-## Everyday development
-
-Once dependencies and migrations are installed, the usual startup sequence is:
-
-```bash
-docker compose up -d
-```
-
-Then start the backend and frontend:
+Build the backend and generate the Prisma client:
 
 ```bash
-npx tsx watch src/index.ts
+npm run build
 ```
+
+Build the frontend:
 
 ```bash
-npm --prefix monitoring-frontend run dev
+npm --prefix monitoring-frontend run build
 ```
 
-When you pull a branch that contains new migrations, run:
+Apply committed migrations in production with:
 
 ```bash
-npx prisma migrate dev
-npx prisma generate
+npx prisma migrate deploy
 ```
 
-To stop the infrastructure:
+Start the compiled backend with:
 
 ```bash
-docker compose down
+npm start
 ```
 
-This leaves the PostgreSQL volume intact. Use `docker compose down -v` only
-when you intentionally want to delete the local database.
+For a complete Debian 13 GCP VM setup with systemd, Nginx, HTTPS, private
+PostgreSQL/Redis containers, backups, and update procedures, follow the
+[deployment guide](./deployment_guide.md).
 
-## How monitoring works
+> [!IMPORTANT]
+> Before exposing registration to untrusted users, add SSRF protection for
+> monitor targets. URL syntax validation alone does not prevent requests to
+> localhost, private networks, or cloud metadata services. Also apply the
+> logout-cookie correction documented in the deployment guide.
 
-Creating a monitor adds a repeatable BullMQ job. On each run, the monitor worker:
+## Testing
 
-1. Sends an HTTP request to the configured URL.
-2. Records the response status, latency, and error details.
-3. Checks the TLS certificate when the URL uses HTTPS.
-4. Compares successful response times with the recent latency baseline.
-5. Updates the monitor state and consecutive failure count.
-6. Opens or resolves an incident when the state changes.
-7. Queues a notification for relevant events.
-
-A target is treated as available when it returns a status from `200` through
-`399`. Monitor intervals can be set from 30 seconds to one hour in the
-dashboard.
-
-### Latency anomaly detection
-
-The anomaly detector uses up to ten recent successful, non-anomalous checks as
-its baseline. Once at least three baseline samples exist, it calculates:
-
-```text
-z = (current latency - mean latency) / standard deviation
-```
-
-A result greater than `3` is stored as an anomaly. Previous anomalies are
-excluded from the baseline so a spike does not distort later comparisons.
-
-### TLS certificate checks
-
-HTTPS monitors store:
-
-- Certificate status
-- Expiration date
-- Issuer
-- Time of the latest certificate check
-
-Certificates expiring within 30 days are marked as `EXPIRING_SOON`.
-
-## Project layout
-
-```text
-.
-├── src/
-│   ├── controllers/       HTTP request handlers
-│   ├── lib/               Prisma, Redis, HTTP, and TLS clients
-│   ├── middleware/        Authentication and validation middleware
-│   ├── queues/            BullMQ queue definitions
-│   ├── routes/            API routes
-│   ├── services/          Monitoring and anomaly logic
-│   └── workers/           Monitor and notification processors
-├── monitoring-frontend/   React application
-├── prisma/
-│   ├── migrations/        Database migration history
-│   └── schema.prisma      Database schema
-├── tests/                 Unit, integration, and end-to-end tests
-├── docker-compose.yaml    Local PostgreSQL and Redis services
-└── prisma.config.ts       Prisma CLI configuration
-```
-
-## Tests
-
-Run the unit test suite:
+The repository contains unit, integration, and end-to-end Vitest suites.
 
 ```bash
+# Unit tests
 npm run test:unit
-```
 
-Run integration tests:
-
-```bash
+# Integration tests (requires .env.test and test infrastructure)
 npm run test:integration
-```
 
-Run Vitest in watch mode:
-
-```bash
+# Watch mode
 npm test
 ```
 
-Integration tests use `.env.test` and expect their test database to be
-available. Do not point `.env.test` at a database containing data you need.
+Never point `.env.test` at a database containing data you need. Integration and
+end-to-end setup removes test records.
 
-## Current limitations
+## Project Layout
 
-- Discord is the only notification transport implemented by the worker.
-  Slack, email, and generic webhook options are visible in the interface but
-  do not yet deliver messages.
-- The API and workers share one process in development.
-- Monitor requests currently use `GET`, even though the data model includes a
-  method field.
+```text
+.
+├── docs/                    Brand assets and screenshots
+├── monitoring-frontend/     React/Vite dashboard
+├── prisma/                  Schema and migration history
+├── src/
+│   ├── controllers/         HTTP handlers
+│   ├── lib/                 Prisma, Redis, HTTP, and TLS clients
+│   ├── middleware/          Authentication and validation
+│   ├── queues/              BullMQ queue definitions
+│   ├── routes/              Express API routes
+│   ├── services/            Monitor and anomaly logic
+│   └── workers/             Monitor and notification processors
+├── tests/                   Unit, integration, and end-to-end tests
+├── deployment_guide.md      Debian/GCP production runbook
+└── next_level_roadmap.md    Production and product roadmap
+```
+
+## Current Scope
+
+- Discord is the only notification transport implemented by the worker. Slack,
+  email, and generic webhook choices are visible in the interface but do not
+  currently deliver messages.
+- Monitor execution currently uses HTTP `GET`; the database method field is not
+  yet wired into the worker.
+- Monitor creation and listing are implemented; edit, pause, delete, and full
+  history management are roadmap work.
+- API and workers run in one process; independently deployed workers are
+  roadmap work.
+- Raw check history has no automated retention policy yet.
+
+See [next_level_roadmap.md](./next_level_roadmap.md) for the prioritized path to
+SSRF hardening, isolated workers, queue retries, observability, data retention,
+multi-region probes, status pages, and SLO reporting.

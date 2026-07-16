@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 260" role="img" aria-labelledby="title desc">
+  <title id="title">KA - Keepalive</title>
+  <desc id="desc">A KA monogram crossed by an uptime heartbeat line.</desc>
+  <defs>
+    <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#292826"/>
+      <stop offset="1" stop-color="#171817"/>
+    </linearGradient>
+    <linearGradient id="signal" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#e05a0c"/>
+      <stop offset="0.52" stop-color="#eba20e"/>
+      <stop offset="1" stop-color="#bdcc18"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="8" stdDeviation="7" flood-color="#0b0c0b" flood-opacity="0.65"/>
+    </filter>
+  </defs>
+
+  <rect x="7" y="7" width="706" height="246" rx="28" fill="url(#panel)" stroke="#4c4a44" stroke-width="2"/>
+  <path d="M34 43H178M542 43H686M34 217H178M542 217H686" stroke="#706b5e" stroke-width="2"/>
+
+  <g filter="url(#shadow)">
+    <rect x="218" y="32" width="284" height="178" rx="24" fill="#222321" stroke="#eba20e" stroke-width="3"/>
+    <path d="M267 68V174M267 129L334 68M267 126L339 174" fill="none" stroke="#f7e8b7" stroke-linecap="square" stroke-linejoin="miter" stroke-width="22"/>
+    <path d="M371 174L414 68L457 174M389 132H439" fill="none" stroke="#f7e8b7" stroke-linecap="square" stroke-linejoin="miter" stroke-width="22"/>
+  </g>
+
+  <path d="M72 147H202L220 147L236 114L253 181L273 147H317L335 147L349 128L367 162L384 147H648"
+        fill="none" stroke="#171817" stroke-linecap="round" stroke-linejoin="round" stroke-width="10" opacity="0.8"/>
+  <path d="M72 147H202L220 147L236 114L253 181L273 147H317L335 147L349 128L367 162L384 147H648"
+        fill="none" stroke="url(#signal)" stroke-linecap="round" stroke-linejoin="round" stroke-width="5"/>
+
+  <circle cx="72" cy="147" r="7" fill="#e05a0c"/>
+  <circle cx="648" cy="147" r="7" fill="#bdcc18"/>
+  <text x="360" y="235" fill="#d8cda9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" font-weight="700" letter-spacing="7" text-anchor="middle">KEEPALIVE</text>
+</svg>

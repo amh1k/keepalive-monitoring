@@ -96,7 +96,8 @@ docker compose version
 If Docker is already installed and in use, do not run the `apt remove` command;
 verify its source and version instead. Docker manages its own firewall rules,
 so published container ports can bypass UFW. The production Compose file in
-this guide publishes no database or Redis ports, which avoids that exposure.
+this guide binds database and Redis ports only to `127.0.0.1`, which keeps them
+unreachable from the public network.
 
 Install Node.js 22 LTS (Node.js 20+ works, but use a maintained LTS release):
 
@@ -158,6 +159,8 @@ services:
       POSTGRES_DB: keepalive
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U keepalive -d keepalive"]
       interval: 10s
@@ -170,6 +173,8 @@ services:
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis_data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
