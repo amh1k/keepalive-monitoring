@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "./dist",
+    "rootDir": ".",
+    "noEmit": false,
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts", "generated/**/*.ts"],
+  "exclude": [
+    "src/**/*.test.ts",
+    "tests/**",
+    "monitoring-frontend/**",
+    "dist/**",
+    "node_modules/**"
+  ]
+}

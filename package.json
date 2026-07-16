@@ -2,8 +2,11 @@
   "name": "monitoring",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "dist/src/index.js",
   "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "prisma generate && tsc -p tsconfig.build.json",
+    "start": "node dist/src/index.js",
     "test": "vitest",
     "test:unit": "vitest run tests/unit",
     "test:integration": "dotenv -e .env.test -- vitest run tests/integration --file-parallelism=false"
