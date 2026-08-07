@@ -24,6 +24,10 @@ vi.mock("../../../src/queues/monitor.queue", () => ({
   },
 }));
 
+vi.mock("../../../src/lib/ssrf.js", () => ({
+  assertPublicMonitorUrl: vi.fn().mockResolvedValue(new URL("https://google.com")),
+}));
+
 // 3. NOW import the service
 import { MonitorService } from "../../../src/services/monitor.service";
 import { monitorQueue } from "../../../src/queues/monitor.queue";

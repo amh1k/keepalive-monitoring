@@ -1,5 +1,6 @@
 import { prisma } from "../lib/prisma.js";
 import { monitorQueue } from "../queues/monitor.queue.js";
+import { assertPublicMonitorUrl } from "../lib/ssrf.js";
 
 export class MonitorService {
   static async create(data: {
@@ -9,7 +10,9 @@ export class MonitorService {
     interval: number;
     failureThreshold?: number;
   }) {
-    console.log("Failure threshold is: ", data?.failureThreshold);
+    if (typeof data.url === "string") {
+      await assertPublicMonitorUrl(data.url);
+    }
     const monitor = await prisma.monitor.create({
       data: {
         ...data,

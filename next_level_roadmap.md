@@ -26,28 +26,22 @@ until API and worker processes are separated and independently scaled.
 
 ## Phase 0: Fix Before Public Production
 
-### 1. Prevent server-side request forgery (SSRF)
+### 1. Prevent server-side request forgery (SSRF) — completed
 
-User-provided monitor URLs currently accept any syntactically valid URL. An
-attacker could use a monitor to access private services, localhost, or cloud
-metadata endpoints from the VM.
+Monitor creation and worker requests now reject private, loopback, link-local,
+reserved, and metadata targets, re-check DNS at connection time, and do not
+follow redirects.
 
-Implement all of the following:
+Remaining defense-in-depth work:
 
 - Allow only `http:` and `https:` URLs.
-- Resolve hostnames before making requests and reject loopback, private,
-  link-local, multicast, and reserved IP ranges.
-- Re-check every redirect destination; disable redirects by default or validate
-  each hop.
-- Block GCP metadata addresses, especially `169.254.169.254`.
 - Add egress firewall rules so the monitor worker cannot reach private network
   ranges.
 - Record rejected targets in an audit log without exposing sensitive details.
 
-### 2. Fix authentication and session behavior
+### 2. Fix authentication and session behavior — partially completed
 
-- Fix logout cookie options so their `secure` and `sameSite` settings exactly
-  match the login cookies.
+- Logout cookie options now match the login cookies.
 - Do not return the access token in the login JSON body when HTTP-only cookies
   are used.
 - Require passwords of at least 8-12 characters; add common-password checks.
@@ -261,8 +255,7 @@ check. This distinguishes a target outage from a single-region network issue.
 
 ## Suggested Delivery Order
 
-1. SSRF protection, logout-cookie correction, test stability, and Discord-only
-   UI until other providers work.
+1. Test stability and Discord-only UI until other providers work.
 2. Separate API/workers, retries/backoff, job cleanup, idempotency, and
    observability.
 3. Monitor edit/pause/delete/history, notification management, and data

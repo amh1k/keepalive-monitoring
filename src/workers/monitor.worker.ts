@@ -5,6 +5,7 @@ import { Worker } from "bullmq";
 import { redisConfiguration } from "../lib/redis.js";
 import { checkSslDetails } from "../lib/ssl.js";
 import { detectLatencyAnomaly } from "../services/anomaly.service.js";
+import { assertPublicMonitorUrl } from "../lib/ssrf.js";
 
 export const monitorWorkerProcessor = async (job: any) => {
   const { monitorId } = job.data;
@@ -17,8 +18,11 @@ export const monitorWorkerProcessor = async (job: any) => {
   const start = Date.now();
   let isUp = false;
   let responseData: any;
+  let monitorUrlIsSafe = false;
 
   try {
+    await assertPublicMonitorUrl(monitor.url);
+    monitorUrlIsSafe = true;
     const response = await httpClient.get(monitor.url, {
       timeout: monitor.timeout,
     });
@@ -36,7 +40,7 @@ export const monitorWorkerProcessor = async (job: any) => {
 
   // SSL Check if HTTPS
   let sslData = null;
-  if (monitor.url.startsWith("https://")) {
+  if (monitorUrlIsSafe && monitor.url.startsWith("https://")) {
     sslData = await checkSslDetails(monitor.url);
   }
   let anomalyResult = null;

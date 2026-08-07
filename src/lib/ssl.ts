@@ -1,5 +1,6 @@
 import https from "https";
 import { URL } from "url";
+import { safeLookup } from "./ssrf.js";
 
 export interface SslCheckResult {
   status: "VALID" | "INVALID" | "EXPIRING_SOON";
@@ -21,6 +22,7 @@ export const checkSslDetails = async (urlStr: string): Promise<SslCheckResult> =
         method: "GET",
         rejectUnauthorized: false, // We want to inspect the cert even if invalid
         agent: false,
+        lookup: safeLookup,
       };
 
       const req = https.request(options, (res) => {

@@ -376,23 +376,11 @@ Do not set `NODE_ENV=production` until HTTPS works. In this application,
 production authentication cookies have the `Secure` flag and browsers will not
 send them over plain HTTP.
 
-## 12. Required logout correction
+## 12. Production authentication cookies
 
-Before relying on production authentication, fix the logout cookie options in
-`src/controllers/user.controller.ts`. The current logout code has:
-
-```ts
-secure: process.env.NODE_ENV !== "production",
-```
-
-It must match the login cookie setting:
-
-```ts
-secure: process.env.NODE_ENV === "production",
-```
-
-Without this correction, the browser may not clear secure production cookies on
-logout. After changing it, rebuild and restart the service.
+Login, refresh, and logout use the same environment-aware HTTP-only cookie
+options. In production, set `NODE_ENV=production` and serve the application
+over HTTPS so the `Secure` cookies can be sent and cleared by the browser.
 
 ## 13. Final validation
 
@@ -483,7 +471,7 @@ Common symptoms:
 | --- | --- |
 | `502 Bad Gateway` | The backend is stopped or failing. Check `journalctl -u keepalive -n 100`, then verify `curl http://127.0.0.1:3000/health`. |
 | Health returns `503` | Redis is down or inaccessible. Inspect the Redis container and confirm `REDIS_HOST=127.0.0.1`. |
-| Login loops or cookies missing | Ensure HTTPS is active, `FRONTEND_URL` exactly matches the public origin, and apply the logout correction above. |
+| Login loops or cookies missing | Ensure HTTPS is active and `FRONTEND_URL` exactly matches the public origin. |
 | `404` after refreshing a dashboard page | Confirm Nginx `location /` uses `try_files ... /index.html`. |
 | Database connection failure | Check PostgreSQL container health and the `DATABASE_URL` password/database/port. Containers in this guide use port `5432`, not local-development port `5433`. |
 | Checks do not run | The Node service owns the workers. Inspect the `keepalive` journal and Redis logs. |

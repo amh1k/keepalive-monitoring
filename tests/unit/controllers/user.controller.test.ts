@@ -77,7 +77,9 @@ describe("User Controller Unit Tests", () => {
 
     it("should register successfully and return 201", async () => {
       req.body = { email: "new@test.com", password: "password123" };
-      prismaMock.user.findUnique.mockResolvedValue(null);
+      prismaMock.user.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: "new-uid", email: "new@test.com" } as any);
       (bcrypt.hash as any).mockResolvedValue("hashed_pass");
       prismaMock.user.create.mockResolvedValue({
         id: "new-uid",

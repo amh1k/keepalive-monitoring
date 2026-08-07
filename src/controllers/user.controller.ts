@@ -1,12 +1,12 @@
-import express, { Request, Response } from "express";
+import { Request, Response } from "express";
 import { prisma } from "../lib/prisma.js";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcrypt";
-const cookieOptions = {
+const getCookieOptions = () => ({
   httpOnly: true,
   secure: process.env.NODE_ENV === "production",
   sameSite: true as const,
-};
+});
 export const refreshAccessToken = async (req: Request, res: Response) => {
   const incomingRefreshToken = req.cookies?.refreshToken;
   if (!incomingRefreshToken) {
@@ -34,11 +34,7 @@ export const refreshAccessToken = async (req: Request, res: Response) => {
     const { accessToken, refreshToken: newRefreshToken } =
       await generateAccessAndRefreshToken(user.id);
 
-    const options = {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: true as const,
-    };
+    const options = getCookieOptions();
 
     return res
       .status(200)
@@ -108,10 +104,11 @@ export const registerUser = async (req: Request, res: Response) => {
 
     return res
       .status(201)
-      .cookie("accessToken", accessToken, cookieOptions)
-      .cookie("refreshToken", refreshToken, cookieOptions)
+      .cookie("accessToken", accessToken, getCookieOptions())
+      .cookie("refreshToken", refreshToken, getCookieOptions())
       .json({
         message: "User created successfully",
+        userId: user.id,
         user: { id: user.id, email: user.email },
       });
   } catch (error) {
@@ -145,11 +142,7 @@ export const loginUser = async (req: Request, res: Response) => {
     const { accessToken, refreshToken } = await generateAccessAndRefreshToken(
       user.id,
     );
-    const options = {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: true as const,
-    };
+    const options = getCookieOptions();
 
     return res
       .status(200)
@@ -158,7 +151,6 @@ export const loginUser = async (req: Request, res: Response) => {
       .json({
         message: "User logged in successfully",
         user: { id: user.id, email: user.email },
-        accessToken,
       });
   } catch (error) {
     return res.status(500).json({
@@ -176,10 +168,7 @@ export const logoutUser = async (req: Request, res: Response) => {
     where: { id: userId },
     data: { refreshToken: null },
   });
-  const options = {
-    httpOnly: true,
-    secure: process.env.NODE_ENV !== "production",
-  };
+  const options = getCookieOptions();
   return res
     .status(200)
     .clearCookie("accessToken", options)

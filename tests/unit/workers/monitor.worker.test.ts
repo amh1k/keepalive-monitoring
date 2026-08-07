@@ -24,6 +24,10 @@ vi.mock("../../../src/queues/notification.queue", () => ({
   },
 }));
 
+vi.mock("../../../src/lib/ssrf.js", () => ({
+  assertPublicMonitorUrl: vi.fn().mockResolvedValue(new URL("https://example.com")),
+}));
+
 describe("Monitor Worker unit tests", () => {
   const mockJob = { data: { monitorId: "mon-123" } } as any;
 
@@ -41,6 +45,7 @@ describe("Monitor Worker unit tests", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    prismaMock.check.findMany.mockResolvedValue([] as any);
 
     prismaMock.$transaction.mockImplementation((callback) =>
       callback(prismaMock),

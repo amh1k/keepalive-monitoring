@@ -51,6 +51,7 @@ latency data.
 | Dashboard | Monitor totals, current states, recent alerts, uptime percentages, and 24-hour latency trends |
 | Notifications | Discord webhook alerts for down, recovery, and latency-anomaly events |
 | Authentication | JWT access and refresh tokens stored in HTTP-only cookies |
+| Target safety | Monitor targets are restricted to public HTTP(S) hosts; redirects are not followed |
 | API protection | Zod request validation, CORS, and Redis-backed request rate limiting |
 
 An HTTP response from `200` through `399` is considered available. Certificates
@@ -231,10 +232,10 @@ PostgreSQL/Redis containers, backups, and update procedures, follow the
 [deployment guide](./deployment_guide.md).
 
 > [!IMPORTANT]
-> Before exposing registration to untrusted users, add SSRF protection for
-> monitor targets. URL syntax validation alone does not prevent requests to
-> localhost, private networks, or cloud metadata services. Also apply the
-> logout-cookie correction documented in the deployment guide.
+> Monitor targets are checked against private, loopback, link-local, and other
+> reserved network ranges before they are saved and again immediately before a
+> worker connects. HTTP redirects are not followed. Production authentication
+> cookies require HTTPS and use matching options for login, refresh, and logout.
 
 ## Testing
 
@@ -288,5 +289,5 @@ end-to-end setup removes test records.
 - Raw check history has no automated retention policy yet.
 
 See [next_level_roadmap.md](./next_level_roadmap.md) for the prioritized path to
-SSRF hardening, isolated workers, queue retries, observability, data retention,
+isolated workers, queue retries, observability, data retention,
 multi-region probes, status pages, and SLO reporting.
