@@ -6,7 +6,7 @@ const emailSchema = z
 
 const passwordSchema = z
   .string("Password is required")
-  .min(3, "Password must be at least 8 characters long")
+  .min(8, "Password must be at least 8 characters long")
   .max(100, "Password is too long");
 
 export const registerSchema = z.object({

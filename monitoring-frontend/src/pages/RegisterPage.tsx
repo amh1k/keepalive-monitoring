@@ -59,7 +59,7 @@ export default function RegisterPage() {
           </div>
           <div className="form-group">
             <label className="form-label" htmlFor="reg-password">Password</label>
-            <input id="reg-password" type="password" className="form-input" placeholder="min. 6 characters" {...register('password')} />
+            <input id="reg-password" type="password" className="form-input" placeholder="min. 8 characters" {...register('password')} />
             {errors.password && <span className="form-error">{errors.password.message}</span>}
           </div>
           <div className="form-group">
