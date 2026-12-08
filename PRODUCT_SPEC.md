@@ -1,0 +1,1157 @@
+# Keepalive v2: Product and Technical Specification
+
+> **Status:** Draft for review (2026-12-08; revised for a ~$1–2/month budget, then for Redis messaging with separate scheduler and evaluator services). Nothing here is built yet.
+> **Author:** drafted with Claude from the current codebase (commit `4d5d642`) and the direction agreed in conversation.
+> **How to read this:** Sections 1–3 say *what* and *why*. Sections 4–11 say *how*. Section 12 covers hosting and cost. Sections 13–14 give the build order. Section 15 lists the decisions still open for you. Items marked **[Proposal]** are my calls that you have not confirmed yet. Correct anything that's wrong.
+
+---
+
+## Table of contents
+
+1. [Intent](#1-intent)
+2. [Product: niche, users and positioning](#2-product-niche-users-and-positioning)
+3. [Goals, non-goals and anti-goals](#3-goals-non-goals-and-anti-goals)
+4. [Feature specification](#4-feature-specification)
+5. [The recruiter demo experience](#5-the-recruiter-demo-experience)
+6. [System architecture](#6-system-architecture)
+7. [Messaging: Redis Streams, Redis pub/sub and a Postgres outbox](#7-messaging-redis-streams-redis-pubsub-and-a-postgres-outbox)
+8. [Core algorithms](#8-core-algorithms)
+9. [Data model](#9-data-model)
+10. [Observability](#10-observability)
+11. [Security and abuse prevention](#11-security-and-abuse-prevention)
+12. [Hosting and cost](#12-hosting-and-cost)
+13. [Testing, load testing and chaos testing](#13-testing-load-testing-and-chaos-testing)
+14. [Phased roadmap with acceptance criteria](#14-phased-roadmap-with-acceptance-criteria)
+15. [Open decisions for you](#15-open-decisions-for-you)
+16. [Appendix: glossary, message schemas, repo layout](#16-appendix)
+
+---
+
+## 1. Intent
+
+### Why this project exists
+
+1. **To show technical depth.** It should exercise distributed systems, streaming, time-series storage, statistics and observability, with each piece earning its place.
+2. **To be a real product.** It should have a specific niche and a real use case, not be a technical demo whose only output is load-test charts.
+3. **To be usable by a recruiter in 2 minutes**, with no signup and no setup. They should see the hard engineering *working*, not read about it.
+
+### The one-sentence pitch
+
+> **Keepalive is uptime monitoring for small teams that never cries wolf: every alert is confirmed from several regions, and every alert says *why* it fired.**
+
+### What makes it technically impressive (and why each part is needed)
+
+| Product promise | The hard engineering behind it |
+|---|---|
+| "Never cries wolf" | Multi-region probes plus **quorum agreement** under late, missing and conflicting reports |
+| "Tells you why" | Per-phase timing (DNS / TCP / TLS / first byte), **error classification**, **cross-monitor incident correlation** |
+| "Live" | Results flowing through a **Redis Stream** (acked, crash-safe) to the evaluator, then pushed via **Redis pub/sub** to the browser over **Server-Sent Events** |
+| "Checks on time, always" | **Leader-elected scheduler and evaluator** (Postgres advisory locks), each with a hot standby; measured schedule drift |
+| "Months of history, fast charts" | **TimescaleDB** hypertables, continuous aggregates, compression and retention |
+| "Spots slowdowns" | Online **EWMA** anomaly detection plus **CUSUM** changepoint detection, correlated with deploys |
+| "Alerts are never lost or doubled" | **Transactional outbox** in Postgres, `SKIP LOCKED` workers, idempotent delivery, retries with backoff, dead-letter state |
+| "Prove it" | **OpenTelemetry** traces across every service, public live SLOs, and a **ground-truth accuracy meter** (section 8.7) |
+
+---
+
+## 2. Product: niche, users and positioning
+
+### 2.1 Niche **[Proposal: confirm in section 15, D1]**
+
+**Indie developers and small SaaS teams (1–10 engineers)** who:
+
+- run production apps on cheap or free hosting (Render, Fly.io, Railway, a single VPS, serverless),
+- can't justify Datadog or a paid PagerDuty tier,
+- have been burned by **false alarms** from single-location uptime checkers,
+- want a **public status page** for their users without paying for one,
+- run **cron jobs and background workers** that fail silently.
+
+**Why this niche works for you:**
+- It's real. These people exist in large numbers and talk about this pain openly.
+- The features they need (false-alarm-free alerts, "why is it down", cold-start detection, heartbeats) **are** the hard technical problems. The product and the engineering pull in the same direction.
+- You are one of these users, which makes it easy to talk about authentically in interviews.
+
+### 2.2 Personas
+
+| Persona | Situation | What they need from Keepalive |
+|---|---|---|
+| **Sam, solo indie hacker** | One SaaS on Render plus a Postgres; 300 paying users | Alerts only when it's *really* down; a status page; knowing whether a slow response was a cold start |
+| **Priya, CTO of a 6-person startup** | API, web app, 4 cron jobs, deploys 10×/day | Heartbeat monitoring for crons; "did my deploy cause this slowdown?"; Slack alerts with escalation |
+| **Recruiter or hiring engineer** | 2 minutes, curious | See it work live; break something and watch it react; see the architecture with real numbers |
+
+### 2.3 Differentiators vs existing tools
+
+Prior art: UptimeRobot, Better Stack, Uptime Kuma (self-hosted), Checkly, Pingdom.
+
+| Feature | Typical free uptime tool | Keepalive |
+|---|---|---|
+| Check locations | 1, or several without agreement logic | 3 regions with **quorum verdicts** |
+| Alert content | "Your site is down" | "TLS handshake timeout from eu-central and us-east since 14:02; DNS and TCP healthy; started 3 min after deploy `a1b2c3`" |
+| Timing breakdown | Total latency | DNS / connect / TLS / TTFB / total, per region |
+| Cold starts | Shown as random latency spikes | **Detected and labelled** as cold starts |
+| Deploy awareness | None | Deploy markers on charts; regressions linked to deploys |
+| Grouping | 1 alert per monitor | Related failures **grouped into one incident** |
+| Transparency | Opaque | Public live page showing the monitor's *own* SLOs and accuracy |
+
+### 2.4 Product name
+Keep **Keepalive**. The existing README branding (KA) stays.
+
+---
+
+## 3. Goals, non-goals and anti-goals
+
+### Goals
+- **G1.** A recruiter can open one link and, within 2 minutes and with no signup, see multi-region checks, a live chart, a quorum decision, an incident, an alert and the architecture page.
+- **G2.** A real user can sign up and monitor their production app, cron jobs and status page for free, reliably, for months.
+- **G3.** **No false alerts from a single-region failure.** Measured continuously by the accuracy meter (section 8.7).
+- **G4.** Every service is traced end to end. Public SLOs are shown live.
+- **G5.** Runs on **≤ ~$2/month** total (in practice only the domain name costs money; everything else uses free tiers; section 12).
+- **G6.** Every major design choice has a short written rationale in `docs/adr/` (Architecture Decision Records). These are interview material.
+
+### Non-goals (deliberately out of scope)
+- Writing our own queue or message broker. **We use Redis Streams and a Postgres outbox for messages that must not be lost, and Redis pub/sub for those that may** (section 7). No Kafka, Redpanda or NATS in v2.
+- Writing our own time-series database engine. **We use TimescaleDB.**
+- Full APM / log aggregation for customers (Datadog territory).
+- Browser-based multi-step checks (Playwright) in v2. Listed as a stretch goal (section 14, phase 7).
+- Kubernetes. Docker Compose plus small VMs is enough and cheaper; k8s would add cost and operations work without adding product value. *(Possible later ADR: "Why not Kubernetes".)*
+- Billing and paid plans. The product is free; the limits (section 4.10) protect the infrastructure.
+- Mobile apps.
+
+### Anti-goals (would count as failure even if everything "works")
+- **A1.** The demo needs a signup, a video or a README to understand.
+- **A2.** Complexity that doesn't serve a visible product behaviour. Every component must map to a row in the table in section 1.
+- **A3.** The demo can be abused to attack third-party sites (DDoS amplification), or to reach internal networks (SSRF).
+- **A4.** The public demo is down when a recruiter clicks it. A monitoring product that is down is worse than no project.
+- **A5.** The bill grows without control. Hard caps and alerts on spend are required.
+- **A6.** Code the author can't explain. The ADRs and the architecture page must be understood, not only generated.
+
+---
+
+## 4. Feature specification
+
+Each feature lists: **what the user sees**, **behaviour rules**, and **the engineering behind it**.
+
+### 4.1 Monitor types
+
+| Type | What it checks | Up when |
+|---|---|---|
+| **HTTP(S)** | Request to a URL | Expected status (default 200–399), optional keyword present or absent, optional max latency |
+| **Keyword** | HTTP plus body text | Body contains (or does not contain) a string. Only the first 64 KB is read |
+| **TCP port** | TCP connect to host:port | Connect succeeds within the timeout |
+| **Heartbeat (cron)** | *Your* job calls *us* | A ping arrives at least every `period + grace` |
+| **TLS certificate** | Cert of an HTTPS host | Valid, trusted, more than N days (default 14) before expiry |
+
+**Configurable per monitor:** name, target, method (GET/HEAD/POST), headers (encrypted at rest), body (POST), expected status ranges, keyword, timeout (1–30 s), interval (30 s–1 h; guests ≥ 60 s), regions (subset of available ones), quorum (default: majority), failure threshold (consecutive failed **rounds**, default 2), tags, paused flag.
+
+**Behaviour rules**
+- Redirects are **not** followed by default (keeps the SSRF guarantee). An option "follow up to 3 redirects" re-validates each hop against the SSRF rules.
+- Each probe request sends `User-Agent: KeepaliveBot/2 (+https://<domain>/bot)` and `X-Keepalive-Region: <region>`, so users can recognise or allowlist our traffic.
+- Response bodies are never stored, only the keyword verdict and the first 512 bytes of error bodies (truncated, for diagnosis).
+
+### 4.2 Multi-region checks with quorum
+**What the user sees:** a row of region chips per monitor (🟢 fra 🟢 iad 🔴 sin), with a monitor-level verdict: **UP / DEGRADED / DOWN**.
+
+- **DEGRADED** means some regions fail but not enough for quorum. Shown, but *no page is sent* (configurable).
+- Alerts fire only on DOWN (after the failure threshold of consecutive rounds is reached).
+- Each check run across all regions is one **round**. Section 8.1 has the full algorithm.
+
+### 4.3 "Why is it down?": diagnostics
+Every check result records **phase timings** (DNS, TCP connect, TLS handshake, time to first byte, total) and an **error class**:
+
+| Error class | Detected by |
+|---|---|
+| `DNS_NXDOMAIN`, `DNS_SERVFAIL`, `DNS_TIMEOUT` | Resolver error |
+| `TCP_REFUSED`, `TCP_TIMEOUT`, `TCP_RESET` | Dial errors |
+| `TLS_HANDSHAKE`, `TLS_EXPIRED`, `TLS_UNTRUSTED`, `TLS_HOSTNAME` | TLS errors and certificate validation |
+| `HTTP_5XX`, `HTTP_4XX`, `HTTP_UNEXPECTED_STATUS` | Status rules |
+| `TIMEOUT_TTFB`, `TIMEOUT_BODY` | Timeout, with the phase it happened in |
+| `KEYWORD_MISSING`, `KEYWORD_PRESENT` | Body rules |
+| `BLOCKED_UNSAFE_TARGET` | SSRF guard |
+
+**Incident page shows:**
+- a **phase waterfall per region** (horizontal bars: DNS | TCP | TLS | TTFB),
+- a **plain-English summary** generated from rules (not an LLM): *"Failing from 2/3 regions with TLS_HANDSHAKE. DNS and TCP are healthy, so the server is reachable but the TLS layer is failing. The certificate was last seen valid 4 min ago."*
+- the resolved IP addresses per region (useful for spotting a CDN or anycast problem),
+- correlated events (section 4.6): deploys, other monitors failing at the same time, a cert change.
+
+### 4.4 Incidents
+- **Lifecycle:** `OPEN → (ACKNOWLEDGED) → RESOLVED`. Opened by the evaluator when the threshold is crossed; resolved automatically after `recoveryThreshold` (default 2) consecutive UP rounds; can be acknowledged from the UI or straight from Slack/Discord via a signed link.
+- **Timeline:** an append-only list of events: opened, region verdicts changed, alert sent (per channel, with delivery status), acknowledged, note added, deploy detected, resolved. Shown as a vertical timeline.
+- **Grouping:** related monitor failures attach to one *incident group* (section 8.4), so the user sees "3 monitors affected, likely common cause: same IP / ASN 13335 (Cloudflare)".
+- **Metrics per incident:** time to detect (first failing check → opened), time to acknowledge, duration.
+
+### 4.5 Latency intelligence
+- **Anomaly:** a check much slower than the recent pattern for *that region* (EWMA, section 8.2). Shown as a dot on the chart; optional notification (off by default, so we don't cry wolf).
+- **Regression:** a *sustained* shift in latency (CUSUM, section 8.3). Shown as a band on the chart: *"p50 latency rose 180 ms → 420 ms at 14:05, 2 minutes after deploy `a1b2c3`."*
+- **Cold-start detection:** for monitors flagged "may sleep" (or detected automatically), a slow first request after an idle gap is labelled **cold start** instead of anomaly (section 8.5). This matters to the niche: people on free hosting tiers see these constantly.
+
+### 4.6 Deploy awareness
+- **Generic deploy webhook:** `POST /api/v2/deploys` with a project token: `{ service, version, commit, url }`. A one-line `curl` goes in any CI pipeline.
+- **GitHub integration [Proposal, phase 6]:** a GitHub webhook on `deployment_status` or `push` to the default branch.
+- Deploys show as vertical markers on every chart of the linked monitors. Regressions and incidents within a configurable window (default 15 min) after a deploy are tagged "possibly caused by deploy X".
+
+### 4.7 Heartbeat (cron) monitoring
+- Each heartbeat monitor gets a secret URL: `https://<domain>/hb/<token>` (GET or POST; also `/hb/<token>/start` and `/hb/<token>/fail` to track run duration and explicit failures).
+- Settings: expected period (or a cron expression) plus a grace period.
+- The scheduler keeps a **deadline** per heartbeat. A missed deadline is a failed round (no multi-region quorum: heartbeats are single-source by nature).
+- Shows: last ping, run durations (start→success), missed runs.
+
+### 4.8 Notifications
+| Channel | Phase | Notes |
+|---|---|---|
+| Discord webhook | 1 (fix the existing one) | Correct DOWN / RECOVERED / DEGRADED / ANOMALY layouts |
+| Slack incoming webhook | 3 | Block Kit message with an "Acknowledge" button (signed link) |
+| Email | 3 | Through a transactional email API with a free tier (e.g. Resend or Postmark; **verify current free limits**) |
+| Generic webhook | 3 | JSON body, **HMAC-SHA256 signature header**, retries; the delivery log is visible to the user |
+| Telegram | stretch | Easy, popular with indie devs |
+
+**Rules:**
+- **Notification policy per monitor:** which channels, which events (DOWN, RECOVERED, DEGRADED, regression, cert expiry), quiet hours, and a **re-notify interval** while still down (default: none).
+- **Escalation [phase 6]:** if not acknowledged within N minutes, notify the next channel or person.
+- **Delivery log** per alert: attempts, HTTP status from the receiver, latency, final state. "Test this channel" button.
+- **Exactly-once *effect*:** every alert carries an idempotency key `incidentId:eventType:channelId`. The notifier records successful deliveries and skips duplicates (section 8.6).
+
+### 4.9 Public status pages
+- `https://<domain>/s/<slug>` or a custom domain **[stretch]**.
+- Shows chosen monitors (display names only, never URLs unless the user allows it), 90-day uptime bars per day, current status, active and past incidents with user-written updates.
+- **Must stay online while our core is down:** pages are served through Cloudflare with caching and *serve stale on error* (section 12). If the origin is unreachable, visitors still see the last snapshot with an "updated N min ago" note.
+- Optional: email subscription to incident updates **[stretch]**.
+
+### 4.10 Accounts, guests and limits
+- **Guest mode:** "Try it" creates an anonymous session (signed cookie), with demo monitors pre-created (section 5). Guest data expires 24 h after last activity. "Save my monitors" converts the guest to a full account with email and password; the data is kept.
+- **Full account:** email/password (existing). **[Proposal]** add "Sign in with GitHub" in phase 6, since the niche lives on GitHub.
+- **Limits** (configurable; values are initial proposals):
+
+| Limit | Guest | Free account |
+|---|---|---|
+| Monitors | 3 (+ demo monitors) | 20 |
+| Min interval | 60 s | 30 s |
+| Regions per monitor | all | all |
+| Heartbeats | 1 | 10 |
+| Status pages | 0 | 2 |
+| History retention (raw) | 24 h | 30 days raw, 1 year of hourly roll-ups |
+
+### 4.11 Live dashboard
+- Monitor list with live status, region chips, sparkline of the last 60 checks, uptime %.
+- Monitor detail: live latency chart per region (updates as results arrive, no refresh), phase breakdown, anomaly dots, regression bands, deploy markers, incident list, a region map.
+- Global view: a **world map** with probe regions; each check animates as a pulse from the probe to the target's approximate location (geo-IP of the resolved target). This is the "wow" screen.
+- **Transport: Server-Sent Events (SSE)** **[Proposal]**. Traffic is one-way (server → browser), SSE goes through proxies and CDNs more easily, reconnects automatically and uses a plain HTTP request. WebSockets add nothing we need. *(Write this up as an ADR.)*
+
+### 4.12 "Under the hood" page (public)
+For recruiters and engineers. Live numbers, refreshed every few seconds:
+- an architecture diagram (SVG) with **live message rates on the arrows** (checks/s, results/s, alerts/min),
+- probe fleet: region, last heartbeat, checks/s, error rate, version,
+- scheduler and evaluator: current leaders, standby status, **schedule drift p50/p99**, monitors scheduled,
+- pipeline: `ka:results` stream lag and pending entries, outbox backlog, result-to-verdict latency p99, live SSE connections,
+- SLO tiles with 30-day status (section 10.3),
+- **accuracy meter** (section 8.7): detection time and false-alert count, measured against ground truth,
+- links: public Grafana dashboard (read-only snapshot), the ADRs, the GitHub repo, the load and chaos test reports.
+
+---
+
+## 5. The recruiter demo experience
+
+### 5.1 The 2-minute path
+
+```
+Landing page  ──"Try it live (no signup)"──►  Guest dashboard (already populated)
+                                                  │
+     ┌────────────────────────────────────────────┼────────────────────────────────┐
+     ▼                                            ▼                                ▼
+ 1. Add your own URL                    2. "Break something" panel        3. "Under the hood"
+    results from 3 regions               on the demo target                 live architecture
+    within ~5 s, phase waterfall           → watch quorum, incident,          + SLOs + accuracy
+                                             alert, recovery
+```
+
+**Landing page** (one screen): the pitch from section 1, a 10-second looping GIF of the break-it flow, **one** big button "Try it live, no signup", and small links to GitHub, Architecture and Sign in.
+
+**Guest dashboard on arrival:**
+- 3 demo monitors already running:
+  1. `demo-target / healthy`: our chaos target in normal mode,
+  2. a well-known public site (e.g. a big CDN-backed homepage),
+  3. `demo-target / sleepy`: a target that simulates cold starts.
+- A dismissible **guided tour** (4 tooltips): region chips → live chart → break-it panel → under the hood.
+- A visible **demo Discord feed** panel showing the alerts that land in a public demo Discord channel, so the recruiter sees the alert arrive without needing Discord. Alerts for guest monitors go *only* to this panel and the guest's own channels; never to anyone else.
+
+### 5.2 "Break something" panel
+Controls a **per-session instance** of the chaos target (section 6.9), so two recruiters never interfere with each other.
+
+| Button | What the target does | What the recruiter should see |
+|---|---|---|
+| **Fail in one region** | 503 only for requests with `X-Keepalive-Region = <one region>` | That region turns red, the verdict becomes **DEGRADED**, **no alert**. A tooltip: "this is the false alarm other tools would have sent" |
+| **Fail everywhere** | 503 for all regions | DOWN after the threshold → incident opens → alert appears in the Discord feed → timeline fills in |
+| **Slow down** | Adds 1.5 s delay before responding | Anomaly dots, then a regression band |
+| **TLS breaks** | Serves an expired cert (separate hostname) | Error class `TLS_EXPIRED`, plain-English diagnosis |
+| **Flaky 30%** | Random 30% failures | Occasional single-region failures, **no** incident; shows quorum plus threshold smoothing out noise |
+| **Simulate deploy + regression** | Posts a deploy event, then slows down | Deploy marker, regression tagged "possibly caused by deploy" |
+| **Restore** | Healthy | Recovery, incident resolved, RECOVERED alert |
+
+Each button shows a small **"expected result"** caption before clicking, and a **"what just happened"** card after the system reacts, linking to the relevant trace in the under-the-hood view. Explaining as it goes is what turns the demo into a portfolio piece.
+
+### 5.3 Demo reliability requirements
+- Demo target and core infra are monitored by **an external free uptime service** as well. (Dogfooding alone isn't enough: if we're down we can't tell ourselves.)
+- The landing page is static (Cloudflare Pages), so it loads even if the backend is down. In that case it shows "the live demo is temporarily unavailable" plus the GIF and the architecture write-up, never a blank error (anti-goal A4).
+- A nightly synthetic test runs the 2-minute path end to end (Playwright in GitHub Actions) and alerts you if it breaks.
+
+---
+
+## 6. System architecture
+
+### 6.1 Overview
+
+```
+                    ┌───────────────────── Cloudflare (DNS, CDN, TLS, Pages) ─────────────────────┐
+                    │  landing + SPA (Pages, static)      status pages (cached, stale-if-error)  │
+                    └───────────────┬──────────────────────────────┬──────────────────────────────┘
+                                    │ HTTPS /api, /sse, /hb        │
+╔═══════════════════════════════════▼══════════════════════════════▼══════════════════════════════╗
+║  CORE VM  (Oracle Always Free, Docker Compose, one container per service)                      ║
+║                                                                                                ║
+║  Caddy (TLS, reverse proxy)                                                                    ║
+║    │                                                                                           ║
+║  ┌─▼────────────────┐        ┌──────────────────────────────────────────────────────────┐      ║
+║  │ api (TypeScript) │◄──────►│ Redis (internal only)                                    │      ║
+║  │ REST + SSE + hb  │        │  STREAM ka:results   (durable, consumer group)           │      ║
+║  └──┬───────────────┘        │  PUB/SUB ka:live:*, ka:events:*                          │      ║
+║     │                        │  keys: rate limits · guest sessions · chaos modes        │      ║
+║     │                        └───▲──────────────────────────▲─────────────────▲─────────┘      ║
+║     │                 XADD results│        XREADGROUP results│                 │ nudge          ║
+║     │       ┌─────────────────────┴──┐       ┌───────────────┴──────────┐  ┌───┴─────────────┐  ║
+║     │       │ scheduler (Go)         │       │ evaluator (Go)           │  │ notifier (TS)   │  ║
+║     │       │ 2 containers:          │       │ 2 containers:            │  │ polls outbox    │  ║
+║     │       │ leader + standby       │       │ leader + standby         │  │ (SKIP LOCKED)   │  ║
+║     │       │ heap timers + probe    │       │ quorum, incidents,       │  │ Discord, Slack, │  ║
+║     │       │ dispatcher             │       │ anomaly, correlation     │  │ email, webhook  │  ║
+║     │       └───────────┬────────────┘       └────────────┬─────────────┘  └───────┬─────────┘  ║
+║  ┌──▼───────────────────▼─────────────────────────────────▼────────────────────────▼──┐ ┌─────┐ ║
+║  │ PostgreSQL 16 + TimescaleDB                                                          │ │chaos│ ║
+║  │  config tables · check_results hypertable · aggregates · outbox · leader locks      │ │targt│ ║
+║  └──────────────────────────────────────────────────────────────────────────────────────┘ └─────┘ ║
+║  otel-collector ──► Grafana Cloud (metrics, logs, traces)                                      ║
+╚════════════════════════════════════════════════════════════════════════════════════════════════╝
+          │ the scheduler's probe dispatcher calls each region over HTTPS (signed batch of due checks);
+          ▼ the HTTP response carries the results, which the scheduler appends to the ka:results stream
+   ┌──────────────────┐ ┌──────────────────┐ ┌────────────────────┐
+   │ probe (Lambda)   │ │ probe (Lambda)   │ │ probe (Lambda)     │   AWS Lambda, always-free tier
+   │ eu-central-1     │ │ us-east-1        │ │ ap-southeast-1     │   same Go binary in every region
+   └──────────────────┘ └──────────────────┘ └────────────────────┘
+```
+
+**Where each kind of data lives**
+
+| Data | Lives in | Lifetime |
+|---|---|---|
+| Monitors, users, channels, incidents, check results, outbox | **Postgres** (+ TimescaleDB) | Permanent (results: 30 days raw, 1 year hourly) |
+| Results on their way from scheduler to evaluator | **Redis Stream** `ka:results` | Until the evaluator acknowledges them; trimmed to the last ~100k entries |
+| Next-run times | **scheduler memory** | Recalculated on restart |
+| Open rounds, latency models | **evaluator memory** (models snapshotted to Postgres every minute) | Rebuilt on restart |
+| Live updates, "monitor changed" events | **Redis pub/sub** | Not stored; delivered to whoever is listening right now |
+| Rate-limit counters, guest sessions, chaos-target modes | **Redis keys** with TTLs | Minutes to hours |
+
+### 6.2 Services and languages
+
+| Service | Language | Why this language | Runs where |
+|---|---|---|---|
+| `api` | **TypeScript** (existing Express code, evolved) | Reuse auth, validation and your existing code | Core VM |
+| `web` | **TypeScript / React** (existing) | Existing | Cloudflare Pages |
+| `scheduler` | **Go** | Precise timers, low memory, one static binary. Also contains the probe dispatcher | Core VM (2 containers: leader + standby) |
+| `evaluator` | **Go** | Stateful stream processing (rounds, quorum, latency models), low memory | Core VM (2 containers: leader + standby) |
+| `probe` | **Go** | `net/http/httptrace` gives phase timings directly; Go Lambdas start fast and run in 128 MB | AWS Lambda in each region (free tier) |
+| `notifier` | **TypeScript** | Reuses the existing Discord code; rich SDKs for email and Slack | Core VM |
+| `chaos-target` | **Go** | Small HTTP server with a control API | Core VM (separate hostname) |
+
+**Go for the data plane, TypeScript for the control plane** (decision D4): Go runs the constant background work (checking, timing, deciding); TypeScript runs what users touch (screens, API, messages).
+
+**Why the scheduler and evaluator are separate containers [decided]:** each can crash, restart, be deployed and be resource-limited on its own. A bug in the evaluator never stops checks from being scheduled, and scheduling keeps running during an evaluator deploy (results wait in the stream). It also keeps each service small enough to explain on its own.
+
+### 6.3 What happens to the current code
+| Current | v2 |
+|---|---|
+| Express API, auth, Zod validation | Kept, extended (`/api/v2`), refactored into modules |
+| BullMQ monitor queue + repeat jobs | **Removed.** Replaced by the scheduler's in-memory timers → HTTPS → probe Lambdas |
+| BullMQ notification queue | **Removed.** Replaced by the Postgres outbox table, read directly by the notifier |
+| `monitor.worker.ts` logic | Split: the HTTP check moves into the Go probe; the state machine moves into the evaluator |
+| SSRF guard (`src/lib/ssrf.ts`) | **Kept in the API** (validation on create) **and ported to Go** in the probe (enforced at dial time) |
+| Anomaly z-score service | Replaced by per-region EWMA + CUSUM in the evaluator |
+| Redis | **Kept and given a bigger role:** the `ka:results` stream between scheduler and evaluator, pub/sub for live updates and events, plus rate limiting, guest sessions and chaos-target modes. No more BullMQ |
+| `Check` table | Migrated into the `check_results` hypertable |
+| Single process | Separate containers: api, scheduler (×2), evaluator (×2), notifier, chaos-target |
+
+### 6.4 Flow of one check (happy path)
+
+```
+scheduler (leader)      probe (fra)        Redis                 evaluator (leader)        Postgres       api / browser
+    │ batch window ends; M is due │            │                        │                       │               │
+    │── HTTPS signed batch ──────►│            │                        │                       │               │
+    │                             │ HTTP check │                        │                       │               │
+    │◄──── HTTP response: results─│            │                        │                       │               │
+    │── XADD ka:results ─────────────────────►│                        │                       │               │
+    │                                          │◄── XREADGROUP (blocking)│                       │               │
+    │                                          │── entries ────────────►│                       │               │
+    │                                          │                        │── insert check_results►│               │
+    │                                          │                        │ round complete? → verdict             │
+    │                                          │                        │── state + outbox (1 tx)►│               │
+    │                                          │◄── XACK ───────────────│  (only after commit)  │               │
+    │                                          │◄── PUBLISH ka:live:M ──│                       │               │
+    │                                          │── message ─────────────────────────────────────────────────────►│ SSE push
+```
+
+### 6.5 Scheduler (Go service, includes the probe dispatcher)
+
+**Leader election [decided]:** two `scheduler` containers run. Each tries to take a Postgres **session advisory lock** (`pg_try_advisory_lock(<scheduler key>)`) on a dedicated connection. The holder is the leader; the standby retries every 2 s and does nothing else. If the leader dies, its DB connection closes, Postgres releases the lock, and the standby takes over within ~2–5 s, rebuilding its state from Postgres. Chosen over a Redis lock (`SET NX PX`) because a Postgres session lock is released exactly when the holder's connection dies, with no lease-expiry timing to get wrong. *(ADR.)*
+
+#### 6.5.1 Timing
+- An in-memory **map** (`monitorId → entry`) for lookups plus a **min-heap** ordered by `nextRun` for "what's due next". Not a queue engine.
+- On becoming leader it loads all active monitors from Postgres and computes `nextRun = aligned(now) + jitter(monitorId)`. Jitter is a deterministic hash of the monitor ID across the interval, so 10,000 monitors with a 60 s interval don't all fire at :00.
+- Loop: take the top of the heap; if due, add it to the current batch for each of its regions and set `nextRun += interval`; otherwise sleep until it is due.
+- **Batching:** to stay within the Lambda free tier, batches go out at most **once per 20 s per region** (configurable, see 6.7). A check due at 12:00:03 runs by 12:00:20 at the latest. The real start time is recorded, so drift stays measurable. *(Trade-off for the ADR: cost vs schedule precision. With a paid always-on probe the window drops to 0.)*
+- Each item carries `roundId = monitorId:scheduledAtUnixMs` (deterministic), so a round re-sent after a failover has the same ID and the evaluator ignores the duplicate.
+- **Config changes:** the API publishes `ka:events:monitor {id, op}` on Redis after every create, update, pause or delete; the scheduler reloads that monitor from Postgres and updates the map and heap. Redis pub/sub is fire-and-forget (a missed message is gone), so the scheduler also runs a **re-sync every 5 minutes** (`SELECT ... WHERE updated_at > lastSync`, plus a deleted-ID check). A missed event therefore delays a change by at most 5 minutes, never loses it.
+- **Heartbeat deadlines** use the same heap: an item "deadline for heartbeat H at T". At T, the scheduler reads `heartbeats.last_ping_at` from Postgres (the source of truth); if no ping arrived in time, it appends a synthetic failed result to `ka:results`.
+- **Metrics:** `schedule_drift_ms` (actual dispatch time − scheduled time), heap size, batch sizes, leader status.
+
+#### 6.5.2 Probe dispatcher
+- Calls each regional Lambda **function URL** over HTTPS with the batch, signed with HMAC (shared secret per region, timestamp included to block replays). Calls to different regions run in parallel.
+- Timeout = max check timeout in the batch + 5 s. On a failed call (Lambda error, network): retry once; if it fails again, every check in that batch is recorded as `PROBE_UNAVAILABLE` for that region, which the quorum treats as "no vote" (UNKNOWN), never as "down".
+- **Publishing results:** each result is appended to the stream with `XADD ka:results MAXLEN ~ 100000 * d <protobuf bytes> tp <traceparent>`. Every entry carries the round's metadata (`expectedRegions`, `quorum`, `deadlineMs`), so the evaluator knows how many votes to wait for without asking the scheduler.
+- If Redis is unreachable, the dispatcher keeps results in a bounded in-memory buffer (e.g. 10,000 entries) and retries; beyond that it drops the oldest and counts them in `results_dropped_total`. The affected rounds close as UNKNOWN, never DOWN.
+
+### 6.6 Evaluator (Go service)
+
+**Leader election [decided]:** two `evaluator` containers, the same advisory-lock pattern as the scheduler with a different lock key. Only one evaluator may be active, because a round's votes must all reach the same process to be counted together.
+
+**Reading the stream:** the evaluator is a member of the consumer group `evaluators` on `ka:results`:
+```
+XGROUP CREATE ka:results evaluators $ MKSTREAM          -- once, at deploy
+XREADGROUP GROUP evaluators <containerId> COUNT 500 BLOCK 5000 STREAMS ka:results >
+```
+- **Acknowledge only after the database commit.** Entries are `XACK`ed after the Postgres transaction that stores them and their consequences has committed. If the evaluator crashes before that, the entries stay in the group's **pending list**.
+- **On becoming leader:** first `XAUTOCLAIM ka:results evaluators <me> 30000 0` to take over entries the previous leader read but never acknowledged, process them, then continue with new entries (`>`).
+- **Idempotency:** a re-delivered entry is harmless: `check_results` has a unique key on `(monitor_id, round_id, region, time)` and a round counts each region's vote once.
+- **Rebuilding round state after a failover:** open rounds are rebuilt from the re-claimed entries plus a query of `check_results` for rounds whose deadline hasn't passed. Latency models come from the last `monitor_state` snapshot.
+- **Monitor config** (thresholds, quorum overrides) is cached in memory, invalidated by `ka:events:monitor`, and refreshed every 5 minutes.
+
+Responsibilities, in order, per batch of entries:
+1. **Persist:** batch insert into `check_results` (`COPY` or multi-row insert, idempotent on the unique key).
+2. **Round assembly:** add each result to its round's state (in memory). A timer closes rounds whose `deadlineMs` passed.
+3. **Verdicts:** when a round is complete or its deadline passes, compute UP/DEGRADED/DOWN (section 8.1).
+4. **State machine:** update consecutive counters; open or resolve incidents.
+5. **Latency models:** update EWMA and CUSUM per (monitor, region) (sections 8.2, 8.3, 8.5).
+6. **Correlation:** check whether a new incident joins an existing group (section 8.4). Deploys are read from the `deploys` table.
+7. **Outbox:** in the **same Postgres transaction** as steps 4–6, insert rows into `outbox` describing the alerts to send (section 8.6).
+8. **Acknowledge:** `XACK` the processed entries.
+9. **Live:** `PUBLISH ka:live:<monitorId>` for the SSE gateway in the API, and `PUBLISH ka:events:outbox` if outbox rows were written.
+
+Evaluator state (`monitor_state`: verdict, counters, EWMA and CUSUM values) is snapshotted to Postgres every minute and on shutdown, so a new leader resumes with warm models.
+
+**Scaling path (not built, documented in the ADR):** if one evaluator can't keep up, split by monitor ID: N streams (`ka:results:{0..N-1}`, chosen by `hash(monitorId) % N`), one active evaluator per stream, each with its own advisory-lock key.
+
+### 6.7 Probe (AWS Lambda)
+- **Deployment:** one Go binary (`provided.al2023` runtime, arm64, 128 MB memory), deployed as a Lambda function in **3 AWS regions**: `eu-central-1` (Frankfurt), `us-east-1` (Virginia), `ap-southeast-1` (Singapore). Each has a **function URL** (HTTPS endpoint, no API Gateway needed, so no extra cost). The region name comes from the `AWS_REGION` environment variable Lambda sets automatically.
+- **Request:** a signed batch `{ batchId, region, sentAt, checks: [CheckRequest...] }` (section 16.2). The probe verifies the HMAC signature and rejects requests older than 30 s.
+- **Execution:** runs the checks **in parallel** inside the invocation (bounded pool, default 50), each with its own timeout, then returns all `CheckResult`s in the response. Total runtime ≈ the slowest check, so a batch of 30 URLs usually finishes in 1–3 s.
+- **Check details:** Go `net/http` with `httptrace.ClientTrace` for DNS/connect/TLS/first-byte timings; a custom `net.Dialer.Control` that rejects non-public IPs **after** DNS resolution (the Go port of `safeLookup`, preventing DNS rebinding); keep-alives **disabled** (each check measures a fresh connection, what users see on a first visit).
+- **Cold starts of the probe itself:** a Go Lambda cold start is typically well under a second, but it would inflate the first check's timings. The probe measures each check from its own start time (cold start time is excluded) and reports `probeColdStart=true` in the batch response so it shows up in metrics.
+- **Self-health:** every batch also includes 2 "canary" targets (large stable sites). If all canaries fail, the probe's results for that batch are marked `probeHealth=UNHEALTHY` and the evaluator excludes them from the vote (section 8.1). This stops a broken AWS region network from looking like a target outage.
+- **Politeness:** de-duplicate identical target hosts within a batch and cap requests per host per batch (anti-abuse, section 11).
+- **Why Lambda (cost):** AWS's always-free Lambda allowance is reportedly **1M requests and 400,000 GB-seconds per month**, not tied to the 12-month trial (verify on the AWS free tier page). One batch per region every 10 s = 3 × 259,200 ≈ **780k invocations/month**: within 1M, but close. **[Proposal]** default to **one batch per region every 20 s** (≈ 390k/month) and a 60 s minimum monitor interval, leaving plenty of headroom. Compute: 128 MB × ~3 s × 390k ≈ 150k GB-s (under 400k).
+- **Upgrade path:** keep the check logic in a shared Go package (`pkg/checks`) with a small Lambda `main()`. If budget appears later, a second `main()` can run it as an always-on container in other regions, removing the batching delay (section 7.4 covers how it would connect).
+
+### 6.8 Notifier
+- A TypeScript service that reads the **outbox table directly**; there is no message broker between the evaluator and the notifier.
+- Loop: every 1 s (or immediately when woken, see below), claim work:
+  ```sql
+  UPDATE outbox SET status = 'SENDING', locked_until = now() + interval '60 seconds'
+  WHERE id IN (
+    SELECT id FROM outbox
+    WHERE (status = 'PENDING' AND next_attempt_at <= now())
+       OR (status = 'SENDING' AND locked_until < now())    -- reclaim work from a crashed notifier
+    ORDER BY created_at
+    LIMIT 20
+    FOR UPDATE SKIP LOCKED
+  )
+  RETURNING *;
+  ```
+  `SKIP LOCKED` lets several notifier copies share the table without taking the same row twice.
+- **Wake-up nudge:** after committing outbox rows, the evaluator publishes `ka:events:outbox` on Redis; the notifier wakes immediately instead of waiting up to 1 s. If the nudge is lost, the 1 s poll catches the row anyway.
+- Sending, retries, de-duplication and the dead-letter state are described in section 8.6.
+
+### 6.9 Chaos target
+- Hostnames: `target.<domain>` (normal TLS) and `expired.target.<domain>` (serves a deliberately expired cert; static files for that cert are generated once).
+- Path per guest session: `/t/<sessionTargetId>`. Each session's mode is stored in Redis (`ka:chaos:<sessionTargetId>`) with a TTL.
+- Modes: `healthy`, `down_all`, `down_region:<r>` (uses `X-Keepalive-Region`), `slow:<ms>`, `flaky:<pct>`, `sleepy` (first request after 60 s idle takes 2–4 s).
+- Control API: called only by the `api` service on behalf of the guest session; rate limited.
+- **Ground truth log:** every mode change is recorded in Postgres (`chaos_truth`) with a timestamp, so the accuracy meter (section 8.7) knows what the right verdict was at every moment.
+
+### 6.10 API service
+- REST under `/api/v2/...`. The OpenAPI spec is generated from the Zod schemas (e.g. `zod-to-openapi`) and published at `/api/docs`.
+- **SSE endpoint:** `GET /api/v2/live?monitors=a,b,c` checks the monitors belong to the user, then streams their events. The API holds **one** Redis subscriber connection, subscribes to `ka:live:<id>` for every monitor that has at least one open SSE client (reference-counted; unsubscribes when the last client leaves), and fans each message out to the matching clients. Heartbeat comments every 15 s keep proxies from closing the connection. On (re)connect, the client first fetches the current state over REST, so a message missed while disconnected never leaves a stale screen.
+- **Heartbeat ingest:** `GET|POST /hb/:token[/start|/fail]` → `UPDATE heartbeats SET last_ping_at = now()` (one indexed write) and `XADD ka:results` with a heartbeat result, so the evaluator can resolve an open heartbeat incident immediately and durably.
+- **Config events:** after every monitor create, update, pause or delete, `PUBLISH ka:events:monitor {id, op}` (sections 6.5.1 and 6.6).
+- **Fixes carried over from the current code:** `trust proxy`, consistent error shapes, no raw error messages to clients, no user enumeration on login, refresh tokens stored hashed, startup checks for required env vars.
+
+### 6.11 Contracts between services
+- **Protobuf** definitions in `/proto`, managed with **buf**: the scheduler ↔ probe batch messages and the `ka:results` stream entries (section 16.2). Generated code for Go and TypeScript (the API writes heartbeat results to the stream).
+- **Redis pub/sub payloads** are small JSON documents. Their schemas also live in `/proto` (encoded with the protobuf JSON mapping) so Go and TypeScript agree on field names.
+- **Naming:** every Redis key, stream and channel starts with `ka:`. The full list is in section 7.3.
+- **Tracing:** Redis has no message headers, so stream entries carry a `tp` field and pub/sub payloads a `traceparent` field (W3C Trace Context); outbox rows store it in a column. Traces therefore continue across the API, scheduler, probes, evaluator and notifier.
+
+---
+
+## 7. Messaging: Redis Streams, Redis pub/sub and a Postgres outbox
+
+### 7.1 What the system needs to send between services
+
+| Message | From → To | Must it survive a crash? | Mechanism |
+|---|---|---|---|
+| Check batches and results | scheduler ↔ probes | Yes, but the HTTP request/response is the delivery | **HTTPS** |
+| Results to the evaluator | scheduler (and api, for heartbeats) → evaluator | **Yes**: the evaluator may be restarting or being deployed | **Redis Stream** `ka:results` with a consumer group and acks |
+| Alerts to send | evaluator → notifier | **Yes, every one** | **Postgres outbox table** (written in the same transaction as the incident change) |
+| Live results and verdicts | evaluator → api → browsers | No: the next result arrives seconds later, and clients refresh state on reconnect | **Redis pub/sub** |
+| "Monitor changed" | api → scheduler, evaluator | Mostly: a missed one is repaired by the 5-minute re-sync | **Redis pub/sub** + re-sync |
+| "New outbox rows" nudge | evaluator → notifier | No: the 1 s poll is the fallback | **Redis pub/sub** |
+
+**The rule:** messages that must not be lost go through a **Redis Stream** (acknowledged, kept until processed) or the **Postgres outbox** (transactional); Redis **pub/sub** carries only messages that are safe to lose. That rule is the core of ADR-001.
+
+### 7.2 Options considered
+
+| | **Apache Kafka** | **Redpanda** | **NATS + JetStream** | **Redis (Streams + pub/sub)** |
+|---|---|---|---|---|
+| Footprint | JVM; realistically 1–2 GB+ even for one broker | Official guidance: ≥2 cores and 2 GB per core for production | Single Go binary; tens of MB | **Already running** (rate limits, sessions) |
+| Durable messaging | Excellent (replayable log) | Excellent | Very good (streams, acks, de-dup) | **Streams:** consumer groups, acks, pending lists, claiming from dead consumers; persistence via AOF |
+| Fire-and-forget fan-out | Possible, heavyweight | Same | Excellent | **Excellent (pub/sub)** |
+| Remote always-on probes | Public broker + careful auth | Same | **Leaf nodes**: best in class | Would need Redis exposed over TLS; workable but not ideal |
+| Clients | Go, TS | Go, TS (Kafka API) | Go, TS | **go-redis, ioredis** (ioredis already used) |
+| New thing to learn and operate | Yes | Yes | Yes | **No** |
+| What this design actually needs | Far more than needed | Far more than needed | More than needed | **Enough** |
+
+Footprint figures come from vendor docs and community reports; measure them yourself before quoting them.
+
+### 7.3 Decision: **Redis** [decided, D2]
+- **Fewest moving parts:** Redis is already in the stack; any other broker would be one more server to run, secure, monitor and back up.
+- **Streams give the guarantees the results path needs:** consumer groups, explicit acks, a pending list for unacknowledged entries, and `XAUTOCLAIM` to take over a dead consumer's work.
+- **The strongest guarantee lives in Postgres:** alerts go through the transactional outbox, so they survive even a Redis data loss.
+- **Memory:** nothing extra on the free VM.
+- **Honest limit (for the ADR):** Redis persists with AOF `everysec`, so a Redis crash can lose up to ~1 s of stream entries. For results that costs at most one round per affected monitor (closed as UNKNOWN, never DOWN). Alerts are not affected, because they live in Postgres.
+- **Interview story (ADR-001):** *"I compared Kafka, Redpanda, NATS and Redis. Results flow through a Redis Stream with consumer groups and ack-after-commit; alerts go through a Postgres outbox; live updates are fire-and-forget pub/sub. That covers every delivery guarantee the system needs with zero new infrastructure. The trigger for switching: always-on probes in remote regions (NATS leaf nodes)."*
+
+**Redis configuration**
+- `appendonly yes`, `appendfsync everysec`: the results stream, guest sessions and rate-limit counters survive a Redis restart.
+- `maxmemory 512mb`, `maxmemory-policy volatile-lru`: only keys with TTLs can be evicted, never the stream. The stream is bounded by `MAXLEN ~ 100000` (~50 MB at ~500 bytes per entry).
+- Bound to the Docker network only; password set; port not published.
+- Separate connections per role: a subscriber connection (subscribe mode can't run other commands), a blocking connection for `XREADGROUP ... BLOCK`, and a normal connection for everything else.
+
+**Streams, channels and keys**
+
+| Name | Kind | Producer → consumer | Payload |
+|---|---|---|---|
+| `ka:results` | **stream**, group `evaluators` | scheduler, api → evaluator | `d`: `ResultEntry` protobuf (result + round metadata); `tp`: traceparent |
+| `ka:live:<monitorId>` | pub/sub | evaluator → api | latest result(s) + verdict + region chips |
+| `ka:events:monitor` | pub/sub | api → scheduler, evaluator | `{id, op: created\|updated\|paused\|deleted}` |
+| `ka:events:outbox` | pub/sub | evaluator → notifier | `{}` (a wake-up nudge) |
+| `ka:rl:*` | keys with TTL | api | rate-limit counters (rate-limit-redis) |
+| `ka:sess:*` | keys with TTL | api | guest sessions |
+| `ka:chaos:*` | keys with TTL | api → chaos-target | demo target mode per session |
+
+### 7.4 When to revisit
+| Trigger | Change |
+|---|---|
+| One evaluator can't keep up | Partition: `ka:results:{0..N-1}` by `hash(monitorId) % N`, one active evaluator per partition (section 6.6) |
+| Always-on probes in other regions (paid upgrade, section 12.6) | Probes need a durable, reconnect-friendly link to the core: add **NATS with leaf nodes** at that point, or give probes an HTTPS pull API. Write a new ADR then |
+| Needing replayable event history (event sourcing, analytics pipelines) | Kafka-compatible log (Redpanda), with a bigger box |
+
+---
+
+## 8. Core algorithms
+
+### 8.1 Quorum verdict per round
+
+**Definitions**
+- `R` = regions selected for the monitor (e.g. 3).
+- A **round** is identified by `(monitorId, scheduledAt)`.
+- Round deadline = `scheduledAt + timeout + grace` (grace default 5 s).
+- A region's result is **eligible** if it arrived before the deadline **and** its batch was not marked `UNHEALTHY` (canary check, section 6.7).
+
+**When the round closes** (all eligible results in, or the deadline passed):
+```
+eligible   = results from healthy probes, received before deadline
+failures   = count(eligible where ok == false)
+reporting  = count(eligible)
+quorum     = monitor.quorum ?? floor(len(R)/2) + 1      # majority of configured regions
+
+if reporting < min(2, len(R)):            verdict = UNKNOWN    # not enough data → hold state
+elif failures >= quorum:                  verdict = DOWN
+elif failures > 0:                        verdict = DEGRADED
+else:                                     verdict = UP
+```
+
+**State machine on top of verdicts**
+- `consecutiveDown` / `consecutiveUp` counters per monitor.
+- UNKNOWN changes neither counter (no flapping when our own probes are sick).
+- Open an incident when `consecutiveDown >= failureThreshold` (default 2 rounds).
+- Resolve when `consecutiveUp >= recoveryThreshold` (default 2 rounds).
+- DEGRADED is shown on the UI and, if the user enables it, sent as a low-priority notification after N consecutive DEGRADED rounds.
+
+**Edge cases the tests must cover**
+- One region's result arrives after the deadline → ignored for the verdict (still stored, flagged `late=true`).
+- The dispatcher retries a batch after a timeout, but the first call actually succeeded → duplicate result for the same (round, region): idempotent upsert, counted once.
+- Scheduler failover re-sends a round → same `roundId`, so the evaluator treats it as a duplicate. A round that was in flight when the old scheduler died is either completed (if re-sent) or closed as UNKNOWN; it never counts as DOWN.
+- Evaluator crash after reading entries but before `XACK` → the new leader re-claims them (`XAUTOCLAIM`) → idempotent insert, each vote counted once.
+- All probes unhealthy (our network is down) → UNKNOWN; *system* alert to the operator (you), not to users.
+- Monitor config changes mid-round (regions removed) → close the round using the config snapshot taken when the round started.
+
+### 8.2 Latency anomaly: EWMA per (monitor, region)
+Separate per region, because Singapore → a US server is legitimately slower than Virginia → the same server.
+
+```
+α = 0.1                                   # smoothing; ≈ last ~20 samples matter most
+on each successful check with latency x (use log(x): latency is skewed):
+    y      = ln(x)
+    diff   = y - mean
+    mean   = mean + α·diff
+    var    = (1-α)·(var + α·diff²)        # exponentially weighted variance
+    z      = diff / sqrt(var + ε)
+    anomaly = (warmedUp and z > 4)        # warm-up: at least 30 samples
+```
+- Anomalies don't update the model with full weight (use α/4) so one spike doesn't shift the baseline.
+- State is a few floats per (monitor, region), kept in memory and snapshotted to Postgres every minute.
+- Why EWMA over the current 10-sample z-score: constant memory, adapts gradually, needs no DB query per check, and the log transform handles skewed latency. *(ADR.)*
+
+### 8.3 Regression: CUSUM changepoint detection
+Detects a **sustained** shift, which EWMA anomalies flag only as a series of spikes.
+
+```
+on each check (log-latency y, baseline mean μ and σ from a slow EWMA, α=0.01):
+    k = 0.5σ      # allowance: ignore shifts smaller than half a sigma
+    h = 8σ        # decision threshold
+    S = max(0, S + (y - μ - k))
+    if S > h:  regression detected at the point where S last was 0
+               → emit regression event {before: exp(μ), after: recent median}, reset S, re-baseline
+```
+- The emitted event goes through correlation (section 8.4) to attach any deploy in the previous 15 min.
+- Tuning `k` and `h` is done against recorded data from the chaos target (known shift times), and the chosen values are written in the ADR with the measured detection delay and false-positive rate.
+
+### 8.4 Incident correlation (grouping)
+When an incident opens, look for other incidents opened in the last **5 minutes** for the same user (or, for system-level insight, across all users anonymously) and score shared features:
+
+| Shared feature | Weight |
+|---|---|
+| Same resolved IP | 3 |
+| Same /24 (IPv4) or /48 (IPv6) | 2 |
+| Same ASN (from a local GeoLite2-ASN database) | 2 |
+| Same authoritative DNS provider (NS records) | 2 |
+| Same error class | 1 |
+| Same failing region set | 1 |
+| A deploy event for a linked service in the last 15 min | 3 |
+
+If score ≥ 4, join the existing group; the group page names the likely common cause: *"4 monitors failing since 14:02. All resolve to ASN 13335 (Cloudflare) and fail with TLS_HANDSHAKE. Likely a provider-side problem."*
+
+For **regional network issues**: if more than 30% of *all* monitors on a probe fail in one round while other probes see them UP, flag the probe/region as having a network problem (a system event) instead of opening user incidents.
+
+### 8.5 Cold-start detection
+For a monitor, a slow check is labelled **COLD_START** instead of an anomaly when:
+- the time since the previous request from *any* region to that host was > the idle threshold (default 5 min, or learned), **and**
+- the TTFB is > 3× the region's EWMA baseline, **and**
+- the next check (within the same round from another region, or the next round) is back to normal.
+
+Over time, if > 50% of post-idle checks are cold starts, show a suggestion: *"This service appears to sleep when idle (cold starts ≈ 2.8 s). Typical of free hosting tiers."*
+
+### 8.6 Exactly-once alert *effects* (outbox pattern)
+Goal: an alert is sent **once** even if processes crash at any point.
+
+1. The evaluator writes the incident change **and** one `outbox` row per channel to notify (`id`, `idempotency_key = incidentId:eventType:channelId`, `payload`, `status = PENDING`, `attempts = 0`, `next_attempt_at = now()`) in **one Postgres transaction**. Both happen or neither.
+2. The notifier claims rows with `FOR UPDATE SKIP LOCKED` (section 6.8), setting `status = SENDING` and a `locked_until` lease. A notifier that crashes mid-send loses its lease, and the row is reclaimed after it expires.
+3. Before sending, it checks `alert_deliveries` for that `idempotency_key` with status `DELIVERED`; if found, it marks the row `DELIVERED` and skips it.
+4. It sends, records the attempt in `alert_deliveries` (HTTP status, latency, error), and sets the outbox row to `DELIVERED`.
+5. On failure: `attempts += 1`, `next_attempt_at = now() + backoff(attempts)` with backoff `5s, 30s, 2m, 10m, 30m, 1h, 2h, 4h`, `status = PENDING`. After 8 attempts: `status = FAILED` (the dead-letter state), visible in the UI with a **"retry"** button that resets it to `PENDING`.
+6. A cleanup job deletes `DELIVERED` outbox rows older than 7 days (the `alert_deliveries` log is kept for 90 days).
+
+*Honest note for the ADR:* the receiver (Discord, Slack) is not transactional, so a crash **after** a successful send but **before** step 4 is recorded can still double-send. This is "at least once delivery, effectively once in practice". The generic webhook includes the idempotency key in a header so receivers can de-dup.
+
+### 8.7 Accuracy meter (ground truth)
+The chaos target knows the true state at every moment (from its mode change log). A background job compares it with what Keepalive concluded for the demo monitors:
+- **Detection time:** mode → `down_all` at T0; incident opened at T1; record T1 − T0. Show p50/p95 over 30 days.
+- **False alerts:** incidents opened while the truth was `healthy`, `flaky` or `down_region` (single region). **Target: 0.**
+- **Missed outages:** `down_all` periods longer than (threshold × interval + 30 s) with no incident.
+- **Recovery time:** restore → resolved.
+
+This turns "never cries wolf" from a slogan into a **measured number on a public page**.
+
+---
+
+## 9. Data model
+
+PostgreSQL 16 + TimescaleDB. Prisma stays for the API's configuration tables; the Go services use `pgx`. The hypertable and continuous aggregates are created by **raw SQL migrations** (Prisma doesn't model Timescale features).
+
+### 9.1 Configuration tables (summary)
+
+```text
+users(id, email, password_hash, github_id?, is_guest, guest_expires_at?, created_at)
+refresh_tokens(id, user_id, token_hash, expires_at, revoked_at?)      -- replaces users.refreshToken; multi-device
+monitors(id, user_id, type, name, target, method, headers_enc?, body?, expect_status, keyword?,
+         keyword_mode?, timeout_ms, interval_s, regions[], quorum?, failure_threshold,
+         recovery_threshold, may_sleep, paused, tags[], created_at, updated_at)
+heartbeats(monitor_id PK→monitors, token_hash, period_s | cron, grace_s, last_ping_at?)
+notification_channels(id, user_id, type, config_enc, name, verified_at?, enabled)
+notification_policies(monitor_id, channel_id, events[], quiet_hours?, renotify_minutes?)
+status_pages(id, user_id, slug, title, custom_domain?, show_urls, created_at)
+status_page_monitors(status_page_id, monitor_id, display_name, position)
+deploys(id, user_id, service, version, commit?, url?, created_at)
+monitor_deploy_links(monitor_id, service)
+probes(id, region, provider, version, last_heartbeat_at, health)
+```
+
+### 9.2 Time-series
+
+```sql
+CREATE TABLE check_results (
+  time          timestamptz NOT NULL,        -- when the probe started the check
+  monitor_id    uuid        NOT NULL,
+  round_id      text        NOT NULL,        -- monitorId:scheduledAtMs
+  region        text        NOT NULL,
+  probe_id      text        NOT NULL,
+  ok            boolean     NOT NULL,
+  status_code   smallint,
+  error_class   text,
+  error_detail  text,                        -- truncated
+  dns_ms        integer, connect_ms integer, tls_ms integer, ttfb_ms integer, total_ms integer,
+  resolved_ip   inet,
+  is_anomaly    boolean NOT NULL DEFAULT false,
+  is_cold_start boolean NOT NULL DEFAULT false,
+  late          boolean NOT NULL DEFAULT false,
+  UNIQUE (monitor_id, round_id, region, time)    -- idempotent insert (time included: hypertable rule)
+);
+SELECT create_hypertable('check_results', 'time', chunk_time_interval => interval '1 day');
+-- compress chunks older than 3 days, segmented by monitor_id; drop raw data after 30 days
+-- continuous aggregates: check_results_1m, check_results_1h (count, ok count, p50/p95 via percentile_agg)
+-- the 1h aggregate keeps 1 year; status page uptime bars come from the 1h aggregate
+```
+
+```text
+rounds(monitor_id, round_id, scheduled_at, verdict, failures, reporting, closed_at)   -- hypertable too
+incidents(id, monitor_id, group_id?, status, opened_at, acknowledged_at?, resolved_at?,
+          error_class, summary)
+incident_events(id, incident_id, at, kind, data jsonb)            -- the timeline
+incident_groups(id, user_id?, opened_at, cause_summary, features jsonb)
+monitor_state(monitor_id PK, verdict, consecutive_down, consecutive_up, ewma jsonb, cusum jsonb,
+              updated_at)                                         -- evaluator snapshot (every minute)
+outbox(id, idempotency_key UNIQUE, channel_id, event_type, payload jsonb, traceparent,
+       status, attempts, next_attempt_at, locked_until?, created_at, delivered_at?)
+       -- index on (status, next_attempt_at)
+alert_deliveries(id, idempotency_key, channel_id, attempt, status, http_status?, latency_ms?,
+                 error?, at)
+chaos_truth(session_id, at, mode)                                  -- accuracy meter input
+```
+
+### 9.3 Data volume estimate
+- 1,000 monitors × 3 regions × 1 check/min = **4.3 M rows/day**. Raw, about 150 bytes/row → ~650 MB/day uncompressed; Timescale compression typically reduces time-series data like this by 10×+ (measure it and put the real number in the ADR). With 3-day uncompressed and 30-day retention, a few GB of disk. That fits on a small VM.
+- Realistic early usage (a few hundred monitors) is a fraction of that.
+
+---
+
+## 10. Observability
+
+### 10.1 Instrumentation
+- **OpenTelemetry SDKs** in every service (Go: `go.opentelemetry.io/otel`; Node: `@opentelemetry/sdk-node`).
+- **Traces:** one trace per round: `scheduler.dispatch` → `probe.check` (with child spans per phase: dns, connect, tls, ttfb) → `scheduler.xadd` → `evaluator.process` → `evaluator.verdict` → `notifier.send`. Trace context travels in the HTTPS request headers to the probes, in the `tp` field of stream entries, in a `traceparent` field of pub/sub payloads, and in a column of each outbox row.
+- **Metrics** (via the OTel Collector, exported as Prometheus-compatible):
+
+| Metric | Type | Labels |
+|---|---|---|
+| `schedule_drift_ms` | histogram | |
+| `checks_dispatched_total` | counter | region |
+| `probe_check_duration_ms` | histogram | region, outcome |
+| `probe_inflight` | gauge | region |
+| `results_processed_total` | counter | |
+| `result_to_verdict_ms` | histogram | |
+| `round_verdicts_total` | counter | verdict |
+| `results_stream_lag` | gauge | (entries not yet read by the group) |
+| `results_stream_pending` | gauge | (read but not yet acknowledged) |
+| `results_dropped_total` | counter | |
+| `probe_batch_duration_ms` | histogram | region, outcome |
+| `redis_publish_errors_total` | counter | channel |
+| `alert_delivery_ms` | histogram | channel_type, outcome |
+| `outbox_pending` | gauge | status |
+| `sse_connections` | gauge | |
+
+- **Logs:** structured JSON with `trace_id`, shipped by the collector.
+- **Cardinality rule:** never use `monitor_id` as a metric label (it would blow the free tier's series limit). Per-monitor data lives in Timescale, not in metrics.
+
+### 10.2 Backend for telemetry **[Proposal]**
+**Grafana Cloud free tier** at the start: reportedly 10k active metric series, 50 GB of logs/traces ingest, 14-day retention. That's ample if the cardinality rule above is followed (**verify current limits on grafana.com**). It costs nothing in RAM on the VM. Fallback if limits change: self-hosted Prometheus + Loki + Tempo + Grafana on a second small VM (about €6/month).
+
+Public dashboard: a Grafana **public dashboard / snapshot** link, plus the custom "Under the hood" page (section 4.12) which reads from our own API (backed by a small `/api/v2/system/stats` endpoint), so it works without exposing Grafana.
+
+### 10.3 SLOs (shown publicly)
+
+| SLO | Target | Measured from |
+|---|---|---|
+| Schedule drift p99 | < batch window (20 s) + 1 s; < 1 s with always-on probes (upgrade path) | `schedule_drift_ms` |
+| Result → verdict p99 | < 5 s | `result_to_verdict_ms` |
+| Verdict → alert delivered p95 | < 30 s | outbox `created_at` → delivery |
+| False alerts on ground-truth targets | 0 per 30 days | accuracy meter |
+| Detection time on ground-truth outages p95 | < interval × threshold + 30 s | accuracy meter |
+| API availability (external checker) | 99.5% | external uptime service |
+
+Plus operator alerts (to you): results stream lag growing, no scheduler or evaluator leader for > 30 s, probe region unavailable, outbox backlog or `FAILED` rows, disk > 80%, backup failed.
+
+---
+
+## 11. Security and abuse prevention
+
+A public demo that makes requests to user-supplied URLs is an attractive tool for attackers. Treat this section as non-negotiable (anti-goal A3).
+
+| Threat | Control |
+|---|---|
+| **SSRF** (reach internal networks / cloud metadata) | Validate in the API (existing `ssrf.ts`); **enforce at dial time in the probe** (Go `Dialer.Control` blocks private, loopback, link-local, CGNAT, metadata, reserved, IPv4-mapped IPv6). No redirects by default; when enabled, each hop re-validated. Probes run in VMs with no access to anything internal anyway |
+| **DDoS amplification** via many monitors on one victim | Global per-target-host rate cap per probe (1 req/s); per-account monitor caps; minimum intervals; a target-host denylist; guests limited further |
+| **Guest abuse** | Guest creation rate limited per IP (e.g. 5 per hour) through Redis; Cloudflare Turnstile (free) on "Try it" if abuse appears; guest data expires after 24 h |
+| **Probe impersonation / misuse** | Probe function URLs accept only HMAC-signed batches (per-region secret, timestamp, 30 s replay window). Lambda reserved concurrency capped (e.g. 5) so a leaked URL can't run up a bill. Results only enter the system through the dispatcher's response, never by direct publishing |
+| **Secrets in monitor headers** (e.g. API keys) | Encrypted at rest (AES-256-GCM, key from env / a secrets file); never returned in full by the API; never logged |
+| **Webhook receivers spoofing** | Outgoing webhooks signed with HMAC-SHA256 per channel secret |
+| **Heartbeat token leakage** | Tokens are random 128-bit values, stored hashed; the URL is the only secret; can be rotated |
+| **Auth** | Existing JWT cookies, plus: refresh tokens hashed and stored per device; login doesn't reveal whether an email exists; `trust proxy` set correctly; CSRF protection is covered by SameSite=strict cookies plus checking the `Origin` header on state-changing requests |
+| **Supply chain / CI** | Dependabot or Renovate; `npm audit` and `govulncheck` in CI; images signed (cosign) **[stretch]** |
+| **Cost blow-up** | AWS budget alert at **$1**; Lambda reserved concurrency cap; global monitor cap enforced in the API; Cloudflare in front of everything |
+
+---
+
+## 12. Hosting and cost
+
+> **Budget: about $1–2 per month in total.** The design below costs **~$1/month**: only the domain name is paid; everything else uses free tiers.
+> Prices and free-tier limits come from web research on **2026-12-08**. Several providers changed them during 2026, and sources didn't all agree, so **check each on the provider's own page before relying on it.** Links are in 12.7.
+
+### 12.1 The $1/month setup
+
+| Part | Where | Cost |
+|---|---|---|
+| Core VM (API, scheduler ×2, evaluator ×2, notifier, chaos target, Postgres + Timescale, Redis, OTel collector) | **Oracle Cloud Always Free**, Ampere A1 Arm VM: up to **2 OCPU / 12 GB RAM** (after the 2026 cut), 200 GB block storage total | $0 |
+| Probes in 3 regions | **AWS Lambda** always-free tier: Frankfurt, Virginia, Singapore (section 6.7) | $0 |
+| Landing page + React app, DNS, TLS edge, CDN, status page caching | **Cloudflare** free plan + **Cloudflare Pages** | $0 |
+| Telemetry (metrics, logs, traces) | **Grafana Cloud** free tier (reportedly 10k series, 50 GB logs/traces, 14-day retention) | $0 |
+| Backups | **Cloudflare R2** free allowance (or Backblaze B2) | $0 |
+| Email alerts | a transactional email API with a free tier (Resend / Postmark: verify limits) | $0 |
+| Container images | GitHub Container Registry (free for public repos) | $0 |
+| CI/CD | GitHub Actions (free for public repos) | $0 |
+| External check of our own stack | a free tier of a third-party uptime checker | $0 |
+| **Domain** | any registrar, `.com` / `.dev` ≈ $10–15/year | **~$1/month** |
+| **Total** | | **~$1/month** |
+
+*Even cheaper:* skip the domain and use the free `*.pages.dev` hostname for the frontend plus a free subdomain for the API. Possible, but a real domain looks much better to recruiters, and Cloudflare's features (status-page caching rules, origin protection) work best on your own domain.
+
+### 12.2 Sizing the core on 2 OCPU / 12 GB (Arm)
+
+| Service | Expected RAM |
+|---|---|
+| Postgres + TimescaleDB (shared_buffers ~2 GB) | 3–4 GB |
+| api (Node) | ~300 MB |
+| notifier (Node) | ~200 MB |
+| scheduler ×2, evaluator ×2 (leader + standby each), chaos-target (Go) | ~30–150 MB each |
+| Redis (maxmemory 512 MB) | ~100–500 MB |
+| OTel collector | ~150 MB |
+| Caddy | ~50 MB |
+| **Total** | **~5–6 GB**, leaving headroom |
+
+All images must be built for **arm64** (multi-arch builds in CI).
+
+### 12.3 Making a free core reliable enough for a public demo
+
+The Oracle free tier is the biggest risk in this plan. Known issues from the research: Oracle **halved** the Always Free Arm allowance in mid-2026 (instances over the new limit were reportedly disabled, then deleted); long-standing reports of **idle free instances being reclaimed**; and free Arm capacity **sometimes unavailable** in some regions. Mitigations:
+
+1. **Stay inside the limits:** one VM at exactly 2 OCPU / 12 GB or less. Never exceed the documented allowance.
+2. **Idle reclamation:** a monitoring system is busy around the clock, which helps. Many users also **upgrade the account to Pay-As-You-Go**, which reportedly keeps Always Free resources free and exempts them from idle reclamation. **Verify on Oracle's docs before relying on it**, and set an Oracle budget alert at $1 if you do.
+3. **Rebuild in 30 minutes:** everything lives in code (Docker Compose, Caddyfile, a `bootstrap.sh` that installs Docker and starts the stack). Rebuilding is: new VM → run script → restore backup.
+4. **Nightly backups** of Postgres to R2 (`pg_dump`, compressed), keeping 14 days; a **monthly restore test** (automated in CI against a throwaway container).
+5. **Static landing page on Cloudflare Pages:** if the core is down, the landing page still loads and shows "live demo temporarily unavailable" with the GIF and the architecture write-up, never a blank error (anti-goal A4).
+6. **External uptime check** of the core, so you hear about an outage before a recruiter does.
+7. **Fallback host if Oracle fails you:** any $4–6/month VPS (DigitalOcean, Vultr, Hetzner, Linode). That would break the budget, so treat it as a temporary emergency move only.
+
+### 12.4 Staying inside the AWS free tier
+
+- **Account plan:** AWS changed its free tier in July 2025. On the newer "Free plan", reportedly only always-free offers are active, and accounts must move to the **Paid plan** to keep running long-term; always-free allowances (like Lambda's) still apply there and you pay only above them. **Verify the current rules when you create the account.**
+- **Budget alert at $1** (AWS Budgets) on day one.
+- **Limits built into the design:** batches at most every 20 s per region; Lambda memory 128 MB; reserved concurrency cap (e.g. 5 per region); a global cap on monitors and a 60 s minimum interval enforced in the API.
+- **Data transfer:** responses are small JSON; outbound data stays far below AWS's free data-transfer allowance (verify).
+- **Capacity at this setup:** with 20 s batches, each region can comfortably run several hundred checks per minute. That's enough for the demo plus a few dozen real users; the global monitor cap protects the free tier.
+
+### 12.5 Deployment mechanics
+- **Core:** Docker Compose with **Caddy** (automatic TLS), behind Cloudflare. The Oracle VCN firewall (security list) allows only 80/443 and SSH by key. Postgres and Redis are internal (no published ports).
+- **Probes:** a small IaC setup for the 3 Lambdas. **[Proposal]** AWS SAM or OpenTofu: one template, applied per region with the region as a variable. Function URL, `AWS_IAM`-less auth (HMAC is checked in code), reserved concurrency, log retention 3 days (CloudWatch Logs free allowance is small).
+- **CI/CD (GitHub Actions):** lint + tests → build arm64 images → push to GHCR → deploy core via SSH (`docker compose pull && docker compose up -d`) → deploy Lambdas (`sam deploy` or `tofu apply` per region) → Cloudflare Pages builds the frontend from the repo automatically.
+- **Migrations:** a one-off container run before the new API version starts.
+- **Status pages and stale-if-error:** Cloudflare caches status-page HTML for 30 s; a cache rule serves stale content when the origin errors, so the page survives a core outage.
+
+### 12.6 Upgrade path (only if budget appears later)
+
+| Budget | Change | What it improves |
+|---|---|---|
+| ~$5–10/mo | Move the core to a paid VPS (Hetzner CAX11 reported ~€5.99/mo after 2026 rises; DigitalOcean/Vultr ~$4–6) | Removes the Oracle risk |
+| ~$7–10/mo more | Always-on probes on Fly.io (`shared-cpu-1x` 256 MB reported ~$2.19/mo each); add NATS leaf nodes or an HTTPS pull API for them (section 7.4) | No batching delay; probes on a second provider |
+| ~$40–60/mo | Two core VMs (Postgres streaming replica, Redis replica with Sentinel, each leader and its standby on different machines) | Real high availability, stronger chaos-testing story |
+
+### 12.7 Sources (research on 2026-12-08)
+- Oracle Always Free: [Oracle docs](https://docs.oracle.com/iaas/Content/FreeTier/resourceref.htm), [InfoQ](https://infoq.com/news/2026/07/oracle-cloud-free-tier-limits/), [Linuxiac](https://linuxiac.com/?p=214114)
+- AWS free tier and Lambda: [AWS Free Tier FAQs](https://aws.amazon.com/de/free/faqs/), [AWS serverless free tier](https://aws.amazon.com/free/serverless), [AWS docs (pre July 2025 accounts)](https://docs.aws.amazon.com/en_us/awsaccountbilling/latest/aboutv2/billing-free-tier.html), [Rackspace: what's free in AWS in 2026](https://spot.rackspace.com/blog/aws-free-tier)
+- Grafana Cloud free tier: [grafana.com](https://grafana.com/products/cloud/free-tier/)
+- Cloudflare Pages limits: [Cloudflare docs](https://developers.cloudflare.com/pages/platform/limits)
+- Upgrade-path pricing: [Hetzner 2026 prices (devshot)](https://devshot.co/blog/hetzner-cloud-pricing), [Northflank on Hetzner](https://northflank.com/blog/hetzner-cloud-server-price-increases), [Fly.io pricing](https://fly.io/docs/about/pricing/), [Fly.io 2026 update](https://fly.io/pricing-update/), [DigitalOcean/Vultr comparison](https://dev.to/kimcomplete/cheap-vps-in-2026-digitalocean-and-vultr-compared-with-our-value-picks-340j)
+- Redpanda hardware requirements: [Redpanda docs](https://docs.redpanda.com/current/deploy/redpanda/manual/production/requirements/)
+
+---
+
+## 13. Testing, load testing and chaos testing
+
+Load and chaos testing are **proof that the product works**, not the product (as agreed).
+
+### 13.1 Automated tests
+| Level | Tooling | Covers |
+|---|---|---|
+| Unit (Go) | `go test`, table tests | Quorum verdict edge cases (section 8.1 list), EWMA/CUSUM maths, SSRF dialer, error classification, jitter distribution |
+| Unit (TS) | Vitest (existing) | API validation, auth, notifier formatting |
+| Property-based | `rapid` (Go) / `fast-check` (TS) | Quorum: "a single region failing never produces DOWN when ≥3 regions"; scheduler: "every monitor is scheduled exactly once per interval"; outbox: "concurrent notifiers never deliver the same idempotency key twice" |
+| Integration | **Testcontainers** (Postgres+Timescale, Redis) | Full round: scheduler → fake probe (local HTTP server) → `ka:results` stream → evaluator → outbox → notifier with a fake Discord server; SSE client receives the live update |
+| Contract | buf breaking-change checks on `/proto` | Go and TS stay compatible |
+| End-to-end | Playwright (nightly, against production) | The 2-minute recruiter path (section 5.3) |
+
+The existing test suite is migrated where the logic survives, and deleted where the code it tests is removed (BullMQ workers).
+
+### 13.2 Load testing (k6 + a fake fleet)
+- **Fake endpoint fleet:** a Go server that pretends to be N thousand distinct hosts (`h1234.fleet.test` via wildcard DNS inside the test network) with configurable latency distributions and failure rates.
+- **Scenarios:** 1k / 5k / 10k monitors at 60 s × 3 regions; API load (k6) at the same time; SSE with 500 concurrent clients.
+- **Report** (committed in `docs/reports/`): schedule drift p99, result→verdict p99, results stream lag, outbox throughput, CPU and memory per service, the size of the box needed. Graphs exported from Grafana. The headline number goes on the "Under the hood" page.
+
+### 13.3 Chaos testing
+Scripted scenarios with expected outcomes, run in a staging environment (Option A's free VM is ideal for staging):
+
+| Scenario | Tool | Expected |
+|---|---|---|
+| Kill the scheduler leader | `docker kill` | Standby takes the advisory lock and resumes in < 5 s; no duplicate alerts; at most one round per monitor is UNKNOWN; drift spike recorded |
+| Kill the evaluator leader mid-batch | `docker kill` | Standby takes over in < 5 s, re-claims pending entries with `XAUTOCLAIM`; no lost or double-counted results; checks keep being scheduled throughout |
+| Stop the evaluator for 10 minutes (simulated long deploy) | `docker stop` both evaluators | Scheduling continues; results queue in the stream; on restart the backlog is processed in order and verdicts catch up |
+| Kill the evaluator mid-transaction | `docker kill` during the verdict transaction | Transaction rolled back as a whole; entries not acked, so they are re-processed; no incident without its outbox row or vice versa |
+| Kill the notifier after send, before recording it | fault injection flag | Lease expires → row reclaimed → idempotency check; at most one duplicate in the worst case (documented) |
+| One probe region unreachable | block the function URL / return errors | Region missing → UNKNOWN or majority from others; no false incident; system event raised |
+| 2 s latency between probes and core | toxiproxy | Results late → `late=true`; verdicts still correct within the grace period |
+| Clock skew on one probe (±30 s) | `faketime` | Evaluator uses `scheduledAt` from the scheduler, not the probe clock; verify |
+| Postgres restart | `docker restart` | Services reconnect; outbox catches up; no lost alerts |
+| Redis restart | `docker restart` | Live updates pause, SSE clients reconnect and refresh state; the results stream is restored from AOF (at most ~1 s of entries lost → those rounds close as UNKNOWN); the scheduler buffers results during the outage; config changes made during the gap applied by the 5-minute re-sync; alerts unaffected (they are in Postgres) |
+
+A **chaos report** with timelines and screenshots goes in `docs/reports/chaos.md`; a 30-second screen recording of "kill the leader" goes on the "Under the hood" page.
+
+---
+
+## 14. Phased roadmap with acceptance criteria
+
+Each phase ends with something **publicly usable** (the agreed principle). Durations assume AI-assisted coding and part-time work, and are rough.
+
+### Phase 0: Foundations and fixes (≈ 1 week)
+- Monorepo layout (section 16.3), Docker Compose for local dev, GitHub Actions CI.
+- Fix the known bugs from the code review: alert layouts, extensionless ESM imports (build/start), hanging `/stats/counts`, `trust proxy`, user enumeration, error leaks, hashed refresh tokens.
+- Monitor update / pause / delete endpoints and UI.
+- OpenTelemetry in the existing API; Grafana Cloud connected.
+- ADR template plus ADR-001 (event backbone choice).
+- **Done when:** `npm run build && npm start` works from a clean checkout; CI is green; traces from the API appear in Grafana.
+
+### Phase 1: Public MVP with live updates (≈ 2 weeks)
+- Deploy the core to the Oracle Always Free VM behind Cloudflare; domain; HTTPS; nightly backups to R2.
+- Guest mode, landing page, guided tour.
+- SSE live updates (still single-region, still the old worker internally if needed).
+- Discord alerts fixed and the demo Discord feed panel.
+- **Done when:** a stranger can open the link, click "Try it", add a URL and see live results in < 10 s, on a phone and a laptop.
+
+### Phase 2: The new pipeline: Go scheduler, evaluator and probe (≈ 3 weeks)
+- Redis stream, channels and keys from section 7.3.
+- Go probe with httptrace phases, SSRF dialer, error classes; Go scheduler with leader election and the probe dispatcher; Go evaluator with leader election, the `ka:results` consumer group, persistence and the single-region state machine.
+- TimescaleDB migration; `check_results` hypertable; data migrated from `Check`.
+- BullMQ removed.
+- **Done when:** checks flow scheduler → probe → stream → evaluator → Timescale → SSE; killing either leader causes < 5 s of disruption with no lost results; phase waterfall visible in the UI.
+
+### Phase 3: Multi-region and quorum, plus notifications done right (≈ 2–3 weeks)
+- Probe Lambdas in 3 AWS regions; signed batch dispatch; canary self-health; AWS budget alert.
+- Round assembly and quorum verdicts (section 8.1); region chips; world map.
+- Outbox + notifier (`SKIP LOCKED` polling) with Discord, Slack, email, generic webhook; delivery log; `FAILED` state with a retry button.
+- **Done when:** the chaos target in `down_region` mode produces DEGRADED and **no** alert; `down_all` produces exactly one alert per channel.
+
+### Phase 4: Chaos target, break-it panel, incidents (≈ 2 weeks)
+- Chaos target with all modes and per-session isolation.
+- Break-it panel with "expected / what happened" cards.
+- Incident lifecycle, timeline, acknowledge-from-Slack/Discord link, plain-English diagnosis.
+- Accuracy meter (section 8.7).
+- **Done when:** the full 2-minute recruiter path works end to end; the nightly Playwright test passes.
+
+### Phase 5: Latency intelligence and deploys (≈ 2 weeks)
+- EWMA anomalies, CUSUM regressions, cold-start detection.
+- Deploy webhook, deploy markers, deploy correlation.
+- Incident grouping (section 8.4).
+- **Done when:** "Simulate deploy + regression" in the break-it panel produces a regression tagged with the deploy, with measured detection delay recorded in the ADR.
+
+### Phase 6: Product completeness for real users (≈ 2 weeks)
+- Heartbeat monitors; TCP and TLS-expiry monitors.
+- Status pages with stale-if-error caching.
+- Sign in with GitHub; escalation; quiet hours; re-notify.
+- Point-in-time backups; restore test.
+- **Done when:** you (as Sam the indie dev) monitor your own real projects with it, including a cron job and a public status page, for 2 weeks with zero false alerts.
+
+### Phase 7: Proof and polish (≈ 1–2 weeks)
+- "Under the hood" page complete with live numbers.
+- Load test and chaos test reports.
+- README with GIF, architecture diagram, ADR index, "how to run locally in one command".
+- **Optional:** Option C (two VMs, real HA); Playwright browser checks; Telegram; custom status page domains.
+- **Done when:** someone who has never seen the project understands what it does and why it's impressive in 2 minutes (test this on 2–3 friends).
+
+**Total: roughly 15–19 weeks part-time.** Phase 1 gives you a shareable link early; everything after it upgrades a live product.
+
+---
+
+## 15. Open decisions for you
+
+Most important first. Each has my recommendation; please confirm or change it.
+
+| # | Decision | Options | My recommendation |
+|---|---|---|---|
+| **D1** | **Niche** | (a) indie devs and small SaaS teams, as written; (b) something else you care about more (e.g. API-first companies, agencies managing client sites, open-source maintainers) | (a). It matches the hard features and is authentic to you |
+| **D2** | **Messaging** | Redis / NATS JetStream / Redpanda / Kafka | **Decided: Redis** (Streams for results, pub/sub for live updates and events) plus a Postgres outbox for alerts (section 7.3); the comparison is written up as ADR-001 |
+| **D3** | **Hosting** | ~$1/month free-tier setup (section 12.1) / paid upgrade path (12.6) | **Decided: ~$1–2/month.** Oracle core + Lambda probes + Cloudflare. Revisit only if Oracle proves unreliable |
+| **D4** | **Add Go** for the probe, scheduler, evaluator and chaos target | Go + TS / TS only | **Decided: Go + TS.** Go for the data plane, TypeScript for the control plane (6.2). AI writes most of it, but you must be able to explain it (anti-goal A6) |
+| **D5** | **Domain name** | your choice | Something short; `.dev` works well |
+| **D6** | **Open source?** | public repo / private | **Public**: recruiters can browse it, and GHCR + Actions are free for public repos |
+| **D7** | **Guest alerts** | demo feed only / also allow guests' own Discord | Demo feed only; own channels after "Save my monitors" |
+
+---
+
+## 16. Appendix
+
+### 16.1 Glossary
+- **Round:** one scheduled check of one monitor across all its regions.
+- **Verdict:** the outcome of a round: UP, DEGRADED, DOWN, UNKNOWN.
+- **Quorum:** the number of failing regions needed for DOWN.
+- **Redis Stream:** an append-only log inside Redis. Entries stay until trimmed, so a consumer that was down can catch up.
+- **Consumer group:** a named reader of a stream that tracks which entries were delivered and which were acknowledged (`XACK`); unacknowledged entries sit in a pending list and can be re-claimed (`XAUTOCLAIM`).
+- **Pub/sub:** publish/subscribe messaging. Redis delivers each message to whoever is subscribed at that moment and does not store it.
+- **Outbox:** a table written in the same transaction as a state change, then processed by a worker; prevents "state changed but message lost" and the reverse.
+- **`SKIP LOCKED`:** a Postgres option that lets several workers take different rows from the same table without blocking each other or taking the same row twice.
+- **Advisory lock:** a named lock in Postgres that the application defines; used here to pick the scheduler leader and the evaluator leader.
+- **EWMA:** exponentially weighted moving average: recent values count more, old ones fade.
+- **CUSUM:** cumulative sum control chart: accumulates small deviations to detect a sustained shift.
+- **Hypertable:** a TimescaleDB table partitioned automatically by time into chunks.
+- **SSE:** Server-Sent Events: a one-way server → browser stream over a normal HTTP response.
+- **ADR:** Architecture Decision Record: a one-page note of a decision, the options and the reason.
+
+### 16.2 Message schema sketch (protobuf)
+
+```protobuf
+syntax = "proto3";
+package keepalive.v1;
+
+message CheckRequest {
+  string round_id = 1;            // "<monitorId>:<scheduledAtMs>"
+  string monitor_id = 2;
+  int64  scheduled_at_ms = 3;
+  string region = 4;
+  CheckSpec spec = 5;             // snapshot of config at scheduling time
+}
+
+message CheckSpec {
+  enum Type { HTTP = 0; TCP = 1; TLS = 2; }
+  Type   type = 1;
+  string target = 2;
+  string method = 3;
+  map<string, string> headers = 4; // decrypted only inside the probe's memory
+  bytes  body = 5;
+  repeated StatusRange expect_status = 6;
+  string keyword = 7;
+  bool   keyword_must_be_absent = 8;
+  int32  timeout_ms = 9;
+}
+
+message StatusRange { int32 from = 1; int32 to = 2; }
+
+message CheckResult {
+  string round_id = 1;
+  string monitor_id = 2;
+  string region = 3;
+  string probe_id = 4;
+  int64  started_at_ms = 5;
+  bool   ok = 6;
+  int32  status_code = 7;
+  string error_class = 8;
+  string error_detail = 9;
+  Timings timings = 10;
+  string resolved_ip = 11;
+  string probe_version = 12;
+}
+
+message Timings { int32 dns_ms = 1; int32 connect_ms = 2; int32 tls_ms = 3; int32 ttfb_ms = 4; int32 total_ms = 5; }
+
+// Sent by the dispatcher to a regional Lambda (HTTPS, HMAC-signed)
+message CheckBatch {
+  string batch_id = 1; string region = 2; int64 sent_at_ms = 3;
+  repeated CheckRequest checks = 4;
+}
+
+// Returned in the Lambda's HTTP response
+message CheckBatchResult {
+  string batch_id = 1; string region = 2; string probe_version = 3;
+  enum Health { HEALTHY = 0; UNHEALTHY = 1; }   // from canary checks
+  Health health = 4;
+  bool probe_cold_start = 5;
+  repeated CheckResult results = 6;
+}
+
+// One entry in the ka:results Redis Stream (field "d"), written by the scheduler
+// (probe results, synthetic heartbeat-deadline failures) and the api (heartbeat pings)
+message ResultEntry {
+  CheckResult result = 1;
+  repeated string expected_regions = 2;   // round metadata, so the evaluator knows how many votes to wait for
+  int32  quorum = 3;
+  int64  deadline_ms = 4;
+  enum Source { PROBE = 0; HEARTBEAT_PING = 1; HEARTBEAT_MISSED = 2; PROBE_UNAVAILABLE = 3; }
+  Source source = 5;
+}
+```
+
+Note: decrypted monitor headers are sent to the probes inside the batch. They travel over HTTPS to the function URL, and the batch is HMAC-signed. The ADR should note this trade-off. The alternative (encrypt per probe with the probe's public key) is a stretch goal.
+
+### 16.3 Repository layout
+
+```
+/
+├── apps/
+│   ├── api/            # TypeScript Express API (from current src/)
+│   ├── web/            # React frontend (from monitoring-frontend/)
+│   └── notifier/       # TypeScript notifier
+├── services/
+│   ├── scheduler/      # Go: timers + probe dispatcher
+│   ├── evaluator/      # Go: rounds, quorum, incidents, outbox writes
+│   ├── probe/          # Go: Lambda entry point
+│   └── chaos-target/   # Go
+├── pkg/                # shared Go code (checks, proto, telemetry)
+├── proto/              # protobuf + buf config
+├── infra/
+│   ├── compose/        # docker-compose.dev.yml, docker-compose.prod.yml, Caddyfile
+│   ├── aws/            # SAM/OpenTofu template for the probe Lambdas
+│   └── bootstrap/      # bootstrap.sh for the core VM
+├── migrations/         # SQL (Timescale) + Prisma migrations
+├── tests/
+│   ├── load/           # k6 scripts + fake fleet
+│   └── chaos/          # scenario scripts
+└── docs/
+    ├── adr/            # 001-messaging.md, 002-sse-vs-websockets.md, ...
+    ├── reports/        # load and chaos test results
+    └── ARCHITECTURE.pdf
+```
+
+### 16.4 Planned ADRs
+1. Messaging: Redis Streams + pub/sub and a Postgres outbox over Kafka, Redpanda and NATS
+2. SSE over WebSockets for live updates
+3. Leader election via Postgres advisory locks (over a Redis lock)
+4. Quorum verdict and UNKNOWN semantics
+5. EWMA + CUSUM over a fixed-window z-score
+6. Transactional outbox and "effectively once" alerts
+7. TimescaleDB over ClickHouse (one database to operate; SQL joins with config tables)
+8. Go for the data plane, TypeScript for the control plane
+12. Separate scheduler and evaluator services, joined by a Redis Stream with ack-after-commit
+9. Why not Kubernetes
+10. Hosting: Oracle Always Free + AWS Lambda probes + Cloudflare on a ~$1/month budget
+11. Lambda batch probes vs always-on probes (cost vs schedule precision)
