@@ -218,8 +218,14 @@ Every check result records **phase timings** (DNS, TCP connect, TLS handshake, t
 - Optional: email subscription to incident updates **[stretch]**.
 
 ### 4.10 Accounts, guests and limits
-- **Guest mode:** "Try it" creates an anonymous session (signed cookie), with demo monitors pre-created (section 5). Guest data expires 24 h after last activity. "Save my monitors" converts the guest to a full account with email and password; the data is kept.
-- **Full account:** email/password (existing). **[Proposal]** add "Sign in with GitHub" in phase 6, since the niche lives on GitHub.
+- **Guest mode:** "Try it" creates an anonymous session (signed cookie), with demo monitors pre-created (section 5). Guest data expires 24 h after last activity. "Save my monitors" converts the guest to a full account (email and password, Google or GitHub); the data is kept.
+- **Full account [decided]:** three ways to sign in, usable together on one account:
+  - **email and password** (existing),
+  - **Sign in with Google** (OpenID Connect: authorization code flow with PKCE; the ID token's signature, issuer, audience, expiry and nonce are verified),
+  - **Sign in with GitHub** (OAuth 2.0 authorization code flow; GitHub has no OpenID Connect for user sign-in, so the user id and verified primary email come from its API). The niche lives on GitHub, so this is the one most users will pick.
+- **Identities, not columns:** each external login is a row in `user_identities`, keyed by `(provider, provider subject)` (section 9.1). An account can have a password, a Google login and a GitHub login at the same time, and can unlink any of them except the last one.
+- **Account linking rules:** a provider login whose `(provider, subject)` is unknown creates a new account, unless the user is already signed in, in which case it is linked to that account. Accounts are **never** merged automatically because two emails match: that is a known account-takeover path. If the email already belongs to another account, the user is told to sign in to it first and link from settings.
+- **Sessions are ours:** whichever way the user signs in, Keepalive then issues its own access token (JWT cookie) and refresh token (hashed, per device, rotated). Google and GitHub tokens are used once to read the identity and are never stored.
 - **Limits** (configurable; values are initial proposals):
 
 | Limit | Guest | Free account |
@@ -558,6 +564,7 @@ Footprint figures come from vendor docs and community reports; measure them your
 | `ka:events:outbox` | pub/sub | evaluator → notifier | `{}` (a wake-up nudge) |
 | `ka:rl:*` | keys with TTL | api | rate-limit counters (rate-limit-redis) |
 | `ka:sess:*` | keys with TTL | api | guest sessions |
+| `ka:oauth:<state>` | keys with TTL (10 min) | api | sign-in in progress: PKCE verifier, OIDC nonce, return URL; deleted on first use |
 | `ka:chaos:*` | keys with TTL | api → chaos-target | demo target mode per session |
 
 ### 7.4 When to revisit
@@ -706,7 +713,8 @@ PostgreSQL 16 + TimescaleDB. Prisma stays for the API's configuration tables; th
 ### 9.1 Configuration tables (summary)
 
 ```text
-users(id, email, password_hash, github_id?, is_guest, guest_expires_at?, created_at)
+users(id, email, email_verified_at?, password_hash?, is_guest, guest_expires_at?, created_at)
+user_identities(provider, provider_subject, user_id, email?, created_at)  -- Google / GitHub logins; PK (provider, provider_subject)
 refresh_tokens(id, user_id, token_hash, expires_at, revoked_at?)      -- replaces users.refreshToken; multi-device
 monitors(id, user_id, type, name, target, method, headers_enc?, body?, expect_status, keyword?,
          keyword_mode?, timeout_ms, interval_s, regions[], quorum?, failure_threshold,
@@ -836,6 +844,7 @@ A public demo that makes requests to user-supplied URLs is an attractive tool fo
 | **Webhook receivers spoofing** | Outgoing webhooks signed with HMAC-SHA256 per channel secret |
 | **Heartbeat token leakage** | Tokens are random 128-bit values, stored hashed; the URL is the only secret; can be rotated |
 | **Auth** | Existing JWT cookies, plus: refresh tokens hashed and stored per device; login doesn't reveal whether an email exists; `trust proxy` set correctly; CSRF protection is covered by SameSite=strict cookies plus checking the `Origin` header on state-changing requests |
+| **Social sign-in (Google, GitHub)** | Authorization code flow with PKCE and a single-use `state` (stored in Redis, 10 min TTL) against login CSRF; Google ID tokens verified (signature from Google's published keys, `iss`, `aud`, `exp`, `nonce`); GitHub email used only if verified; exact redirect URIs registered; accounts linked only by an already signed-in user, never by matching email; provider tokens discarded after sign-in |
 | **Supply chain / CI** | Dependabot or Renovate; `npm audit` and `govulncheck` in CI; images signed (cosign) **[stretch]** |
 | **Cost blow-up** | AWS budget alert at **$1**; Lambda reserved concurrency cap; global monitor cap enforced in the API; Cloudflare in front of everything |
 
@@ -1014,7 +1023,7 @@ Each phase ends with something **publicly usable** (the agreed principle). Durat
 ### Phase 6: Product completeness for real users (≈ 2 weeks)
 - Heartbeat monitors; TCP and TLS-expiry monitors.
 - Status pages with stale-if-error caching.
-- Sign in with GitHub; escalation; quiet hours; re-notify.
+- Sign in with Google and GitHub (`user_identities`, account linking from settings); escalation; quiet hours; re-notify.
 - Point-in-time backups; restore test.
 - **Done when:** you (as Sam the indie dev) monitor your own real projects with it, including a cron job and a public status page, for 2 weeks with zero false alerts.
 
