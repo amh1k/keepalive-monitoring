@@ -1425,7 +1425,7 @@ Config tables stay tiny by comparison: a few thousand monitors and users, under 
 
 ### 9.1 Tooling [Proposal]
 
-- **Plain SQL migration files in `db/migrations/`**, applied by **dbmate** (a single binary, independent of language) from a one-shot `migrate` container. Compose starts the services only after it succeeds (`depends_on: condition: service_completed_successfully`).
+- **Plain SQL migration files in `migrations/`**, applied by **dbmate** (a single binary, independent of language) from a one-shot `migrate` container. Compose starts the services only after it succeeds (`depends_on: condition: service_completed_successfully`).
 - **Prisma stays as the API's typed client**, generated with `prisma db pull` from the migrated database, instead of owning migrations.
 - **Why not Prisma Migrate:** it can't express hypertables, compression, retention policies, continuous aggregates, column-level grants or the jobs above. It also treats anything it doesn't model as drift and proposes dropping it. With two languages using one database, a neutral SQL migration history is the simpler single source of truth.
 - Every migration is tested in CI: apply all migrations to an empty `timescaledb-ha` container, then run the integration tests against it.

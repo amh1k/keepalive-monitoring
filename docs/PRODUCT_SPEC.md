@@ -1171,14 +1171,16 @@ Note: decrypted monitor headers are sent to the probes inside the batch. They tr
 │   ├── compose/        # docker-compose.dev.yml, docker-compose.prod.yml, Caddyfile
 │   ├── aws/            # SAM/OpenTofu template for the probe Lambdas
 │   └── bootstrap/      # bootstrap.sh for the core VM
-├── migrations/         # SQL (Timescale) + Prisma migrations
+├── migrations/         # plain SQL migrations, applied by dbmate (docs/DATABASE.md)
 ├── tests/
 │   ├── load/           # k6 scripts + fake fleet
 │   └── chaos/          # scenario scripts
 └── docs/
     ├── adr/            # 001-messaging.md, 002-sse-vs-websockets.md, ...
     ├── reports/        # load and chaos test results
-    └── ARCHITECTURE.pdf
+    ├── PRODUCT_SPEC.md # this document
+    ├── ARCHITECTURE.md # architecture overview
+    └── DATABASE.md     # database schema
 ```
 
 ### 16.4 Planned ADRs
