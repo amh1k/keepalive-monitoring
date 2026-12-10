@@ -69,8 +69,8 @@
  cron jobs─►└───────────┘  heartbeat pings, incident acks + notes, "test channel" and "retry" outbox rows
 
             ┌───────────┐
-            │ scheduler │─► probes (fleet health), system_events
-            └───────────┘  reads monitors, heartbeats, regions
+            │ scheduler │─► probes (fleet health), system_events, heartbeats.published_ping_at
+            └───────────┘  reads monitors, heartbeats, regions; the only writer to the ka:results stream
 
             ┌───────────┐  check_results, rounds, monitor_state, incidents, incident_events,
             │ evaluator │─► incident_groups, regressions, outbox, system_events,
@@ -265,12 +265,13 @@ erDiagram
     rounds {
         timestamptz scheduled_at PK "partition column"
         uuid monitor_id PK
-        verdict verdict "UP DEGRADED DOWN UNKNOWN"
-        smallint expected
+        verdict verdict "NULL while the round is open"
+        text[] expected_regions
         smallint reporting
         smallint failures
         smallint quorum
         timestamptz deadline_at
+        timestamptz closed_at "NULL while open"
         round_close_reason close_reason
     }
     monitor_state {
@@ -693,9 +694,15 @@ CREATE TABLE heartbeats (
   grace_s       integer      NOT NULL DEFAULT 300 CHECK (grace_s BETWEEN 0 AND 86400),
   last_ping_at  timestamptz,
   last_start_at timestamptz,                              -- /start ping, for run duration
+  last_ping_ok  boolean,                                  -- false for a /fail ping
+  last_run_ms   integer,                                  -- /start → ping, when both arrived
+  published_ping_at timestamptz,                          -- the last ping the scheduler put on the stream
   FOREIGN KEY (monitor_id, monitor_type) REFERENCES monitors (id, type) ON DELETE CASCADE,
   CONSTRAINT heartbeats_schedule CHECK ((period_s IS NULL) <> (cron_expr IS NULL))
 );
+-- Pings recorded by the API but not yet published to the stream by the scheduler (usually empty).
+CREATE INDEX heartbeats_unpublished_idx ON heartbeats (monitor_id)
+  WHERE last_ping_at > coalesce(published_ping_at, '-infinity');
 
 CREATE TABLE deploys (
   id          uuid          PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -708,6 +715,7 @@ CREATE TABLE deploys (
   deployed_at timestamptz   NOT NULL DEFAULT now()
 );
 CREATE INDEX deploys_user_service_time_idx ON deploys (user_id, service, deployed_at DESC);
+ALTER TABLE deploys ADD CONSTRAINT deploys_id_user_key UNIQUE (id, user_id);   -- for same-owner links
 
 CREATE TABLE monitor_deploy_links (
   monitor_id uuid NOT NULL REFERENCES monitors (id) ON DELETE CASCADE,
@@ -774,23 +782,30 @@ CREATE TABLE monitor_state (
   CONSTRAINT monitor_state_counters CHECK (consecutive_down = 0 OR consecutive_up = 0)
 ) WITH (fillfactor = 70);   -- leave room on each page so the frequent updates stay HOT (no index churn)
 
--- One row per closed round.
+-- One row per round. Inserted as OPEN with the round's first vote (so a failover can always rebuild
+-- and close it), then completed when the round closes.
 CREATE TABLE rounds (
-  scheduled_at  timestamptz        NOT NULL,
-  monitor_id    uuid               NOT NULL,
-  verdict       verdict            NOT NULL,
-  expected      smallint           NOT NULL,              -- regions asked
-  reporting     smallint           NOT NULL,              -- eligible votes (on time, healthy probe)
-  failures      smallint           NOT NULL,
-  quorum        smallint           NOT NULL,
-  dispatched_at timestamptz,                              -- NULL for heartbeat rounds
-  deadline_at   timestamptz        NOT NULL,
-  closed_at     timestamptz        NOT NULL,
-  close_reason  round_close_reason NOT NULL,
+  scheduled_at     timestamptz        NOT NULL,
+  monitor_id       uuid               NOT NULL,
+  expected_regions text[]             NOT NULL,           -- regions asked
+  quorum           smallint           NOT NULL,
+  dispatched_at    timestamptz,                           -- NULL for heartbeat rounds
+  deadline_at      timestamptz        NOT NULL,           -- the same in every region
+  verdict          verdict,                               -- NULL while open
+  reporting        smallint,                              -- eligible votes (on time, healthy probe)
+  failures         smallint,
+  closed_at        timestamptz,                           -- NULL while open
+  close_reason     round_close_reason,
   CONSTRAINT rounds_key    UNIQUE (monitor_id, scheduled_at),
-  CONSTRAINT rounds_counts CHECK (failures <= reporting AND reporting <= expected)
+  CONSTRAINT rounds_closed CHECK ((closed_at IS NULL) = (verdict IS NULL)
+                                  AND (closed_at IS NULL) = (close_reason IS NULL)
+                                  AND (closed_at IS NULL) = (reporting IS NULL)
+                                  AND (closed_at IS NULL) = (failures IS NULL)),
+  CONSTRAINT rounds_counts CHECK (failures <= reporting AND reporting <= cardinality(expected_regions))
 );
 SELECT create_hypertable('rounds', by_range('scheduled_at', INTERVAL '1 day'));
+-- Open rounds: the failover rebuild reads exactly these (normally a few hundred rows at most).
+CREATE INDEX rounds_open_idx ON rounds (monitor_id, scheduled_at) WHERE closed_at IS NULL;
 
 -- One row per region per round (and one per heartbeat ping or missed deadline, region 'hb').
 CREATE TABLE check_results (
@@ -879,8 +894,8 @@ FROM rounds
 GROUP BY time_bucket(INTERVAL '1 hour', scheduled_at), monitor_id
 WITH NO DATA;
 
--- Refresh windows reach back a day: late rows from a backlog (section 6.6 of the spec) still land
--- in the roll-ups. Only invalidated buckets are recomputed, so a wide window stays cheap.
+-- Refresh windows reach back a day. The stream backlog is capped at 12 hours (spec section 7.3), so every
+-- late row from a backlog still lands in the roll-ups. Only invalidated buckets are recomputed, so a wide window stays cheap.
 SELECT add_continuous_aggregate_policy('latency_1m', start_offset => INTERVAL '1 day',
        end_offset => INTERVAL '1 minute', schedule_interval => INTERVAL '1 minute');
 SELECT add_continuous_aggregate_policy('latency_1h', start_offset => INTERVAL '3 days',
@@ -913,12 +928,13 @@ CREATE TABLE incident_groups (
   features      jsonb       NOT NULL DEFAULT '{}'         -- shared IP, /24, ASN, NS, error class, deploy
 );
 CREATE INDEX incident_groups_open_idx ON incident_groups (user_id, opened_at DESC) WHERE closed_at IS NULL;
+ALTER TABLE incident_groups ADD CONSTRAINT incident_groups_id_user_key UNIQUE (id, user_id);
 
 CREATE TABLE incidents (
   id                  uuid            PRIMARY KEY DEFAULT gen_random_uuid(),
   monitor_id          uuid            NOT NULL,
   user_id             uuid            NOT NULL,
-  group_id            uuid            REFERENCES incident_groups (id) ON DELETE SET NULL,
+  group_id            uuid,
   status              incident_status NOT NULL DEFAULT 'OPEN',
   first_failure_at    timestamptz     NOT NULL,           -- time to detect = opened_at - first_failure_at
   opened_at           timestamptz     NOT NULL DEFAULT now(),
@@ -928,10 +944,15 @@ CREATE TABLE incidents (
   error_class         text,
   failing_regions     text[]          NOT NULL DEFAULT '{}',
   summary             text            CHECK (length(summary) <= 2000),   -- plain-English diagnosis
-  suspected_deploy_id uuid            REFERENCES deploys (id) ON DELETE SET NULL,
+  suspected_deploy_id uuid,
   notify_count        integer         NOT NULL DEFAULT 0, -- occurrence counter in outbox keys
   last_notified_at    timestamptz,
   FOREIGN KEY (monitor_id, user_id) REFERENCES monitors (id, user_id) ON DELETE CASCADE,
+  -- Same-owner links: the group and the suspected deploy must belong to the incident's user.
+  -- A NULL link isn't checked; deleting the target clears only the link column (PostgreSQL 15+).
+  FOREIGN KEY (group_id, user_id)            REFERENCES incident_groups (id, user_id) ON DELETE SET NULL (group_id),
+  FOREIGN KEY (suspected_deploy_id, user_id) REFERENCES deploys (id, user_id)         ON DELETE SET NULL (suspected_deploy_id),
+  CONSTRAINT incidents_id_user_key  UNIQUE (id, user_id),
   CONSTRAINT incidents_resolved     CHECK ((status = 'RESOLVED') = (resolved_at IS NOT NULL)),
   CONSTRAINT incidents_acknowledged CHECK (status <> 'ACKNOWLEDGED' OR acknowledged_at IS NOT NULL),
   CONSTRAINT incidents_time_order   CHECK (first_failure_at <= opened_at
@@ -957,13 +978,16 @@ CREATE INDEX incident_events_incident_idx ON incident_events (incident_id, at);
 -- Sustained latency shifts found by CUSUM (the bands on the chart).
 CREATE TABLE regressions (
   id             uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
-  monitor_id     uuid        NOT NULL REFERENCES monitors (id) ON DELETE CASCADE,
+  monitor_id     uuid        NOT NULL,
+  user_id        uuid        NOT NULL,
   region         text        NOT NULL,
   changepoint_at timestamptz NOT NULL,                    -- where the CUSUM sum was last 0
   detected_at    timestamptz NOT NULL DEFAULT now(),
   before_ms      integer     NOT NULL,
   after_ms       integer     NOT NULL,
-  deploy_id      uuid        REFERENCES deploys (id) ON DELETE SET NULL,
+  deploy_id      uuid,
+  FOREIGN KEY (monitor_id, user_id) REFERENCES monitors (id, user_id) ON DELETE CASCADE,
+  FOREIGN KEY (deploy_id, user_id)  REFERENCES deploys (id, user_id)  ON DELETE SET NULL (deploy_id),
   CONSTRAINT regressions_key UNIQUE (monitor_id, region, changepoint_at)  -- a failover can't record it twice
 );
 CREATE INDEX regressions_detected_idx ON regressions (detected_at);
@@ -980,7 +1004,8 @@ CREATE INDEX system_events_at_idx ON system_events (at DESC);
 ```
 
 **Notes**
-- **Two writers, separate columns:** the evaluator opens and resolves incidents; the API only acknowledges them. Column grants (section 4.8) enforce that, and both writes are conditional (`... WHERE status = 'OPEN'`), so an acknowledgement racing a resolution can't corrupt the state.
+- **Two writers, separate columns:** the evaluator opens and resolves incidents; the API only acknowledges them. Column grants (section 4.8) enforce that, and both writes are conditional: acknowledging uses `WHERE status = 'OPEN'`, resolving uses `WHERE status IN ('OPEN', 'ACKNOWLEDGED')`. An acknowledgement racing a resolution therefore can't corrupt the state, and an acknowledged incident still resolves.
+- **Same-owner links everywhere:** the monitor, the group and the suspected deploy of an incident must all belong to the incident's `user_id`, enforced by composite foreign keys, as for regressions and outbox rows.
 - `incidents.user_id` duplicates `monitors.user_id` on purpose. The composite foreign key keeps it correct, and it makes "my open incidents" a single index lookup.
 - `incident_events.data` holds kind-specific details: the region set for `REGIONS_CHANGED`, the channel and HTTP status for `ALERT_DELIVERED`, `{status, body}` for a public `STATUS_UPDATE` shown on status pages.
 - Incident groups are per user. Cross-user patterns (a whole region failing) are fleet problems and go to `system_events` instead, so no user ever sees another user's data.
@@ -1033,7 +1058,7 @@ CREATE TABLE outbox (
   idempotency_key text          NOT NULL UNIQUE,
   user_id         uuid          NOT NULL,
   channel_id      uuid          NOT NULL,
-  incident_id     uuid          REFERENCES incidents (id) ON DELETE CASCADE,   -- NULL for regressions, tests ...
+  incident_id     uuid,                                   -- NULL for regressions, tests ...
   event_type      notify_event  NOT NULL,
   payload         jsonb         NOT NULL,                 -- everything needed to render the message
   traceparent     text,
@@ -1044,7 +1069,8 @@ CREATE TABLE outbox (
   last_error      text          CHECK (length(last_error) <= 1024),
   created_at      timestamptz   NOT NULL DEFAULT now(),
   delivered_at    timestamptz,
-  FOREIGN KEY (channel_id, user_id) REFERENCES notification_channels (id, user_id) ON DELETE CASCADE,
+  FOREIGN KEY (channel_id, user_id)  REFERENCES notification_channels (id, user_id) ON DELETE CASCADE,
+  FOREIGN KEY (incident_id, user_id) REFERENCES incidents (id, user_id)             ON DELETE CASCADE,
   CONSTRAINT outbox_delivered CHECK ((status = 'DELIVERED') = (delivered_at IS NOT NULL))
 );
 -- The notifier's only hot query. The partial index holds just the rows still in flight, so it stays
@@ -1143,7 +1169,8 @@ Each service connects as its own login role, a member of one of these group role
 | Table | api | scheduler | evaluator | notifier |
 |---|---|---|---|---|
 | `users`, `user_identities`, `refresh_tokens`, `api_tokens` | read/write | – | – | – |
-| `monitors`, `heartbeats` | read/write | read | read | – |
+| `monitors` | read/write | read | read | – |
+| `heartbeats` | read/write | read, update `published_ping_at` | read | – |
 | `regions` | read | read | read | – |
 | `probes` | read | read/write | – | – |
 | `notification_channels` | read/write | – | read | read |
@@ -1151,10 +1178,11 @@ Each service connects as its own login role, a member of one of these group role
 | `status_pages`, `status_page_monitors` | read/write | – | – | – |
 | `deploys`, `monitor_deploy_links` | read/write | – | read | – |
 | `monitor_state`, `incident_groups` | read | – | read/write | – |
-| `rounds`, `regressions`, `accuracy_measurements` | read | – | read, insert | – |
+| `rounds` | read | – | read, insert, update | – |
+| `regressions`, `accuracy_measurements` | read | – | read, insert | – |
 | `check_results` | read | – | read, insert, update `is_cold_start` | – |
 | roll-ups (`latency_1m`, `latency_1h`, `uptime_1h`) | read | – | – | – |
-| `incidents` | read, update **ack columns only** | – | read/write | – |
+| `incidents` | read, update **ack columns only** | – | read/write | read `id`, `status` (escalation check) |
 | `incident_events` (append-only) | read, insert | – | read, insert | insert |
 | `outbox` | read, insert (tests), update **retry columns only** | – | read, insert | read, update, delete |
 | `alert_deliveries` | read | – | – | read, insert |
@@ -1183,6 +1211,7 @@ GRANT UPDATE (status, attempts, next_attempt_at, last_error) ON outbox TO ka_api
 
 -- scheduler
 GRANT SELECT ON monitors, heartbeats, regions TO ka_scheduler;
+GRANT UPDATE (published_ping_at) ON heartbeats TO ka_scheduler;
 GRANT SELECT, INSERT, UPDATE ON probes TO ka_scheduler;
 GRANT INSERT ON system_events TO ka_scheduler;
 
@@ -1190,12 +1219,14 @@ GRANT INSERT ON system_events TO ka_scheduler;
 GRANT SELECT ON monitors, heartbeats, regions, notification_channels, notification_policies, deploys,
   monitor_deploy_links, chaos_sessions, chaos_truth TO ka_evaluator;
 GRANT SELECT, INSERT, UPDATE ON monitor_state, incidents, incident_groups TO ka_evaluator;
-GRANT SELECT, INSERT ON rounds, regressions, system_events, incident_events, outbox,
+GRANT SELECT, INSERT, UPDATE ON rounds TO ka_evaluator;
+GRANT SELECT, INSERT ON regressions, system_events, incident_events, outbox,
   accuracy_measurements TO ka_evaluator;
 GRANT SELECT, INSERT, UPDATE (is_cold_start) ON check_results TO ka_evaluator;
 
 -- notifier
 GRANT SELECT ON notification_channels TO ka_notifier;
+GRANT SELECT (id, status) ON incidents TO ka_notifier;   -- only to skip escalations after an acknowledgement
 GRANT SELECT, UPDATE, DELETE ON outbox TO ka_notifier;
 GRANT SELECT, INSERT ON alert_deliveries TO ka_notifier;
 GRANT INSERT ON incident_events TO ka_notifier;
@@ -1231,8 +1262,13 @@ INSERT INTO check_results (scheduled_at, monitor_id, region, source, probe_id, s
 VALUES (...), (...), ...
 ON CONFLICT (monitor_id, scheduled_at, region) DO NOTHING;
 
--- 2. rounds that closed in this batch
-INSERT INTO rounds (...) VALUES (...) ON CONFLICT (monitor_id, scheduled_at) DO NOTHING;
+-- 2a. the first vote of a round saves it as open, with what's needed to close it after a failover
+INSERT INTO rounds (scheduled_at, monitor_id, expected_regions, quorum, dispatched_at, deadline_at)
+VALUES (...) ON CONFLICT (monitor_id, scheduled_at) DO NOTHING;
+
+-- 2b. rounds that closed in this batch (applied to monitor_state in scheduled_at order per monitor)
+UPDATE rounds SET verdict = $3, reporting = $4, failures = $5, closed_at = now(), close_reason = $6
+WHERE monitor_id = $1 AND scheduled_at = $2 AND closed_at IS NULL;
 
 -- 3. live state per affected monitor
 INSERT INTO monitor_state (monitor_id, verdict, verdict_since, consecutive_down, consecutive_up, last_round_at, region_status)
@@ -1265,13 +1301,13 @@ An escalation step is just a policy whose `escalate_after_minutes` is greater th
 ### 5.3 Evaluator: rebuild open rounds after a failover
 
 ```sql
-SELECT c.monitor_id, c.scheduled_at, c.region, c.ok, c.received_at, c.late, c.probe_unhealthy
-FROM check_results c
-WHERE c.scheduled_at > now() - INTERVAL '1 day'
-  AND NOT EXISTS (SELECT 1 FROM rounds r
-                  WHERE r.monitor_id = c.monitor_id AND r.scheduled_at = c.scheduled_at);
+SELECT r.monitor_id, r.scheduled_at, r.expected_regions, r.quorum, r.deadline_at,
+       c.region, c.ok, c.received_at, c.late, c.probe_unhealthy
+FROM rounds r
+LEFT JOIN check_results c ON c.monitor_id = r.monitor_id AND c.scheduled_at = r.scheduled_at
+WHERE r.closed_at IS NULL;                                           -- rounds_open_idx
 ```
-Every round that has votes but no `rounds` row is still open, **whatever its deadline**: during a backlog a round can stay open long after its wall-clock deadline, and its already-acknowledged votes exist only here. The lookback covers the longest possible backlog (the ~9 h stream budget). The anti-join uses `rounds_key`. The watermark entries the scheduler appends to the stream are not stored in Postgres; the evaluator keeps its watermark in memory and recomputes it from the stream after a failover.
+Every open round comes back with its metadata and its stored votes, **whatever its deadline** and however old it is, so an acknowledged vote whose stream entry was already trimmed is never lost. The watermark entries the scheduler appends to the stream are not stored in Postgres; the evaluator keeps its watermark in memory and recomputes it from the stream after a failover.
 
 ### 5.4 Evaluator: re-notification sweep (every minute)
 
@@ -1279,12 +1315,18 @@ Every round that has votes but no `rounds` row is still open, **whatever its dea
 SELECT i.id, p.channel_id, p.renotify_minutes
 FROM incidents i
 JOIN notification_policies p ON p.monitor_id = i.monitor_id AND p.renotify_minutes IS NOT NULL
+                            AND 'DOWN' = ANY (p.events)                -- same filters as the first alert
+JOIN notification_channels c ON c.id = p.channel_id AND c.enabled
+JOIN LATERAL (SELECT o.status, o.delivered_at, o.next_attempt_at
+              FROM outbox o
+              WHERE o.incident_id = i.id AND o.channel_id = p.channel_id
+              ORDER BY o.created_at DESC LIMIT 1) last ON true       -- outbox_incident_channel_idx
 WHERE i.status = 'OPEN'
-  AND NOT EXISTS (SELECT 1 FROM outbox o
-                  WHERE o.incident_id = i.id AND o.channel_id = p.channel_id
-                    AND o.created_at > now() - make_interval(mins => p.renotify_minutes));
+  AND last.status IN ('DELIVERED', 'FAILED')                            -- previous message finished
+  AND coalesce(last.delivered_at, last.next_attempt_at)
+      <= now() - make_interval(mins => p.renotify_minutes);
 ```
-Uses `incidents_user_open_idx`-sized data (open incidents only) and `outbox_incident_channel_idx`. For each hit, the evaluator increments `incidents.notify_count` and writes the reminder with the new occurrence number, in one transaction.
+A reminder needs a previous message on that channel that has **finished**. So reminders start only after the first alert (or the escalation, which isn't due until its delay has passed) went out, and a channel that never received the first alert gets no reminders. For each hit, the evaluator increments `incidents.notify_count` and writes the reminder with the new occurrence number, in one transaction.
 
 ### 5.5 Notifier: claim due rows
 
@@ -1336,11 +1378,23 @@ GROUP BY day ORDER BY day;
 ### 5.7 API: heartbeat ping
 
 ```sql
-UPDATE heartbeats SET last_ping_at = now()
+UPDATE heartbeats
+SET last_ping_at = now(), last_ping_ok = $2,
+    last_run_ms  = CASE WHEN last_start_at IS NOT NULL
+                        THEN (extract(epoch FROM now() - last_start_at) * 1000)::integer END
 WHERE token_hash = sha256($1::bytea)                                 -- heartbeats_token_hash_key
-RETURNING monitor_id, last_start_at;
+RETURNING monitor_id;
 ```
-One indexed write. The API then appends a `HEARTBEAT_PING` entry to `ka:results`; the evaluator writes the history.
+One indexed write, then a `ka:events:heartbeat` nudge. The API never writes to the stream. The **scheduler** publishes recorded pings:
+
+```sql
+SELECT monitor_id, last_ping_at, last_ping_ok, last_run_ms
+FROM heartbeats
+WHERE last_ping_at > coalesce(published_ping_at, '-infinity');      -- heartbeats_unpublished_idx
+-- for each row: XADD a HEARTBEAT_PING entry, then
+UPDATE heartbeats SET published_ping_at = $2 WHERE monitor_id = $1;
+```
+If Redis rejects the append, `published_ping_at` isn't updated and the next poll (every 2 s) retries. A ping stored in Postgres always reaches the evaluator, which writes the history.
 
 ---
 
@@ -1441,7 +1495,7 @@ Config tables stay tiny by comparison: a few thousand monitors and users, under 
 | `Monitor.isActive = false` | `monitors.paused_at = now()` |
 | `Monitor.status`, `currentFails`, `lastCheck` | `monitor_state.verdict`, `consecutive_down`, `last_round_at` |
 | `Monitor.ssl*` | `monitor_state.tls_not_after`, `tls_issuer`; TLS expiry becomes its own monitor type |
-| `Check` | `check_results` (`region = 'legacy'`, `source = 'PROBE'`, `scheduled_at = started_at = received_at = timestamp`, `total_ms = latency`) plus one `rounds` row per check |
+| `Check` | `check_results` with `region = 'legacy'`, `source = 'PROBE'`, `scheduled_at = started_at = received_at = timestamp`, `ok = isUp`, `status_code = statusCode`, `total_ms = latency`, `is_anomaly = isAnomaly`. Failed checks get `error_class = 'LEGACY_FAILURE'` (the old schema has no error classes) and `error_detail = left(errorMessage, 512)`, which may be empty. Plus one closed `rounds` row per check: `expected_regions = '{legacy}'`, `quorum = 1`, verdict UP or DOWN |
 | `Incident` (`startedAt`, `endedAt`, `cause`) | `incidents` (`first_failure_at = opened_at = startedAt`; `RESOLVED` when `endedAt` is set; `summary = cause`) |
 | `NotificationChannel` (`type`, `value`, `isEnabled`) | `notification_channels` (`config_enc` = encrypted `value`), plus one `notification_policies` row per (monitor, channel) of the same user, which keeps today's behaviour of alerting every channel |
 

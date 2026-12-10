@@ -117,9 +117,10 @@ Four layers:
 | Check results | **Postgres / TimescaleDB** hypertable | 30 days raw, 1 year as hourly aggregates |
 | Rounds, incidents, incident timelines | **Postgres** | Permanent |
 | Alerts waiting to be sent | **Postgres** `outbox` table | Until delivered (cleaned up after 7 days) |
-| Results on their way to the evaluator | **Redis Stream** `ka:results` | Until the evaluator has acknowledged them; only then trimmed. The scheduler caps the stream at ~400 MB (~9 h of backlog at free-tier scale); Redis runs with `noeviction`, so a backlog can never push out sessions or rate-limit counters |
+| Results on their way to the evaluator | **Redis Stream** `ka:results` | Until the evaluator has acknowledged them; only then trimmed. The scheduler, the stream's only producer, caps it at 800k entries (~400 MB) or 12 hours of backlog, whichever comes first; Redis runs with `noeviction`, so a backlog can never push out sessions or rate-limit counters |
 | Next-run times | **scheduler memory** | Recalculated on restart |
-| Open rounds, latency models | **evaluator memory** (snapshotted to Postgres every minute) | Rebuilt on restart |
+| Open rounds | **evaluator memory**, plus an open row in `rounds` written with the round's first vote | Rebuilt from Postgres on failover |
+| Latency models | **evaluator memory** (snapshotted to Postgres every minute) | Rebuilt on restart |
 | Live updates, config-change events | **Redis pub/sub** | Not stored |
 | Rate limits, guest sessions, chaos modes | **Redis keys** with TTLs | Minutes to hours |
 
@@ -134,7 +135,8 @@ Four layers:
 | Browser → Cloudflare → Caddy → api | HTTPS | Request/response |
 | api → browser (live updates) | SSE over HTTPS | Best effort; client refreshes state over REST on reconnect |
 | scheduler → probe Lambdas | HTTPS, HMAC-signed batch | Request/response; one retry, then the region counts as "no vote" |
-| scheduler, api → evaluator | **Redis Stream** `ka:results`, consumer group `evaluators` | **At least once**; acknowledged only after the Postgres commit |
+| scheduler → evaluator | **Redis Stream** `ka:results`, consumer group `evaluators` | **At least once**; acknowledged only after the Postgres commit |
+| api → scheduler (cron job pings) | Postgres `heartbeats` row, plus a `ka:events:heartbeat` nudge | **Durable**: the scheduler publishes every ping recorded in Postgres to the stream, retrying until it succeeds |
 | evaluator → api (live) | **Redis pub/sub** `ka:live:<monitorId>` | Best effort |
 | api → scheduler, evaluator (config changes) | **Redis pub/sub** `ka:events:monitor` | Best effort; repaired by a 5-minute re-sync from Postgres |
 | evaluator → notifier | **Postgres outbox** table, polled with `FOR UPDATE SKIP LOCKED` | **Transactional**; written in the same transaction as the incident change |
@@ -149,10 +151,11 @@ Four layers:
 
 | Name | Kind | Producer → consumer |
 |---|---|---|
-| `ka:results` | Stream (group `evaluators`) | scheduler, api → evaluator |
+| `ka:results` | Stream (group `evaluators`) | scheduler → evaluator (the only producer) |
 | `ka:live:<monitorId>` | Pub/sub | evaluator → api |
 | `ka:events:monitor` | Pub/sub | api → scheduler, evaluator |
 | `ka:events:outbox` | Pub/sub | evaluator → notifier |
+| `ka:events:heartbeat` | Pub/sub | api → scheduler |
 | `ka:rl:*`, `ka:sess:*`, `ka:chaos:*` | Keys with TTL | api, chaos-target |
 
 ---
@@ -195,7 +198,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 | Evaluator down for minutes (e.g. deploy) | Scheduling continues; results queue up in the stream and are processed in order when it returns |
 | Notifier dies mid-send | Its lease on the outbox row expires and another notifier reclaims it; an idempotency key prevents duplicates (a send that succeeded just before the crash may repeat once) |
 | A probe region fails | The dispatcher retries once, then marks that region as "no vote" for the round; quorum is decided by the other regions |
-| Redis restarts | The stream is restored from the AOF (at most ~1 s of entries lost; those rounds close as UNKNOWN); the scheduler buffers results meanwhile and flushes them before its next watermark marker, so they still count in their rounds; live updates resume when browsers reconnect; alerts are unaffected because they are in Postgres |
+| Redis restarts | The stream is restored from the AOF (at most ~1 s of entries lost; a lost entry is a missing vote, never a failure, and the round is decided from the remaining regions); the scheduler buffers results meanwhile and flushes them before its next watermark marker, so they still count in their rounds; live updates resume when browsers reconnect; alerts are unaffected because they are in Postgres |
 | Postgres restarts | Services reconnect; un-acked stream entries and pending outbox rows are processed when it's back |
 | A pub/sub message is missed | Config changes: the 5-minute re-sync applies them. Live updates: the next result replaces them. Outbox nudge: the 1 s poll catches up |
 
@@ -242,8 +245,8 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 | Scheduler → probes | HMAC-signed batches with timestamps (30 s replay window); Lambda concurrency capped so a leaked URL can't run up a bill |
 | Probes → monitored sites | SSRF protection enforced at connection time (private, loopback, link-local, metadata and reserved ranges blocked after DNS resolution); redirects not followed by default; per-host rate caps |
 | Secrets in monitor headers | Encrypted at rest (AES-256-GCM); never returned in full or logged |
-| Outgoing webhooks | HMAC-SHA256 signatures so receivers can verify them |
-| Users | httpOnly SameSite cookies, hashed refresh tokens, rate-limited auth, guest limits |
+| Outgoing webhooks | HMAC-SHA256 signatures so receivers can verify them. The notifier applies the probe's SSRF rules to webhook URLs, on save and at connection time (private, loopback, link-local, metadata and reserved ranges blocked after DNS resolution); HTTPS only, no redirects; Discord and Slack only on their official webhook hosts |
+| Users | httpOnly SameSite cookies, hashed refresh tokens, rate-limited auth, guest limits. Google and GitHub sign-in use PKCE, a single-use `state` and a cookie that binds the flow to the browser that started it |
 
 ---
 
