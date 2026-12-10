@@ -209,7 +209,7 @@ Every check result records **phase timings** (DNS, TCP connect, TLS handshake, t
 - **Notification policy per monitor:** which channels, which events (DOWN, RECOVERED, DEGRADED, regression, cert expiry), quiet hours, and a **re-notify interval** while still down (default: none).
 - **Escalation [phase 6]:** if not acknowledged within N minutes, notify the next channel or person.
 - **Delivery log** per alert: attempts, HTTP status from the receiver, latency, final state. "Test this channel" button.
-- **Exactly-once *effect*:** every alert carries an idempotency key `incidentId:eventType:channelId`. The notifier records successful deliveries and skips duplicates (section 8.6).
+- **Exactly-once *effect*:** every alert carries an idempotency key `incidentId:eventType:occurrence:channelId`, where `occurrence` counts re-notifications, so each reminder gets its own key while retries reuse it. The notifier records successful deliveries and skips duplicates (section 8.6).
 
 ### 4.9 Public status pages
 - `https://<domain>/s/<slug>` or a custom domain **[stretch]**.
@@ -287,7 +287,7 @@ Controls a **per-session instance** of the chaos target (section 6.9), so two re
 | **Simulate deploy + regression** | Posts a deploy event, then slows down | Deploy marker, regression tagged "possibly caused by deploy" |
 | **Restore** | Healthy | Recovery, incident resolved, RECOVERED alert |
 
-Each button triggers an **immediate round** on the session's demo monitor through the scheduler's fast lane (section 6.5.1), followed by fast rounds every 10 s until the verdict settles (at most 6), so the reaction shows up in seconds instead of waiting for the next scheduled check. Each button shows a small **"expected result"** caption before clicking, and a **"what just happened"** card after the system reacts, linking to the relevant trace in the under-the-hood view. Explaining as it goes is what turns the demo into a portfolio piece.
+Each button triggers an **immediate round** on the session's demo monitor through the scheduler's fast lane (section 6.5.1), followed by fast rounds every 10 s until the verdict settles (at most 6), so the reaction shows up in seconds instead of waiting for the next scheduled check. Clicks are limited to one per 5 s per session (the buttons are disabled in between); only if the global monthly fast-lane budget is used up do rounds fall back to the 20 s batch window, and the panel says so. Each button shows a small **"expected result"** caption before clicking, and a **"what just happened"** card after the system reacts, linking to the relevant trace in the under-the-hood view. Explaining as it goes is what turns the demo into a portfolio piece.
 
 ### 5.3 Demo reliability requirements
 - Demo target and core infra are monitored by **an external free uptime service** as well. (Dogfooding alone isn't enough: if we're down we can't tell ourselves.)
@@ -406,7 +406,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 - On becoming leader it loads all active monitors from Postgres and computes `nextRun = aligned(now) + jitter(monitorId)`. Jitter is a deterministic hash of the monitor ID across the interval, so 10,000 monitors with a 60 s interval don't all fire at :00.
 - Loop: take the top of the heap; if due, add it to the current batch for each of its regions and set `nextRun += interval`; otherwise sleep until it is due.
 - **Batching:** to stay within the Lambda free tier, batches go out at most **once per 20 s per region** (configurable, see 6.7). A check due at 12:00:03 runs by 12:00:20 at the latest. The real start time is recorded, so drift stays measurable. *(Trade-off for the ADR: cost vs schedule precision. With a paid always-on probe the window drops to 0.)*
-- **Fast lane:** two cases skip the batch window and are sent immediately as a small batch of their own: a monitor's **first** check after it is created (so a new URL shows results from all regions in ~5 s), and rounds triggered by the demo's **Break something** panel (section 5.2). Each fast round costs 3 Lambda invocations, so the fast lane is capped per session (1 round per 10 s, 30 per hour) and globally (100k invocations per month); past the cap, requests fall back to the normal batch window.
+- **Fast lane:** two cases skip the batch window and are sent immediately as a small batch of their own: a monitor's **first** check after it is created (so a new URL shows results from all regions in ~5 s), and rounds triggered by the demo's **Break something** panel (section 5.2). Each fast round costs 3 Lambda invocations, so it is capped. **Button clicks always get an immediate round:** the cap applies to the clicks themselves (the API accepts at most 1 click per 5 s and 30 per hour per session; the UI disables the buttons in between), not to the rounds they trigger. The follow-up rounds after a click run every 10 s, at most 6 per click. First checks of new monitors are capped per session (1 per 10 s). A global cap of 100k fast-lane invocations per month protects the free tier; only past that cap do fast rounds fall back to the normal batch window, and the panel then says so ("demo is busy: results in up to 20 s").
 - Each item carries `roundId = monitorId:scheduledAtUnixMs` (deterministic), so a round re-sent after a failover has the same ID and the evaluator ignores the duplicate.
 - **Config changes:** the API publishes `ka:events:monitor {id, op}` on Redis after every create, update, pause or delete; the scheduler reloads that monitor from Postgres and updates the map and heap. Redis pub/sub is fire-and-forget (a missed message is gone), so the scheduler also runs a **re-sync every 5 minutes** (`SELECT ... WHERE updated_at > lastSync`, plus a deleted-ID check). A missed event therefore delays a change by at most 5 minutes, never loses it.
 - **Heartbeat deadlines** use the same heap: an item "deadline for heartbeat H at T". At T, the scheduler reads `heartbeats.last_ping_at` from Postgres (the source of truth); if no ping arrived in time, it appends a synthetic failed result to `ka:results`.
@@ -417,6 +417,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 - Timeout = max check timeout in the batch + 5 s. On a failed call (Lambda error, network): retry once; if it fails again, every check in that batch is recorded as `PROBE_UNAVAILABLE` for that region, which the quorum treats as "no vote" (UNKNOWN), never as "down".
 - **Publishing results:** each result is appended to the stream with `XADD ka:results * d <protobuf bytes> tp <traceparent>`. There is deliberately **no `MAXLEN`**: count-based trimming would delete entries the evaluator hasn't processed yet, so only the evaluator trims (section 6.6). Every entry carries the round's metadata (`expectedRegions`, `quorum`, `deadlineMs`), the batch's **probe health** (from the canary checks), and two timestamps: `dispatchedAt` (when the batch was sent) and `receivedAt` (when the probe's response arrived). The evaluator therefore knows how many votes to wait for, which votes to exclude and whether each vote was on time, without asking the scheduler.
 - If Redis is unreachable, the dispatcher keeps results in a bounded in-memory buffer (e.g. 10,000 entries) and retries; beyond that it drops the oldest and counts them in `results_dropped_total`. The affected rounds close as UNKNOWN, never DOWN.
+- **Producer watermark:** every second the scheduler appends a `WATERMARK` entry to `ka:results` carrying a time `T`, meaning "every probe result I received before `T` has been appended before this entry". Buffered results are always flushed, in order, **before** the next watermark, so a Redis outage delays watermarks instead of skipping results. The evaluator uses these entries to decide when a round can close (section 8.1).
 
 ### 6.6 Evaluator (Go service)
 
@@ -432,7 +433,7 @@ XREADGROUP GROUP evaluators <containerId> COUNT 500 BLOCK 5000 STREAMS ka:result
 - **Periodic sweep:** every 30 s the leader repeats the paginated `XAUTOCLAIM` with a 60 s minimum idle time, so an entry that stays pending (for example, one whose transaction failed) is retried instead of stranded. Entries delivered more than 5 times (`XPENDING` delivery count) are copied to `ka:results:dead`, acknowledged, and raise an operator alert.
 - **Trimming:** only the evaluator trims the stream, and only entries it has finished with. After acknowledging, it runs `XTRIM ka:results MINID <oldest entry not yet acknowledged>` (the smallest ID in the group's pending list, or the first entry after the group's last-delivered ID if nothing is pending). Unprocessed entries are never deleted; the backlog is bounded by Redis memory instead (section 7.3).
 - **Idempotency:** a re-delivered entry is harmless: `check_results` has a unique key on `(monitor_id, round_id, region, scheduled_at)`. `scheduled_at` is part of `round_id`, so this is effectively unique per (monitor, round, region), and a retried batch (which starts at a different time) still maps to the same row. A round also counts each region's vote once.
-- **Rebuilding round state after a failover:** open rounds are rebuilt from the re-claimed entries plus a query of `check_results` for rounds whose deadline hasn't passed. Latency models come from the last `monitor_state` snapshot.
+- **Rebuilding round state after a failover:** open rounds are rebuilt from the re-claimed entries plus a query of `check_results` for **every round that has results but no row in `rounds` yet** (i.e. not closed), whatever its deadline. A round can still be open long after its wall-clock deadline when the evaluator is behind, and its already-acknowledged votes live only in `check_results`, so the deadline must not filter them out. Latency models come from the last `monitor_state` snapshot.
 - **Monitor config** (thresholds, quorum overrides) is cached in memory, invalidated by `ka:events:monitor`, and refreshed every 5 minutes.
 
 Responsibilities, in order, per batch of entries:
@@ -541,8 +542,9 @@ Footprint figures come from vendor docs and community reports; measure them your
 
 **Redis configuration**
 - `appendonly yes`, `appendfsync everysec`: the results stream, guest sessions and rate-limit counters survive a Redis restart.
-- `maxmemory 512mb`, `maxmemory-policy volatile-lru`: only keys with TTLs can be evicted, never the stream.
-- **Backlog capacity:** the stream is bounded by memory, not by entry count (section 6.6). At ~500 bytes per entry, ~400 MB of the budget holds ~800k entries: about **9 hours** of backlog at the free-tier scale (~500 monitors × 3 regions = ~1,500 entries per minute), or about **27 minutes** at the 10,000-monitor load-test scale (~30,000 entries per minute; raise `maxmemory` for that test). An operator alert fires when the stream passes 50% of capacity. If Redis does run out of memory, `XADD` fails (the stream can't be evicted), the scheduler buffers results, then drops the oldest and counts them; those rounds close as UNKNOWN, never DOWN.
+- `maxmemory 768mb`, `maxmemory-policy noeviction`: Redis never evicts anything silently. With an LRU policy, a growing stream would push out rate-limit counters and guest sessions first, quietly resetting abuse limits and logging guests out.
+- **Stream budget enforced by the scheduler:** before appending, the scheduler checks the stream length (cached `XLEN`, refreshed every second) and stops appending at **800k entries (~400 MB)**, buffering and then dropping as when Redis is unreachable. The stream can therefore never use more than ~400 MB, which leaves ~350 MB of headroom for sessions, rate-limit counters and chaos modes (a few MB in practice).
+- **Backlog capacity:** the stream is bounded by memory, not by entry count (section 6.6). At ~500 bytes per entry, ~400 MB of the budget holds ~800k entries: about **9 hours** of backlog at the free-tier scale (~500 monitors × 3 regions = ~1,500 entries per minute), or about **27 minutes** at the 10,000-monitor load-test scale (~30,000 entries per minute; raise `maxmemory` for that test). An operator alert fires when the stream passes 50% of its budget. Once the budget is reached the scheduler buffers results, then drops the oldest and counts them; those rounds close as UNKNOWN, never DOWN. If Redis memory is exhausted anyway, writes fail with an error (visible, alerting) instead of evicting other keys.
 - Bound to the Docker network only; password set; port not published.
 - Separate connections per role: a subscriber connection (subscribe mode can't run other commands), a blocking connection for `XREADGROUP ... BLOCK`, and a normal connection for everything else.
 
@@ -575,10 +577,13 @@ Footprint figures come from vendor docs and community reports; measure them your
 - `R` = regions selected for the monitor (e.g. 3).
 - A **round** is identified by `(monitorId, scheduledAt)`.
 - `dispatchedAt` = when the scheduler actually sent the batch containing the round. It can be up to one batch window (20 s) after `scheduledAt`, or almost immediately for fast-lane rounds (section 6.5.1).
-- Round deadline = `dispatchedAt + timeout + transit + grace` (transit = 5 s, the dispatcher's allowance for the Lambda call; grace default 5 s). The scheduler computes it when it sends the batch and writes it into every entry as `deadlineMs`, so waiting for the batch window never makes a result late.
+- Round deadline = `dispatchedAt + batchTimeout + transit + grace`, where `batchTimeout` is the **largest** check timeout in the batch (the probe returns all results of a batch in one response, so a fast check's result arrives only when the slowest check finishes), transit = 5 s (the dispatcher's allowance for the Lambda call) and grace defaults to 5 s. Each check still has its own timeout inside the probe. The scheduler computes the deadline when it sends the batch and writes it into every entry as `deadlineMs`, so neither the batch window nor a slow neighbour in the batch makes a result late.
 - A result's arrival time is `receivedAt`: when the scheduler got the probe's response. It is written into the entry, so a backlog in the stream never makes a result late either.
 - A region's result is **eligible** if `receivedAt <= deadline` **and** its entry's probe health is not `UNHEALTHY` (canary check, section 6.7).
-- **Closing rounds without the wall clock:** the evaluator keeps a **watermark**: the timestamp part of the last stream entry ID it has read (Redis entry IDs are their append times in milliseconds), or the current time when it has caught up and nothing is waiting. A round whose results haven't all arrived closes once `watermark > deadline + 1 s`. Every result received before the deadline has been appended, and therefore read, by then, even when the evaluator is working through a backlog.
+- **Closing rounds without the wall clock:** a round whose results haven't all arrived closes once `watermark > deadline`, where the evaluator's watermark is the **smaller** of:
+  1. the producer watermark: `T` from the last `WATERMARK` entry it has processed (section 6.5.2). Every result the scheduler received before `T`, including results buffered during a Redis outage, was appended before that entry, and so has already been read;
+  2. just below the oldest entry still **pending** in its consumer group (read but not yet committed and acknowledged, e.g. a result whose transaction failed and awaits the sweep). A vote that is read but unprocessed therefore holds back every round deadline after it.
+  Entries moved to the dead-letter stream stop holding the watermark back. Because the rule uses the stream's own timestamps rather than the wall clock, a backlog is judged exactly as live processing would have judged it.
 
 **When the round closes** (all eligible results in, or the deadline passed):
 ```
@@ -604,7 +609,8 @@ else:                                     verdict = UP
 - One region's result is received after the deadline → ignored for the verdict (still stored, flagged `late=true`).
 - The evaluator catches up on a 10-minute backlog → rounds are judged by `receivedAt` and the watermark, not by when entries are read, so the verdicts match what live processing would have produced.
 - A check waits the full 20 s batch window before dispatch → its deadline counts from `dispatchedAt`, so the wait doesn't make it late.
-- A result buffered by the scheduler during a Redis outage is appended later with its original `receivedAt`. If its round has already closed by then, the round is not reopened: the result is stored, flagged `late=true`, and excluded from that verdict. This only happens during Redis outages and is covered by the Redis-restart chaos test.
+- A result buffered by the scheduler during a Redis outage is appended later with its original `receivedAt`, before the next producer watermark, so its round is still open and the result counts. Results the scheduler had to **drop** (buffer full) never arrive; their rounds close with fewer votes (UNKNOWN if below quorum). Covered by the Redis-restart chaos test.
+- One result's transaction fails and the entry stays pending → the watermark stays just below it, so no later round closes without it; the 30 s sweep retries it, or after 5 deliveries it goes to the dead-letter stream and the watermark moves on.
 - The dispatcher retries a batch after a timeout, but the first call actually succeeded → duplicate result for the same (round, region): idempotent upsert, counted once.
 - Scheduler failover re-sends a round → same `roundId`, so the evaluator treats it as a duplicate. A round that was in flight when the old scheduler died is either completed (if re-sent) or closed as UNKNOWN; it never counts as DOWN.
 - Evaluator crash after reading entries but before `XACK` → the new leader re-claims them (`XAUTOCLAIM`) → idempotent insert, each vote counted once.
@@ -866,7 +872,7 @@ A public demo that makes requests to user-supplied URLs is an attractive tool fo
 | api (Node) | ~300 MB |
 | notifier (Node) | ~200 MB |
 | scheduler ×2, evaluator ×2 (leader + standby each), chaos-target (Go) | ~30–150 MB each |
-| Redis (maxmemory 512 MB) | ~100–500 MB |
+| Redis (maxmemory 768 MB) | ~100–500 MB |
 | OTel collector | ~150 MB |
 | Caddy | ~50 MB |
 | **Total** | **~5–6 GB**, leaving headroom |
@@ -1126,11 +1132,12 @@ message ResultEntry {
   repeated string expected_regions = 2;   // round metadata, so the evaluator knows how many votes to wait for
   int32  quorum = 3;
   int64  deadline_ms = 4;
-  enum Source { PROBE = 0; HEARTBEAT_PING = 1; HEARTBEAT_MISSED = 2; PROBE_UNAVAILABLE = 3; }
+  enum Source { PROBE = 0; HEARTBEAT_PING = 1; HEARTBEAT_MISSED = 2; PROBE_UNAVAILABLE = 3; WATERMARK = 4; }
   Source source = 5;
   ProbeHealth probe_health = 6;           // copied from CheckBatchResult.health; UNHEALTHY votes are excluded
   int64  dispatched_at_ms = 7;            // when the batch was sent (the deadline counts from here)
   int64  received_at_ms = 8;              // when the probe's response arrived (decides "late")
+  int64  watermark_ms = 9;                // source = WATERMARK only: all results received before this are appended
 }
 ```
 
