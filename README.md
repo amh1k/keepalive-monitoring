@@ -137,12 +137,11 @@ deploy independently scaled or geographically distributed workers.
 git clone https://github.com/amh1k/keepalive-monitoring.git
 cd keepalive-monitoring
 npm ci
-npm --prefix monitoring-frontend ci
 ```
 
 ### 2. Configure
 
-Create `.env` in the repository root:
+Create `apps/api/.env`:
 
 ```env
 DATABASE_URL="postgresql://user:password@localhost:5433/keepalive?schema=public"
@@ -178,8 +177,8 @@ on `localhost:6379`. PostgreSQL data is retained in a named Docker volume.
 ### 4. Prepare the database
 
 ```bash
-npx prisma migrate dev
-npx prisma generate
+npm exec -w @keepalive/api -- prisma migrate dev
+npm exec -w @keepalive/api -- prisma generate
 ```
 
 ### 5. Run the application
@@ -187,13 +186,13 @@ npx prisma generate
 Start the API and workers:
 
 ```bash
-npm run dev
+npm run dev -w @keepalive/api
 ```
 
 In a second terminal, start the dashboard:
 
 ```bash
-npm --prefix monitoring-frontend run dev
+npm run dev -w @keepalive/web
 ```
 
 Open [http://localhost:5173](http://localhost:5173). The API is available at
@@ -206,25 +205,25 @@ the application.
 Build the backend and generate the Prisma client:
 
 ```bash
-npm run build
+npm run build -w @keepalive/api
 ```
 
 Build the frontend:
 
 ```bash
-npm --prefix monitoring-frontend run build
+npm run build -w @keepalive/web
 ```
 
 Apply committed migrations in production with:
 
 ```bash
-npx prisma migrate deploy
+npm exec -w @keepalive/api -- prisma migrate deploy
 ```
 
 Start the compiled backend with:
 
 ```bash
-npm start
+npm start -w @keepalive/api
 ```
 
 For a complete Debian 13 GCP VM setup with systemd, Nginx, HTTPS, private
@@ -243,34 +242,29 @@ The repository contains unit, integration, and end-to-end Vitest suites.
 
 ```bash
 # Unit tests
-npm run test:unit
+npm run test:unit -w @keepalive/api
 
 # Integration tests (requires .env.test and test infrastructure)
-npm run test:integration
+npm run test:integration -w @keepalive/api
 
 # Watch mode
-npm test
+npm test -w @keepalive/api
 ```
 
-Never point `.env.test` at a database containing data you need. Integration and
+Never point `apps/api/.env.test` at a database containing data you need. Integration and
 end-to-end setup removes test records.
 
 ## Project Layout
 
 ```text
 .
-├── docs/                    Brand assets and screenshots
-├── monitoring-frontend/     React/Vite dashboard
-├── prisma/                  Schema and migration history
-├── src/
-│   ├── controllers/         HTTP handlers
-│   ├── lib/                 Prisma, Redis, HTTP, and TLS clients
-│   ├── middleware/          Authentication and validation
-│   ├── queues/              BullMQ queue definitions
-│   ├── routes/              Express API routes
-│   ├── services/            Monitor and anomaly logic
-│   └── workers/             Monitor and notification processors
-├── tests/                   Unit, integration, and end-to-end tests
+├── apps/
+│   ├── api/                 Express API and BullMQ workers (npm workspace @keepalive/api)
+│   │   ├── prisma/          Schema and migration history
+│   │   ├── src/             Controllers, routes, services, queues, workers
+│   │   └── tests/           Unit, integration, and end-to-end tests
+│   └── web/                 React/Vite dashboard (npm workspace @keepalive/web)
+├── docs/                    Design documents, plans, brand assets and screenshots
 ├── deployment_guide.md      Debian/GCP production runbook
 └── next_level_roadmap.md    Production and product roadmap
 ```
