@@ -319,6 +319,12 @@ func (e *Elector) IsLeader() bool
   - `TestSingleLeader`: two electors on one key; after 1.5 s exactly one `lead` has started, and the maximum number running at the same time is 1.
   - `TestFailoverWhenLeaderConnectionIsKilled`: find the holder with `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND objid = $1 AND granted`, then `pg_terminate_backend(pid)` from the owner pool. The first leader's context is cancelled within 2 s, and the second elector leads within 2 s.
   - `TestLockReleasedOnCancel`: cancel `Run`'s context; within 1 s no granted advisory lock row exists for the key, and `Run` returns `context.Canceled`.
+  - `TestCancelWhileWaitingLeavesNoWaiter`: a standby stopped while waiting leaves no `granted = false` row (pgx sends Postgres a cancel request).
+  - `TestCrashedWaiterLeavesTheQueue`: a waiting standby in a child process is killed with SIGKILL; its wait disappears within 3 s. Postgres doesn't notice a dead client during a lock wait, so the lock connection sets `client_connection_check_interval = 1000`; without it this test fails.
+  - `TestRetriesWhilePostgresIsUnreachable`: `Run` keeps retrying, never leads, and still returns `context.Canceled`.
+  - `TestFrozenLeaderLosesTheLock`: a leader in a child process is frozen with SIGSTOP (its connection stays open but silent); the standby leads within 3 s. Needs `idle_session_timeout` = 5 × `CheckInterval` on the lock connection; without it Postgres keeps the lock until TCP keepalive gives up (~2 h).
+  - `TestInheritedTimeoutsDontEndTheWait`: a standby whose connection string sets `statement_timeout` and `lock_timeout` to 300 ms keeps its place in the queue for 1.5 s; the lock connection runs `SET statement_timeout = 0; SET lock_timeout = 0`.
+  - Health checks time out after 2 × `CheckInterval`, not 1 ×: pgx closes the connection on a timeout, which releases the lock, so a 1.5 s database stall would otherwise hand leadership over (verified by hand by pausing the backend; not automatable in CI).
 
 Run: `npm run test:go`
 Expected: FAIL (`leader.New` undefined).
