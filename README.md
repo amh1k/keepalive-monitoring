@@ -22,8 +22,8 @@
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
   <a href="#quick-start">Run locally</a> &nbsp;·&nbsp;
   <a href="#testing">Testing</a> &nbsp;·&nbsp;
-  <a href="./deployment_guide.md">Deploy</a> &nbsp;·&nbsp;
-  <a href="./next_level_roadmap.md">Roadmap</a>
+  <a href="./docs/PRODUCT_SPEC.md">v2 design</a> &nbsp;·&nbsp;
+  <a href="./docs/plans/2026-12-11-keepalive-v2-roadmap.md">Roadmap</a>
 </p>
 
 ---
@@ -226,9 +226,9 @@ Start the compiled backend with:
 npm start -w @keepalive/api
 ```
 
-For a complete Debian 13 GCP VM setup with systemd, Nginx, HTTPS, private
-PostgreSQL/Redis containers, backups, and update procedures, follow the
-[deployment guide](./deployment_guide.md).
+The deployment guide for the current app (Debian 13 GCP VM, systemd, Nginx)
+lives on the `main` branch. The v2 deployment is described in
+[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
 
 > [!IMPORTANT]
 > Monitor targets are checked against private, loopback, link-local, and other
@@ -264,9 +264,7 @@ end-to-end setup removes test records.
 │   │   ├── src/             Controllers, routes, services, queues, workers
 │   │   └── tests/           Unit, integration, and end-to-end tests
 │   └── web/                 React/Vite dashboard (npm workspace @keepalive/web)
-├── docs/                    Design documents, plans, brand assets and screenshots
-├── deployment_guide.md      Debian/GCP production runbook
-└── next_level_roadmap.md    Production and product roadmap
+└── docs/                    Design documents, plans, brand assets and screenshots
 ```
 
 ## Current Scope
@@ -282,6 +280,6 @@ end-to-end setup removes test records.
   roadmap work.
 - Raw check history has no automated retention policy yet.
 
-See [next_level_roadmap.md](./next_level_roadmap.md) for the prioritized path to
-isolated workers, queue retries, observability, data retention,
-multi-region probes, status pages, and SLO reporting.
+See the [v2 roadmap](./docs/plans/2026-12-11-keepalive-v2-roadmap.md) for the
+path to isolated workers, multi-region probes, observability, data retention,
+status pages, and SLO reporting, as designed in [docs/PRODUCT_SPEC.md](./docs/PRODUCT_SPEC.md).

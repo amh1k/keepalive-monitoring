@@ -120,7 +120,7 @@ In this order, each shippable on its own: (1) cron job checks: `/hb/:token` inge
 
 ### M6 Proof (Dec 30–31, stretch)
 
-README with a GIF, the architecture diagram and a one-command local run; ADRs 001–010 (spec 16.4), one page each; "under the hood" page backed by `/api/v2/system/stats`; k6 smoke test with 1,000 fake monitors and a short report; chaos script (leader kills, Redis restart) and report; delete legacy files (`deployment_guide.md`, `next_level_roadmap.md`, `ARCHITECTURE.pdf`, `script.ts`).
+README with a GIF, the architecture diagram and a one-command local run; ADRs 001–010 (spec 16.4), one page each; "under the hood" page backed by `/api/v2/system/stats`; k6 smoke test with 1,000 fake monitors and a short report; chaos script (leader kills, Redis restart) and report; delete the remaining legacy file `script.ts` (the old `deployment_guide.md` and `next_level_roadmap.md` were removed on Dec 11 and stay on `main`).
 
 ---
 
