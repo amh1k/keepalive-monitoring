@@ -390,7 +390,8 @@ erDiagram
     alert_deliveries {
         bigint id PK
         text idempotency_key "unique where delivered"
-        uuid channel_id FK
+        uuid user_id FK
+        uuid channel_id FK "composite FK with user_id"
         smallint attempt
         boolean delivered
         smallint http_status
@@ -1112,13 +1113,14 @@ CREATE TABLE alert_deliveries (
   outbox_id       uuid,                                   -- no FK: outbox rows go after 7 days, this log stays 90
   idempotency_key text        NOT NULL,
   user_id         uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  channel_id      uuid        NOT NULL REFERENCES notification_channels (id) ON DELETE CASCADE,
+  channel_id      uuid        NOT NULL,
   attempt         smallint    NOT NULL CHECK (attempt >= 1),
   delivered       boolean     NOT NULL,
   http_status     smallint,
   latency_ms      integer,
   error           text        CHECK (length(error) <= 1024),
-  at              timestamptz NOT NULL DEFAULT now()
+  at              timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (channel_id, user_id) REFERENCES notification_channels (id, user_id) ON DELETE CASCADE  -- same owner
 );
 -- At most one recorded success per alert: the notifier's "already delivered?" check is a unique lookup.
 CREATE UNIQUE INDEX alert_deliveries_one_success ON alert_deliveries (idempotency_key) WHERE delivered;
@@ -1213,7 +1215,9 @@ Each service connects as its own login role, a member of one of these group role
 | `outbox` | read, insert (tests), update **retry columns only** | – | read, insert | read, update, delete |
 | `alert_deliveries` | read | – | – | read, insert |
 | `system_events` | read | insert | read, insert | – |
-| `chaos_sessions`, `chaos_truth` | read/write | – | read | – |
+| `cagg_backfill` | – | – | read, insert | – |
+| `chaos_sessions` | read/write | – | read | – |
+| `chaos_truth` (append-only) | read, insert | – | read | – |
 
 ```sql
 CREATE ROLE ka_api       NOLOGIN;
@@ -1314,7 +1318,7 @@ RETURNING id;
 INSERT INTO incident_events (incident_id, kind, data) VALUES ($1, 'OPENED', ...);
 
 INSERT INTO outbox (idempotency_key, user_id, channel_id, incident_id, event_type, payload, next_attempt_at)
-SELECT 'inc:' || $1 || ':DOWN:0:' || p.channel_id, p.user_id, p.channel_id, $1, 'DOWN', $2,
+SELECT 'inc:' || $1::uuid || ':DOWN:0:' || p.channel_id, p.user_id, p.channel_id, $1::uuid, 'DOWN', $2,
        now() + make_interval(mins => p.escalate_after_minutes)
 FROM notification_policies p
 JOIN notification_channels c ON c.id = p.channel_id AND c.enabled
@@ -1409,13 +1413,13 @@ GROUP BY day ORDER BY day;
 
 ```sql
 UPDATE heartbeats
-SET last_ping_at = now(), last_ping_ok = $2,
+SET last_ping_at = date_trunc('milliseconds', now()), last_ping_ok = $2,
     last_run_ms  = CASE WHEN last_start_at IS NOT NULL
                         THEN (extract(epoch FROM now() - last_start_at) * 1000)::integer END
 WHERE token_hash = sha256($1::bytea)                                 -- heartbeats_token_hash_key
 RETURNING monitor_id;
 ```
-One indexed write, then a `ka:events:heartbeat` nudge. The API never writes to the stream. The **scheduler** publishes recorded pings:
+One indexed write, then a `ka:events:heartbeat` nudge. The ping time is stored at **millisecond** precision because stream entries carry milliseconds: the evaluator's `processed_ping_at` then equals `last_ping_at` exactly, and a Redis restart republishes only pings that weren't processed. The API never writes to the stream. The **scheduler** publishes recorded pings:
 
 ```sql
 SELECT monitor_id, last_ping_at, last_ping_ok, last_run_ms
@@ -1515,7 +1519,9 @@ Config tables stay tiny by comparison: a few thousand monitors and users, under 
 
 ## 9. Migrations
 
-### 9.1 Tooling [Proposal]
+### 9.1 Tooling
+
+**Source of truth:** the SQL files in `migrations/` (created on 2026-12-11 from section 4 and section 6 of this document). Section 4 documents the schema; a schema change is a new migration file, and this document is updated to match.
 
 - **Plain SQL migration files in `migrations/`**, applied by **dbmate** (a single binary, independent of language) from a one-shot `migrate` container. Compose starts the services only after it succeeds (`depends_on: condition: service_completed_successfully`).
 - **Prisma stays as the API's typed client**, generated with `prisma db pull` from the migrated database, instead of owning migrations.

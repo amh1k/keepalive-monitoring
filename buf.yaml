@@ -1,0 +1,10 @@
+# Protobuf contracts (proto/). Run `npm run proto` to lint them and regenerate the code.
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+breaking:
+  use:
+    - WIRE_JSON

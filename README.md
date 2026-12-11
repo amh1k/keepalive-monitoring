@@ -22,8 +22,8 @@
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
   <a href="#quick-start">Run locally</a> &nbsp;·&nbsp;
   <a href="#testing">Testing</a> &nbsp;·&nbsp;
-  <a href="./deployment_guide.md">Deploy</a> &nbsp;·&nbsp;
-  <a href="./next_level_roadmap.md">Roadmap</a>
+  <a href="./docs/PRODUCT_SPEC.md">v2 design</a> &nbsp;·&nbsp;
+  <a href="./docs/plans/2026-12-11-keepalive-v2-roadmap.md">Roadmap</a>
 </p>
 
 ---
@@ -137,12 +137,11 @@ deploy independently scaled or geographically distributed workers.
 git clone https://github.com/amh1k/keepalive-monitoring.git
 cd keepalive-monitoring
 npm ci
-npm --prefix monitoring-frontend ci
 ```
 
 ### 2. Configure
 
-Create `.env` in the repository root:
+Create `apps/api/.env`:
 
 ```env
 DATABASE_URL="postgresql://user:password@localhost:5433/keepalive?schema=public"
@@ -178,8 +177,8 @@ on `localhost:6379`. PostgreSQL data is retained in a named Docker volume.
 ### 4. Prepare the database
 
 ```bash
-npx prisma migrate dev
-npx prisma generate
+npm exec -w @keepalive/api -- prisma migrate dev
+npm exec -w @keepalive/api -- prisma generate
 ```
 
 ### 5. Run the application
@@ -187,13 +186,13 @@ npx prisma generate
 Start the API and workers:
 
 ```bash
-npm run dev
+npm run dev -w @keepalive/api
 ```
 
 In a second terminal, start the dashboard:
 
 ```bash
-npm --prefix monitoring-frontend run dev
+npm run dev -w @keepalive/web
 ```
 
 Open [http://localhost:5173](http://localhost:5173). The API is available at
@@ -206,30 +205,30 @@ the application.
 Build the backend and generate the Prisma client:
 
 ```bash
-npm run build
+npm run build -w @keepalive/api
 ```
 
 Build the frontend:
 
 ```bash
-npm --prefix monitoring-frontend run build
+npm run build -w @keepalive/web
 ```
 
 Apply committed migrations in production with:
 
 ```bash
-npx prisma migrate deploy
+npm exec -w @keepalive/api -- prisma migrate deploy
 ```
 
 Start the compiled backend with:
 
 ```bash
-npm start
+npm start -w @keepalive/api
 ```
 
-For a complete Debian 13 GCP VM setup with systemd, Nginx, HTTPS, private
-PostgreSQL/Redis containers, backups, and update procedures, follow the
-[deployment guide](./deployment_guide.md).
+The deployment guide for the current app (Debian 13 GCP VM, systemd, Nginx)
+lives on the `main` branch. The v2 deployment is described in
+[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
 
 > [!IMPORTANT]
 > Monitor targets are checked against private, loopback, link-local, and other
@@ -243,36 +242,29 @@ The repository contains unit, integration, and end-to-end Vitest suites.
 
 ```bash
 # Unit tests
-npm run test:unit
+npm run test:unit -w @keepalive/api
 
 # Integration tests (requires .env.test and test infrastructure)
-npm run test:integration
+npm run test:integration -w @keepalive/api
 
 # Watch mode
-npm test
+npm test -w @keepalive/api
 ```
 
-Never point `.env.test` at a database containing data you need. Integration and
+Never point `apps/api/.env.test` at a database containing data you need. Integration and
 end-to-end setup removes test records.
 
 ## Project Layout
 
 ```text
 .
-├── docs/                    Brand assets and screenshots
-├── monitoring-frontend/     React/Vite dashboard
-├── prisma/                  Schema and migration history
-├── src/
-│   ├── controllers/         HTTP handlers
-│   ├── lib/                 Prisma, Redis, HTTP, and TLS clients
-│   ├── middleware/          Authentication and validation
-│   ├── queues/              BullMQ queue definitions
-│   ├── routes/              Express API routes
-│   ├── services/            Monitor and anomaly logic
-│   └── workers/             Monitor and notification processors
-├── tests/                   Unit, integration, and end-to-end tests
-├── deployment_guide.md      Debian/GCP production runbook
-└── next_level_roadmap.md    Production and product roadmap
+├── apps/
+│   ├── api/                 Express API and BullMQ workers (npm workspace @keepalive/api)
+│   │   ├── prisma/          Schema and migration history
+│   │   ├── src/             Controllers, routes, services, queues, workers
+│   │   └── tests/           Unit, integration, and end-to-end tests
+│   └── web/                 React/Vite dashboard (npm workspace @keepalive/web)
+└── docs/                    Design documents, plans, brand assets and screenshots
 ```
 
 ## Current Scope
@@ -288,6 +280,6 @@ end-to-end setup removes test records.
   roadmap work.
 - Raw check history has no automated retention policy yet.
 
-See [next_level_roadmap.md](./next_level_roadmap.md) for the prioritized path to
-isolated workers, queue retries, observability, data retention,
-multi-region probes, status pages, and SLO reporting.
+See the [v2 roadmap](./docs/plans/2026-12-11-keepalive-v2-roadmap.md) for the
+path to isolated workers, multi-region probes, observability, data retention,
+status pages, and SLO reporting, as designed in [docs/PRODUCT_SPEC.md](./docs/PRODUCT_SPEC.md).

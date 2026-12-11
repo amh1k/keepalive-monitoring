@@ -163,10 +163,16 @@ Every check result records **phase timings** (DNS, TCP connect, TLS handshake, t
 | `DNS_NXDOMAIN`, `DNS_SERVFAIL`, `DNS_TIMEOUT` | Resolver error |
 | `TCP_REFUSED`, `TCP_TIMEOUT`, `TCP_RESET` | Dial errors |
 | `TLS_HANDSHAKE`, `TLS_EXPIRED`, `TLS_UNTRUSTED`, `TLS_HOSTNAME` | TLS errors and certificate validation |
+| `TLS_EXPIRING_SOON` | TLS monitors: the certificate expires within the monitor's warning window (default 14 days) |
 | `HTTP_5XX`, `HTTP_4XX`, `HTTP_UNEXPECTED_STATUS` | Status rules |
+| `TOO_MANY_REDIRECTS` | More than 3 redirects (only when following redirects is on) |
 | `TIMEOUT_TTFB`, `TIMEOUT_BODY` | Timeout, with the phase it happened in |
+| `LATENCY_EXCEEDED` | Answered correctly, but slower than the monitor's max latency |
 | `KEYWORD_MISSING`, `KEYWORD_PRESENT` | Body rules |
 | `BLOCKED_UNSAFE_TARGET` | SSRF guard |
+| `PROBE_UNAVAILABLE`, `HEARTBEAT_MISSED`, `HEARTBEAT_FAILED` | Set by the scheduler, not a probe: the probe call failed (never a vote), no cron job ping before the deadline, or a `/fail` ping |
+
+The probe decides whether a check is up from every rule of its monitor (status ranges, keyword, max latency, certificate window), so the evaluator only counts votes.
 
 **Incident page shows:**
 - a **phase waterfall per region** (horizontal bars: DNS | TCP | TLS | TTFB),
@@ -415,7 +421,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 - **Aligned ticks, bounded calls:** every region is dispatched on the **same** 20 s tick, so a round's checks leave for all of its regions together and share one deadline (section 8.1). A single Lambda call carries **at most 50 checks**, the size of the probe's worker pool (section 6.7), so no check waits for a free worker and a call never takes longer than its slowest check. A region with more due checks gets several calls in parallel.
 - **Fast lane:** two cases skip the batch window and are sent immediately as a small batch of their own: a monitor's **first** check after it is created (so a new URL shows results from all regions in ~5 s), and rounds triggered by the demo's **Break something** panel (section 5.2). Each fast round costs 3 Lambda invocations, so it is capped. **Button clicks always get an immediate round:** the cap applies to the clicks themselves (the API accepts at most 1 click per 5 s and 30 per hour per session; the UI disables the buttons in between), not to the rounds they trigger. The follow-up rounds after a click run every 10 s, at most 6 per click. First checks of new monitors are capped per session (1 per 10 s). A global cap of 100k fast-lane invocations per month protects the free tier; only past that cap do fast rounds fall back to the normal batch window, and the panel then says so ("demo is busy: results in up to 20 s").
 - Each item carries `roundId = monitorId:scheduledAtUnixMs` (deterministic), so a round re-sent after a failover has the same ID and the evaluator ignores the duplicate.
-- **Config changes:** the API publishes `ka:events:monitor {id, op}` on Redis after every create, update, pause or delete; the scheduler reloads that monitor from Postgres and updates the map and heap. Redis pub/sub is fire-and-forget (a missed message is gone), so the scheduler also runs a **re-sync every 5 minutes** (`SELECT ... WHERE updated_at > lastSync`, plus a deleted-ID check). A missed event therefore delays a change by at most 5 minutes, never loses it.
+- **Config changes:** the API publishes a `MonitorEvent {monitorId, op}` on `ka:events:monitor` after every create, update, pause or delete; the scheduler reloads that monitor from Postgres and updates the map and heap. Redis pub/sub is fire-and-forget (a missed message is gone), so the scheduler also runs a **re-sync every 5 minutes** (`SELECT ... WHERE updated_at > lastSync`, plus a deleted-ID check). A missed event therefore delays a change by at most 5 minutes, never loses it.
 - **Heartbeat deadlines** use the same heap: an item "deadline for heartbeat H at T". At T, the scheduler reads `heartbeats.last_ping_at` from Postgres (the source of truth); if no ping arrived in time, it appends a synthetic failed result to `ka:results`.
 - **Heartbeat pings are published by the scheduler too,** so the scheduler is the stream's **only producer**. The API only records a ping in Postgres (section 6.10). The scheduler polls every 2 s, and at once when the API's `ka:events:heartbeat` nudge arrives, for pings not yet published (`last_ping_at > published_ping_at`, a small partial index). For each one it appends a `HEARTBEAT_PING` result, then sets `published_ping_at`. If the append fails, `published_ping_at` stays behind and the next poll retries. An append can also succeed and then be lost if Redis crashes before its AOF is flushed (up to ~1 s, section 7.3), so the evaluator records the last ping it **processed** (`processed_ping_at`, in the same transaction as the result). The scheduler checks Redis's `run_id` on every poll; when it changes (Redis restarted), it rewinds `published_ping_at` to `processed_ping_at` for every heartbeat where they differ and publishes those pings again. Duplicates are harmless (the result row's unique key absorbs them), so a ping recorded in Postgres can never be lost. Several pings between two polls collapse into the latest, which is all the state machine needs.
 - **Metrics:** `schedule_drift_ms` (actual dispatch time − scheduled time), heap size, batch sizes, leader status.
@@ -466,7 +472,7 @@ Evaluator state (`monitor_state`: verdict, counters, EWMA and CUSUM values) is s
 - **Execution:** runs the checks **in parallel** inside the invocation (bounded pool, default 50), each with its own timeout, then returns all `CheckResult`s in the response. Total runtime ≈ the slowest check, so a batch of 30 URLs usually finishes in 1–3 s.
 - **Check details:** Go `net/http` with `httptrace.ClientTrace` for DNS/connect/TLS/first-byte timings; a custom `net.Dialer.Control` that rejects non-public IPs **after** DNS resolution (the Go port of `safeLookup`, preventing DNS rebinding); keep-alives **disabled** (each check measures a fresh connection, what users see on a first visit).
 - **Cold starts of the probe itself:** a Go Lambda cold start is typically well under a second, but it would inflate the first check's timings. The probe measures each check from its own start time (cold start time is excluded) and reports `probeColdStart=true` in the batch response so it shows up in metrics.
-- **Self-health:** every batch also includes 2 "canary" targets (large stable sites). If all canaries fail, the probe's results for that batch are marked `probeHealth=UNHEALTHY` and the evaluator excludes them from the vote (section 8.1). This stops a broken AWS region network from looking like a target outage.
+- **Self-health:** the probe adds 2 "canary" targets (large stable sites, from its own configuration) to every batch it runs; the scheduler doesn't send them. If all canaries fail, the probe's results for that batch are marked `probeHealth=UNHEALTHY` and the evaluator excludes them from the vote (section 8.1). This stops a broken AWS region network from looking like a target outage.
 - **Politeness:** de-duplicate identical target hosts within a batch and cap requests per host per batch (anti-abuse, section 11).
 - **Why Lambda (cost):** AWS's always-free Lambda allowance is reportedly **1M requests and 400,000 GB-seconds per month**, not tied to the 12-month trial (verify on the AWS free tier page). One batch per region every 10 s = 3 × 259,200 ≈ **780k invocations/month**: within 1M, but close. **[Proposal]** default to **one batch per region every 20 s** (≈ 390k/month) and a 60 s minimum monitor interval; with the fast lane's 100k/month cap (section 6.5.1) the total stays under ~490k, leaving plenty of headroom. Compute: 128 MB × ~3 s × 390k ≈ 150k GB-s (under 400k).
 - **Upgrade path:** keep the check logic in a shared Go package (`pkg/checks`) with a small Lambda `main()`. If budget appears later, a second `main()` can run it as an always-on container in other regions, removing the batching delay (section 7.4 covers how it would connect).
@@ -500,13 +506,13 @@ Evaluator state (`monitor_state`: verdict, counters, EWMA and CUSUM values) is s
 ### 6.10 API service
 - REST under `/api/v2/...`. The OpenAPI spec is generated from the Zod schemas (e.g. `zod-to-openapi`) and published at `/api/docs`.
 - **SSE endpoint:** `GET /api/v2/live?monitors=a,b,c` checks the monitors belong to the user, then streams their events. The API holds **one** Redis subscriber connection, subscribes to `ka:live:<id>` for every monitor that has at least one open SSE client (reference-counted; unsubscribes when the last client leaves), and fans each message out to the matching clients. Heartbeat comments every 15 s keep proxies from closing the connection. On (re)connect, the client first fetches the current state over REST, so a message missed while disconnected never leaves a stale screen.
-- **Heartbeat ingest:** `GET|POST /hb/:token[/start|/fail]` → one indexed write (`UPDATE heartbeats SET last_ping_at = now(), last_ping_ok = ..., last_run_ms = ...`), then `PUBLISH ka:events:heartbeat` as a nudge. The API **doesn't** write to `ka:results`: the scheduler publishes recorded pings from Postgres (section 6.5.1). A Redis failure therefore can't lose a ping, and with a single producer the stream budget and the producer watermark cover everything in the stream.
-- **Config events:** after every monitor create, update, pause or delete, `PUBLISH ka:events:monitor {id, op}` (sections 6.5.1 and 6.6).
+- **Heartbeat ingest:** `GET|POST /hb/:token[/start|/fail]` → one indexed write (`UPDATE heartbeats SET last_ping_at = date_trunc('milliseconds', now()), last_ping_ok = ..., last_run_ms = ...`), then `PUBLISH ka:events:heartbeat` as a nudge. The API **doesn't** write to `ka:results`: the scheduler publishes recorded pings from Postgres (section 6.5.1). A Redis failure therefore can't lose a ping, and with a single producer the stream budget and the producer watermark cover everything in the stream.
+- **Config events:** after every monitor create, update, pause or delete, `PUBLISH ka:events:monitor` with a `MonitorEvent {monitorId, op}` (sections 6.5.1 and 6.6).
 - **Fixes carried over from the current code:** `trust proxy`, consistent error shapes, no raw error messages to clients, no user enumeration on login, refresh tokens stored hashed, startup checks for required env vars.
 
 ### 6.11 Contracts between services
-- **Protobuf** definitions in `/proto`, managed with **buf**: the scheduler ↔ probe batch messages and the `ka:results` stream entries (section 16.2). Generated code for Go (scheduler, probe, evaluator) and TypeScript (the API reads the result types for live updates; it never writes to the stream).
-- **Redis pub/sub payloads** are small JSON documents. Their schemas also live in `/proto` (encoded with the protobuf JSON mapping) so Go and TypeScript agree on field names.
+- **Protobuf** definitions in `/proto`, managed with **buf**: the scheduler ↔ probe batch messages, the `ka:results` stream entries and the pub/sub payloads (section 16.2). Generated code for Go (scheduler, probe, evaluator) and TypeScript (the API reads the result types for live updates; it never writes to the stream).
+- **Redis pub/sub payloads** are small JSON documents. Their schemas also live in `/proto` (`events.proto`, encoded with the protobuf JSON mapping) so Go and TypeScript agree on field names. Consumers ignore unknown fields, so a producer can add one without breaking consumers that haven't been redeployed.
 - **Naming:** every Redis key, stream and channel starts with `ka:`. The full list is in section 7.3.
 - **Tracing:** Redis has no message headers, so stream entries carry a `tp` field and pub/sub payloads a `traceparent` field (W3C Trace Context); outbox rows store it in a column. Traces therefore continue across the API, scheduler, probes, evaluator and notifier.
 
@@ -562,10 +568,10 @@ Footprint figures come from vendor docs and community reports; measure them your
 | Name | Kind | Producer → consumer | Payload |
 |---|---|---|---|
 | `ka:results` | **stream**, group `evaluators` | scheduler → evaluator (the only producer) | `d`: `ResultEntry` protobuf (result + round metadata); `tp`: traceparent |
-| `ka:live:<monitorId>` | pub/sub | evaluator → api | latest result(s) + verdict + region chips |
-| `ka:events:monitor` | pub/sub | api → scheduler, evaluator | `{id, op: created\|updated\|paused\|deleted}` |
-| `ka:events:outbox` | pub/sub | evaluator → notifier | `{}` (a wake-up nudge) |
-| `ka:events:heartbeat` | pub/sub | api → scheduler | `{monitorId}` (a cron job ping was recorded; publish it now) |
+| `ka:live:<monitorId>` | pub/sub | evaluator → api | `LiveUpdate` JSON: latest result(s) + verdict + region chips |
+| `ka:events:monitor` | pub/sub | api → scheduler, evaluator | `MonitorEvent` JSON `{monitorId, op: OP_CREATED\|OP_UPDATED\|OP_PAUSED\|OP_DELETED}` |
+| `ka:events:outbox` | pub/sub | evaluator → notifier | `OutboxEvent` JSON (a wake-up nudge, only a traceparent) |
+| `ka:events:heartbeat` | pub/sub | api → scheduler | `HeartbeatEvent` JSON `{monitorId}` (a cron job ping was recorded; publish it now) |
 | `ka:rl:*` | keys with TTL | api | rate-limit counters (rate-limit-redis) |
 | `ka:sess:*` | keys with TTL | api | guest sessions |
 | `ka:oauth:<state>` | keys with TTL (10 min) | api | sign-in in progress: PKCE verifier, OIDC nonce, return URL, and the hash of the browser-binding cookie; deleted on first use |
@@ -1075,83 +1081,24 @@ Most important first. Each has my recommendation; please confirm or change it.
 - **SSE:** Server-Sent Events: a one-way server → browser stream over a normal HTTP response.
 - **ADR:** Architecture Decision Record: a one-page note of a decision, the options and the reason.
 
-### 16.2 Message schema sketch (protobuf)
+### 16.2 Message schemas (protobuf)
 
-```protobuf
-syntax = "proto3";
-package keepalive.v1;
+The definitions live in `proto/keepalive/v1/` (package `keepalive.v1`); the files are the source of truth and their comments say how each field is used. `npm run proto` lints them (buf STANDARD rules) and regenerates the Go (`pkg/kapb`) and TypeScript (`apps/api/src/gen`) code, which is committed.
 
-message CheckRequest {
-  string round_id = 1;            // "<monitorId>:<scheduledAtMs>"
-  string monitor_id = 2;
-  int64  scheduled_at_ms = 3;
-  string region = 4;
-  CheckSpec spec = 5;             // snapshot of config at scheduling time
-}
+| File | Messages | Travels |
+|---|---|---|
+| `checks.proto` | `CheckBatch` (≤ 50 `CheckRequest`s, each with a `CheckSpec`), `CheckBatchResult` (`ProbeHealth`, one `CheckResult` with `Timings` per check) | scheduler ↔ probe: binary body of the HMAC-signed HTTPS call |
+| `stream.proto` | `ResultEntry`: a `CheckResult` plus round metadata (expected regions, quorum, deadline), `Source`, probe health, `dispatched_at_ms`, `received_at_ms`, `watermark_ms` | `ka:results` stream, field `d`, binary |
+| `events.proto` | `LiveUpdate` (`Verdict`, region chips, latest results), `MonitorEvent`, `HeartbeatEvent`, `OutboxEvent` | Redis pub/sub, protobuf JSON mapping (section 7.3) |
 
-message CheckSpec {
-  enum Type { HTTP = 0; TCP = 1; TLS = 2; }
-  Type   type = 1;
-  string target = 2;
-  string method = 3;
-  map<string, string> headers = 4; // decrypted only inside the probe's memory
-  bytes  body = 5;
-  repeated StatusRange expect_status = 6;
-  string keyword = 7;
-  bool   keyword_must_be_absent = 8;
-  int32  timeout_ms = 9;
-}
-
-message StatusRange { int32 from = 1; int32 to = 2; }
-
-message CheckResult {
-  string round_id = 1;
-  string monitor_id = 2;
-  string region = 3;
-  string probe_id = 4;
-  int64  started_at_ms = 5;
-  bool   ok = 6;
-  int32  status_code = 7;
-  string error_class = 8;
-  string error_detail = 9;
-  Timings timings = 10;
-  string resolved_ip = 11;
-  string probe_version = 12;
-}
-
-message Timings { int32 dns_ms = 1; int32 connect_ms = 2; int32 tls_ms = 3; int32 ttfb_ms = 4; int32 total_ms = 5; }
-
-// Sent by the dispatcher to a regional Lambda (HTTPS, HMAC-signed)
-message CheckBatch {
-  string batch_id = 1; string region = 2; int64 sent_at_ms = 3;
-  repeated CheckRequest checks = 4;
-}
-
-enum ProbeHealth { HEALTHY = 0; UNHEALTHY = 1; }   // from the canary checks in each batch
-
-// Returned in the Lambda's HTTP response
-message CheckBatchResult {
-  string batch_id = 1; string region = 2; string probe_version = 3;
-  ProbeHealth health = 4;
-  bool probe_cold_start = 5;
-  repeated CheckResult results = 6;
-}
-
-// One entry in the ka:results Redis Stream (field "d"). The scheduler is the only producer:
-// probe results, cron job pings (read from Postgres), missed deadlines and watermarks
-message ResultEntry {
-  CheckResult result = 1;
-  repeated string expected_regions = 2;   // round metadata, so the evaluator knows how many votes to wait for
-  int32  quorum = 3;
-  int64  deadline_ms = 4;
-  enum Source { PROBE = 0; HEARTBEAT_PING = 1; HEARTBEAT_MISSED = 2; PROBE_UNAVAILABLE = 3; WATERMARK = 4; }
-  Source source = 5;
-  ProbeHealth probe_health = 6;           // copied from CheckBatchResult.health; UNHEALTHY votes are excluded
-  int64  dispatched_at_ms = 7;            // when the batch was sent (the deadline counts from here)
-  int64  received_at_ms = 8;              // when the probe's response arrived (decides "late")
-  int64  watermark_ms = 9;                // source = WATERMARK only: all results received before this are appended
-}
-```
+Conventions:
+- **Field numbers never change and are never reused**; a retired field becomes `reserved`. New fields get new numbers, so old and new versions of a service can run side by side during a deploy. CI runs `buf breaking` against the previous version.
+- **Every enum starts with `*_UNSPECIFIED = 0`**, so a value someone forgot to set is detected instead of silently meaning `HTTP`, `PROBE` or `HEALTHY`.
+- **`optional` where 0 is a real value**: a timing phase that was never reached (TLS after a refused connection) stays unset and is stored as `NULL`, while a measured 0 ms stays 0. Likewise `tls_not_after_ms` and a region chip's `ms`.
+- **`CheckResult.scheduled_at_ms`** carries the round's key explicitly; `round_id` (`<monitorId>:<scheduledAtMs>`) is only for logs and traces.
+- **The probe decides `ok`**: `CheckSpec` carries every rule (status ranges, keyword, `follow_redirects`, `max_latency_ms`, `tls_warn_days`), and the result carries what the evaluator stores (timings, `resolved_ip`, `tls_not_after_ms`, `tls_issuer`).
+- **Pub/sub consumers ignore unknown JSON fields** (`kapb.UnmarshalJSON` in Go, `ignoreUnknownFields: true` in TypeScript).
+- **Fixtures** in `proto/testdata/` are read by both the Go and the TypeScript tests, so the two languages can't silently disagree.
 
 Note: decrypted monitor headers are sent to the probes inside the batch. They travel over HTTPS to the function URL, and the batch is HMAC-signed. The ADR should note this trade-off. The alternative (encrypt per probe with the probe's public key) is a stretch goal.
 
