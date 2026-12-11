@@ -697,6 +697,7 @@ CREATE TABLE heartbeats (
   last_ping_ok  boolean,                                  -- false for a /fail ping
   last_run_ms   integer,                                  -- /start → ping, when both arrived
   published_ping_at timestamptz,                          -- the last ping the scheduler put on the stream
+  processed_ping_at timestamptz,                          -- the last ping the evaluator committed
   FOREIGN KEY (monitor_id, monitor_type) REFERENCES monitors (id, type) ON DELETE CASCADE,
   CONSTRAINT heartbeats_schedule CHECK ((period_s IS NULL) <> (cron_expr IS NULL))
 );
@@ -894,14 +895,39 @@ FROM rounds
 GROUP BY time_bucket(INTERVAL '1 hour', scheduled_at), monitor_id
 WITH NO DATA;
 
--- Refresh windows reach back a day. The stream backlog is capped at 12 hours (spec section 7.3), so every
--- late row from a backlog still lands in the roll-ups. Only invalidated buckets are recomputed, so a wide window stays cheap.
+-- Refresh windows reach back a day, which covers normal backlogs (the scheduler stops appending after 12 hours,
+-- spec section 7.3). Only invalidated buckets are recomputed, so a wide window stays cheap. Rows older than the
+-- window (an evaluator that was down for days) are handled by the backfill below.
 SELECT add_continuous_aggregate_policy('latency_1m', start_offset => INTERVAL '1 day',
        end_offset => INTERVAL '1 minute', schedule_interval => INTERVAL '1 minute');
 SELECT add_continuous_aggregate_policy('latency_1h', start_offset => INTERVAL '3 days',
        end_offset => INTERVAL '1 hour', schedule_interval => INTERVAL '15 minutes');
 SELECT add_continuous_aggregate_policy('uptime_1h', start_offset => INTERVAL '3 days',
        end_offset => INTERVAL '1 hour', schedule_interval => INTERVAL '5 minutes');
+-- Backfill for results older than the refresh windows. The evaluator records the time range of any batch
+-- whose rows are more than 20 hours old; a job refreshes those ranges in every roll-up, oldest level first.
+CREATE TABLE cagg_backfill (
+  id        bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  from_at   timestamptz NOT NULL,
+  to_at     timestamptz NOT NULL,
+  CONSTRAINT cagg_backfill_range CHECK (from_at < to_at)
+);
+
+CREATE PROCEDURE ka_cagg_backfill(job_id integer, config jsonb)
+LANGUAGE plpgsql AS $$
+DECLARE f timestamptz; t timestamptz; last_id bigint;
+BEGIN
+  SELECT date_trunc('hour', min(from_at)), date_trunc('hour', max(to_at)) + INTERVAL '1 hour', max(id)
+  INTO f, t, last_id FROM cagg_backfill;
+  IF last_id IS NULL THEN RETURN; END IF;
+  -- whole hours, so the hourly roll-ups see complete buckets; finest level first
+  CALL refresh_continuous_aggregate('latency_1m', f, t);
+  CALL refresh_continuous_aggregate('latency_1h', f, t);
+  CALL refresh_continuous_aggregate('uptime_1h',  f, t);
+  DELETE FROM cagg_backfill WHERE id <= last_id;   -- ranges queued meanwhile wait for the next run
+END $$;
+SELECT add_job('ka_cagg_backfill', INTERVAL '5 minutes');
+
 SELECT add_retention_policy('latency_1m', drop_after => INTERVAL '30 days');
 SELECT add_retention_policy('latency_1h', drop_after => INTERVAL '1 year');
 SELECT add_retention_policy('uptime_1h',  drop_after => INTERVAL '1 year');
@@ -1170,7 +1196,7 @@ Each service connects as its own login role, a member of one of these group role
 |---|---|---|---|---|
 | `users`, `user_identities`, `refresh_tokens`, `api_tokens` | read/write | – | – | – |
 | `monitors` | read/write | read | read | – |
-| `heartbeats` | read/write | read, update `published_ping_at` | read | – |
+| `heartbeats` | read/write | read, update `published_ping_at` | read, update `processed_ping_at` | – |
 | `regions` | read | read | read | – |
 | `probes` | read | read/write | – | – |
 | `notification_channels` | read/write | – | read | read |
@@ -1212,6 +1238,7 @@ GRANT UPDATE (status, attempts, next_attempt_at, last_error) ON outbox TO ka_api
 -- scheduler
 GRANT SELECT ON monitors, heartbeats, regions TO ka_scheduler;
 GRANT UPDATE (published_ping_at) ON heartbeats TO ka_scheduler;
+GRANT UPDATE (processed_ping_at) ON heartbeats TO ka_evaluator;
 GRANT SELECT, INSERT, UPDATE ON probes TO ka_scheduler;
 GRANT INSERT ON system_events TO ka_scheduler;
 
@@ -1221,7 +1248,7 @@ GRANT SELECT ON monitors, heartbeats, regions, notification_channels, notificati
 GRANT SELECT, INSERT, UPDATE ON monitor_state, incidents, incident_groups TO ka_evaluator;
 GRANT SELECT, INSERT, UPDATE ON rounds TO ka_evaluator;
 GRANT SELECT, INSERT ON regressions, system_events, incident_events, outbox,
-  accuracy_measurements TO ka_evaluator;
+  accuracy_measurements, cagg_backfill TO ka_evaluator;
 GRANT SELECT, INSERT, UPDATE (is_cold_start) ON check_results TO ka_evaluator;
 
 -- notifier
@@ -1269,6 +1296,9 @@ VALUES (...) ON CONFLICT (monitor_id, scheduled_at) DO NOTHING;
 -- 2b. rounds that closed in this batch (applied to monitor_state in scheduled_at order per monitor)
 UPDATE rounds SET verdict = $3, reporting = $4, failures = $5, closed_at = now(), close_reason = $6
 WHERE monitor_id = $1 AND scheduled_at = $2 AND closed_at IS NULL;
+
+-- 2c. results more than 20 hours old (a long evaluator outage): queue their range for the roll-up backfill
+INSERT INTO cagg_backfill (from_at, to_at) SELECT $1, $2 WHERE $1 < now() - INTERVAL '20 hours';
 
 -- 3. live state per affected monitor
 INSERT INTO monitor_state (monitor_id, verdict, verdict_since, consecutive_down, consecutive_up, last_round_at, region_status)
@@ -1393,8 +1423,16 @@ FROM heartbeats
 WHERE last_ping_at > coalesce(published_ping_at, '-infinity');      -- heartbeats_unpublished_idx
 -- for each row: XADD a HEARTBEAT_PING entry, then
 UPDATE heartbeats SET published_ping_at = $2 WHERE monitor_id = $1;
+
+-- the evaluator, in the transaction that stores the ping's result:
+UPDATE heartbeats SET processed_ping_at = greatest(processed_ping_at, $2)   -- greatest() ignores NULL
+WHERE monitor_id = $1;
+
+-- the scheduler, when Redis's run_id changes (Redis restarted and may have lost the last ~1 s):
+UPDATE heartbeats SET published_ping_at = processed_ping_at
+WHERE published_ping_at > coalesce(processed_ping_at, '-infinity');   -- republished by the next poll
 ```
-If Redis rejects the append, `published_ping_at` isn't updated and the next poll (every 2 s) retries. A ping stored in Postgres always reaches the evaluator, which writes the history.
+If Redis rejects the append, `published_ping_at` isn't updated and the next poll (every 2 s) retries. If Redis accepted it but then lost it in a crash, the `run_id` check rewinds `published_ping_at` and the ping is published again; a duplicate hits the `check_results` unique key. A ping stored in Postgres always reaches the evaluator, which writes the history.
 
 ---
 
