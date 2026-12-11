@@ -186,35 +186,35 @@ git add -A && git commit -m "chore: add the v2 dev stack with TimescaleDB, Redis
 
 **Files:**
 - Create: `migrations/20261211000100_extensions_types.sql` (DATABASE.md 4.1), `…0200_accounts.sql` (4.2), `…0300_monitor_config.sql` (4.3), `…0400_timeseries.sql` (4.4), `…0500_incidents.sql` (4.5), `…0600_notifications.sql` (4.6), `…0700_demo.sql` (4.7), `…0800_roles.sql` (4.8), `…0900_housekeeping.sql` (6)
-- Create: `go.mod`, `pkg/dbtest/dbtest.go`, `pkg/dbtest/dbtest_test.go`, `pkg/dbschema/schema_test.go`
+- Create: `go.mod` (with `ignore node_modules`), `pkg/dbtest/dbtest.go`, `pkg/dbtest/dbtest_test.go`, `pkg/dbschema/{helpers,tenancy,integrity,permissions,queries,timeseries,housekeeping}_test.go`
 - Modify: `docs/DATABASE.md` 9.1 (one line: `migrations/` is now the source of truth; section 4 documents it)
 
 **Interfaces:**
-- Produces: `dbtest.Pool(t *testing.T) *pgxpool.Pool` (owner connection from `KA_TEST_DATABASE_URL`; skips if unset, `t.Fatal` if unset and `KA_REQUIRE_DB=1`; closes on cleanup). `dbtest.InTx(t *testing.T, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error` runs `fn` in a transaction that is always rolled back and returns `fn`'s error. `dbtest.PgCode(err error) string` returns the SQLSTATE, or `""`.
+- Produces: `dbtest.Pool(t *testing.T) *pgxpool.Pool` (owner connection from `KA_TEST_DATABASE_URL`; skips if unset, `t.Fatal` if unset and `KA_REQUIRE_DB=1`; closes on cleanup). `dbtest.InTx(t *testing.T, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error` runs `fn` in a transaction that is always rolled back and returns `fn`'s error. `dbtest.PgCode(err error) string` returns the SQLSTATE, or `""`; `dbtest.PgConstraint(err error) string` returns the violated constraint's name, or `""`.
 
 - [ ] **Step 1: Create the Go module.** Run `go mod init github.com/amh1k/keepalive-monitoring`, set `go 1.26`, `go get github.com/jackc/pgx/v5`.
 
 - [ ] **Step 2: Write `pkg/dbtest` and its test**
 
 ```go
-func TestPoolFailsWhenRequiredButMissing(t *testing.T) // runs dbtest.Pool in a subprocess (go test -run with an env var) with KA_REQUIRE_DB=1 and no URL; asserts a non-zero exit and "KA_TEST_DATABASE_URL" in the output
-func TestPgCode(t *testing.T)                          // PgCode(&pgconn.PgError{Code: "23505"}) == "23505"; PgCode(errors.New("x")) == ""
+func TestURLFailsWhenRequiredButMissing(t *testing.T) // runs dbtest.URL in a subprocess with KA_REQUIRE_DB=1 and no URL; asserts a non-zero exit and "KA_TEST_DATABASE_URL" in the output
+func TestURLSkipsWhenNotRequired(t *testing.T)        // same without KA_REQUIRE_DB: the subprocess skips and exits 0
+func TestPgCode(t *testing.T)                         // PgCode(&pgconn.PgError{Code: "23505"}) == "23505"; PgCode(errors.New("x")) == ""
+func TestPgConstraint(t *testing.T)                   // reads ConstraintName through a wrapped error; "" for other errors
 ```
 
 Run: `go test ./pkg/dbtest/`, then implement until it passes.
 
-- [ ] **Step 3: Write the failing schema tests in `pkg/dbschema/schema_test.go`.** Each test inserts its own fixtures (two users A and B, a monitor of A, a deploy of B) inside `dbtest.InTx` and asserts the SQLSTATE:
+- [ ] **Step 3: Write the failing schema tests in `pkg/dbschema/`.** Fixtures come from `helpers_test.go`: `inWorld` builds two complete accounts A and B (user, monitor, deploy, incident group, channel, open incident, status page) in a rolled-back transaction. Violations are asserted by SQLSTATE **and constraint name** (`expectViolation`), so a row refused by a different rule can't pass. Each file guards one kind of rule:
 
-| Test | Action | Expected |
+| File | Tests | What they prove |
 |---|---|---|
-| `TestIncidentCannotLinkAnotherUsersDeploy` | incident of A with `suspected_deploy_id` = B's deploy | `23503` |
-| `TestOnlyOneOpenIncidentPerMonitor` | two OPEN incidents on A's monitor, no `ON CONFLICT` | `23505` |
-| `TestRoundCannotCloseWithoutVerdict` | open round, then `UPDATE rounds SET closed_at = now()` | `23514` |
-| `TestOneIdentityPerProviderPerUser` | two `google` identities for user A | `23505` |
-| `TestApiRoleCannotWriteResults` | `SET LOCAL ROLE ka_api`; insert into `check_results` | `42501` |
-| `TestNotifierReadsOnlyIncidentStatus` | `SET LOCAL ROLE ka_notifier`; `SELECT id, status FROM incidents` works; `SELECT summary FROM incidents` | `42501` |
-| `TestServiceLoginsInheritGroupRoles` | `pg_has_role('ka_<svc>_svc', 'ka_<svc>', 'member')` for api, scheduler, evaluator, notifier | all true |
-| `TestCaggBackfillRefreshesOldResults` | autocommit: a `check_results` row 3 days old for a new monitor, a `cagg_backfill` row covering it, `CALL run_job(<ka_cagg_backfill job id>)` | a `latency_1h` row exists for that monitor; `cagg_backfill` no longer holds the row; cleanup deletes the user |
+| `tenancy_test.go` | `TestLinksBetweenUsersDataIncludeUserID`, `TestLinksToAnotherUsersDataAreRefused`, `TestDeletingALinkedRowKeepsTheIncident`, `TestDeletingAUserRemovesOnlyTheirData` | a catalog scan: every FK between user-owned tables includes `user_id` (one listed exception, `monitors_chaos_session_fk`), and `SET NULL` FKs name only the link column; each of the 12 cross-user links is allowed for own data and refused (`23503`, named FK) for another user's; deleting a user removes all their rows and none of B's |
+| `integrity_test.go` | `TestInvalidRowsAreRefused`, `TestValidRowsAreAccepted`, `TestOneUnresolvedIncidentPerMonitor`, `TestReplayedWritesCountOnce` | every CHECK and unique rule, each by name; the valid counterpart is accepted; OPEN and ACKNOWLEDGED block a second incident, RESOLVED doesn't, and the evaluator's `ON CONFLICT … WHERE status <> 'RESOLVED'` returns no row; replays of results, rounds, outbox rows, regressions and successful deliveries count once |
+| `permissions_test.go` | `TestServiceRolesHaveExactlyTheDocumentedPermissions`, `TestHistoryTablesAreAppendOnly`, `TestReadonlyRoleReadsEverythingAndWritesNothing`, `TestServiceLoginsAreOnlyMembersOfTheirGroup`, `TestForbiddenStatementsAreRefusedForServiceLogins` | the grants (table and column level) equal the DATABASE.md 4.8 matrix exactly; no service can update, delete or truncate history tables (except the evaluator's `is_cold_start`); `ka_readonly` reads every table; each `*_svc` login is a plain member of exactly its group; forbidden statements fail with `42501` under the real logins |
+| `queries_test.go` | `TestEvaluatorBatchIsSafeToReplay`, `TestEvaluatorQueuesBackfillOnlyForOldResults`, `TestEvaluatorRebuildsOpenRounds`, `TestReminderSweep`, `TestNotifiersNeverClaimTheSameAlert`, `TestCronJobPingIsNeverLost`, `TestIncidentLifecycleAcrossServices`, `TestStatementsRunUnderTheirServiceLogins` | the DATABASE.md section 5 statements, run under each service's own login: the 5.2 batch twice gives 3 results, 1 closed round, 1 incident and alerts only for enabled channels whose rule includes DOWN; two concurrent notifier claims never share a row; a ping survives a Redis restart |
+| `timeseries_test.go` | `TestTimeSeriesSettingsMatchTheDocs`, `TestLateResultsReachTheChartsThroughTheBackfill` | every chunk interval, compression, retention and refresh setting and job equals sections 4.4 and 6, with nothing extra; a 2-day-late result reaches `latency_1m`, `latency_1h` and `uptime_1h` only after `CALL ka_cagg_backfill(0, NULL)` (commits, cleans up) |
+| `housekeeping_test.go` | `TestHousekeepingDeletesOnlyExpiredData` | for each section 6 rule, a row just past the limit is deleted (with its children) and one just inside is kept; members, live monitors, open incidents, pending and failed alerts are never deleted |
 
 Run: `npm run test:go`
 Expected: FAIL (relations don't exist yet).
