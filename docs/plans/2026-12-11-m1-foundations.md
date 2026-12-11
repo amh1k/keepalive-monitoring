@@ -1,0 +1,368 @@
+# M1 Foundations Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** turn the repo into the v2 monorepo with a reproducible dev stack, the full v2 schema as SQL migrations, protobuf contracts for Go and TypeScript, Postgres leader election, and CI, so M2 can build services on top.
+
+**Architecture:** TypeScript apps live in npm workspaces under `apps/`; all Go code is one module at the repo root (`pkg/` for shared code, `services/` from M2). The database schema is owned by plain SQL migrations applied by dbmate; Prisma becomes a generated client in M2. Contracts between services are protobuf, generated with buf for both languages.
+
+**Tech Stack:** Node 24 + npm workspaces, Go 1.26, TimescaleDB (`timescale/timescaledb-ha:pg16`), Redis 7.4, dbmate 2, buf (v2 config), protoc-gen-go, `@bufbuild/protobuf` + `@bufbuild/protoc-gen-es` v2, pgx v5, GitHub Actions.
+
+**Spec:** `docs/PRODUCT_SPEC.md` (6.5 leader election, 7.3 Redis settings, 16.2 protobuf, 16.3 layout), `docs/DATABASE.md` (sections 4, 6, 7, 9). Roadmap: `docs/plans/2026-12-11-keepalive-v2-roadmap.md`.
+
+## Global Constraints
+
+- Branch `feat/m1-foundations`, created from `v2` after PR #10 is merged into it (from `docs/keepalive-v2-spec` if it isn't yet). The PR targets **`v2`**; `main` keeps the old app and is never touched in M1.
+- Commit messages carry **no** `Co-Authored-By` or "Generated with" lines.
+- Go: one module `github.com/amh1k/keepalive-monitoring` at the repo root, `go 1.26`; Go tools pinned in `go.mod` with `go get -tool`.
+- npm workspaces `apps/*`; package names `@keepalive/api` and `@keepalive/web`.
+- Postgres image `timescale/timescaledb-ha:pg16`, database `keepalive`, dev port **5433**.
+- Redis: `appendonly yes`, `appendfsync everysec`, `maxmemory 768mb`, `maxmemory-policy noeviction`; dev port 6379. Every key, stream and channel starts with `ka:`.
+- Migrations: plain SQL in `migrations/`, applied by dbmate. Nothing in this milestone runs Prisma Migrate.
+- Advisory-lock keys: **7201001** scheduler, **7201002** evaluator. Step-down check every **1 s**.
+- Protobuf package `keepalive.v1`; messages and field numbers exactly as spec 16.2.
+- DB integration tests read `KA_TEST_DATABASE_URL`; they skip when it is unset, unless `KA_REQUIRE_DB=1`, in which case they fail.
+- Local test URL: `postgres://postgres:postgres@localhost:5433/keepalive?sslmode=disable`.
+
+## Review Focus
+
+1. **First boot of an empty database volume:** the TimescaleDB image runs a temporary socket-only server during init, then restarts. Migrations must wait for the real server, never hit the temporary one (seen during schema validation: "the database system is shutting down"). Test: Task 2 Step 5 (`infra:reset` then `infra:up` from nothing).
+2. **The old dev stack still around:** the old `postgres:15` container and its `postgres_data` volume use port 5433. The new stack uses compose project `keepalive-dev` and volume `ka_pgdata_v2`, so it never opens the old schema, and `infra:up` fails loudly on a port clash. Test: Task 2 Step 4.
+3. **CRLF line endings from Windows editors** break shell scripts and SQL inside Linux containers. Test: Task 1 Step 6 (`git ls-files --eol` shows no `crlf`).
+4. **A leader whose lock connection dies silently** (Postgres restart, killed backend) must stop working within the check interval, and the standby must take over. Test: Task 5 `TestFailoverWhenLeaderConnectionIsKilled`.
+5. **DB tests silently skipped in CI** because an env var is missing, giving a false green. Test: CI sets `KA_REQUIRE_DB=1` (Task 6), and Task 3 Step 2 checks that the helper fails without a URL.
+
+---
+
+### Task 1: Monorepo layout for the TypeScript apps
+
+**Files:**
+- Move: `src/` → `apps/api/src/`, `tests/` → `apps/api/tests/`, `prisma/` → `apps/api/prisma/`, `prisma.config.ts`, `script.ts`, `tsconfig.json`, `tsconfig.build.json`, `vitest.config.ts`, `package.json` → `apps/api/`
+- Move: `monitoring-frontend/` → `apps/web/`
+- Create: root `package.json`, `.gitattributes`
+- Delete: root `package-lock.json`, `apps/web/package-lock.json` (replaced by one root lockfile)
+- Modify: `apps/api/package.json` (`"name": "@keepalive/api"`), `apps/web/package.json` (`"name": "@keepalive/web"`), `.gitignore`, `README.md` (paths)
+
+**Interfaces:**
+- Produces: `npm run <script> -w @keepalive/api` and `-w @keepalive/web`; root scripts are added by later tasks.
+
+- [ ] **Step 1: Record the baseline before moving anything**
+
+Run: `export DATABASE_URL=postgres://x@localhost/x; npm ci && npx prisma generate && npx vitest run tests/unit` then `cd monitoring-frontend && npm ci && npm run build && npm run lint; cd ..`
+Expected: note the unit test pass/fail counts and whether web `build` and `lint` pass. These numbers are the bar for Step 5; failures that already exist are not fixed in M1 (the code is replaced in M2), only recorded.
+
+- [ ] **Step 2: Move the files with `git mv`** so history follows them. Remove both lockfiles and every `node_modules`.
+
+- [ ] **Step 3: Create the root `package.json`**
+
+```json
+{
+  "name": "keepalive",
+  "private": true,
+  "workspaces": ["apps/*"],
+  "engines": { "node": ">=24" }
+}
+```
+
+- [ ] **Step 4: Fix paths that assumed the repo root.** `apps/api/vitest.config.ts` `setupFiles` stays `./tests/singleton.ts` (relative to the package); `prisma.config.ts` paths stay relative; check `README.md` for `src/` and `monitoring-frontend/` paths.
+
+- [ ] **Step 5: Install once at the root and verify**
+
+Run: `export DATABASE_URL=postgres://x@localhost/x; npm install && npx -w @keepalive/api prisma generate && npm exec -w @keepalive/api -- vitest run tests/unit && npm run build -w @keepalive/web`
+Expected: the same counts as Step 1, and the web build passes if it passed in Step 1. One `package-lock.json` exists, at the root.
+
+- [ ] **Step 6: Line endings.** Create `.gitattributes` with `* text=auto eol=lf` and `*.png binary`, then run `git add --renormalize .`.
+Run: `git ls-files --eol | grep -c 'i/crlf'`
+Expected: `0`.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add -A && git commit -m "chore: move the api and web apps into npm workspaces"
+```
+
+---
+
+### Task 2: Dev infrastructure (TimescaleDB, Redis, dbmate)
+
+**Files:**
+- Create: `infra/compose/docker-compose.dev.yml`, `infra/db/roles.sql`, `migrations/.gitkeep`
+- Delete: root `docker-compose.yaml` (old `postgres:15` stack)
+- Modify: root `package.json` (scripts)
+
+**Interfaces:**
+- Produces: `npm run infra:up | infra:down | infra:reset`; Postgres on `localhost:5433` (owner `postgres`/`postgres`, db `keepalive`); Redis on `localhost:6379`; login roles `ka_api_svc`, `ka_scheduler_svc`, `ka_evaluator_svc`, `ka_notifier_svc` that are members of `ka_api`, `ka_scheduler`, `ka_evaluator`, `ka_notifier` (group roles come from Task 3's migrations).
+
+- [ ] **Step 1: Write `infra/compose/docker-compose.dev.yml`**
+
+```yaml
+name: keepalive-dev
+services:
+  db:
+    image: timescale/timescaledb-ha:pg16
+    environment: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: keepalive }
+    ports: ["5433:5432"]
+    volumes: [ka_pgdata_v2:/home/postgres/pgdata]
+    healthcheck:
+      # TCP on 127.0.0.1: the init-time temporary server listens on the socket only (Review Focus 1)
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "keepalive"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+      start_period: 20s
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
+              "--maxmemory", "768mb", "--maxmemory-policy", "noeviction"]
+    ports: ["6379:6379"]
+    volumes: [ka_redis_v2:/data]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 2s, retries: 30 }
+  migrate:
+    image: ghcr.io/amacneil/dbmate:2
+    profiles: [tools]
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/keepalive?sslmode=disable
+      DBMATE_MIGRATIONS_DIR: /migrations
+      DBMATE_NO_DUMP_SCHEMA: "true"
+    command: ["--wait", "up"]
+    volumes: ["../../migrations:/migrations:ro"]
+    depends_on: { db: { condition: service_healthy } }
+  db-roles:
+    image: timescale/timescaledb-ha:pg16
+    profiles: [tools]
+    entrypoint: ["psql", "-v", "ON_ERROR_STOP=1",
+                 "-v", "api_pw=${KA_API_DB_PASSWORD:-dev_api}",
+                 "-v", "scheduler_pw=${KA_SCHEDULER_DB_PASSWORD:-dev_scheduler}",
+                 "-v", "evaluator_pw=${KA_EVALUATOR_DB_PASSWORD:-dev_evaluator}",
+                 "-v", "notifier_pw=${KA_NOTIFIER_DB_PASSWORD:-dev_notifier}",
+                 "-f", "/infra/roles.sql"]
+    environment: { PGHOST: db, PGUSER: postgres, PGPASSWORD: postgres, PGDATABASE: keepalive }
+    volumes: ["../db/roles.sql:/infra/roles.sql:ro"]
+    depends_on: { db: { condition: service_healthy } }
+volumes:
+  ka_pgdata_v2: {}
+  ka_redis_v2: {}
+```
+
+- [ ] **Step 2: Write `infra/db/roles.sql`.** It is idempotent and runs after every migration run. The `\gexec` form is needed because psql variables don't expand inside `DO` blocks.
+
+```sql
+SELECT format('CREATE ROLE %I LOGIN IN ROLE %I', r.login, r.grp)
+FROM (VALUES ('ka_api_svc', 'ka_api'), ('ka_scheduler_svc', 'ka_scheduler'),
+             ('ka_evaluator_svc', 'ka_evaluator'), ('ka_notifier_svc', 'ka_notifier')) AS r(login, grp)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r.login) \gexec
+ALTER ROLE ka_api_svc       PASSWORD :'api_pw';
+ALTER ROLE ka_scheduler_svc PASSWORD :'scheduler_pw';
+ALTER ROLE ka_evaluator_svc PASSWORD :'evaluator_pw';
+ALTER ROLE ka_notifier_svc  PASSWORD :'notifier_pw';
+```
+
+- [ ] **Step 3: Root scripts** (`C=docker compose -f infra/compose/docker-compose.dev.yml` written out in full in each):
+  - `infra:up`: `$C up -d --wait db redis && $C run --rm migrate && $C run --rm db-roles`
+  - `infra:down`: `$C down`
+  - `infra:reset`: `$C down -v`
+  - `test:go`: `KA_TEST_DATABASE_URL=${KA_TEST_DATABASE_URL:-postgres://postgres:postgres@localhost:5433/keepalive?sslmode=disable} go test ./...`
+
+  `db-roles` fails until Task 3 adds the group roles. Until then, Step 5 runs only `db`, `redis` and `migrate`.
+
+- [ ] **Step 4: Old stack check (Review Focus 2).** Delete the root `docker-compose.yaml`. Stop any old container holding port 5433 (`docker ps --filter publish=5433`).
+Run: `docker compose -f infra/compose/docker-compose.dev.yml config | grep -c ka_pgdata_v2`
+Expected: `2` or more (the volume definition and the mount).
+
+- [ ] **Step 5: From-nothing start (Review Focus 1)**
+
+Run: `npm run infra:reset; docker compose -f infra/compose/docker-compose.dev.yml up -d --wait db redis && docker compose -f infra/compose/docker-compose.dev.yml run --rm migrate && docker exec keepalive-dev-redis-1 redis-cli CONFIG GET maxmemory-policy`
+Expected: dbmate exits 0 with nothing to apply (the directory is still empty); Redis prints `noeviction`.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add -A && git commit -m "chore: add the v2 dev stack with TimescaleDB, Redis and dbmate"
+```
+
+---
+
+### Task 3: The v2 schema as SQL migrations, with schema tests
+
+**Files:**
+- Create: `migrations/20261211000100_extensions_types.sql` (DATABASE.md 4.1), `…0200_accounts.sql` (4.2), `…0300_monitor_config.sql` (4.3), `…0400_timeseries.sql` (4.4), `…0500_incidents.sql` (4.5), `…0600_notifications.sql` (4.6), `…0700_demo.sql` (4.7), `…0800_roles.sql` (4.8), `…0900_housekeeping.sql` (6)
+- Create: `go.mod`, `pkg/dbtest/dbtest.go`, `pkg/dbtest/dbtest_test.go`, `pkg/dbschema/schema_test.go`
+- Modify: `docs/DATABASE.md` 9.1 (one line: `migrations/` is now the source of truth; section 4 documents it)
+
+**Interfaces:**
+- Produces: `dbtest.Pool(t *testing.T) *pgxpool.Pool` (owner connection from `KA_TEST_DATABASE_URL`; skips if unset, `t.Fatal` if unset and `KA_REQUIRE_DB=1`; closes on cleanup). `dbtest.InTx(t *testing.T, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error` runs `fn` in a transaction that is always rolled back and returns `fn`'s error. `dbtest.PgCode(err error) string` returns the SQLSTATE, or `""`.
+
+- [ ] **Step 1: Create the Go module.** Run `go mod init github.com/amh1k/keepalive-monitoring`, set `go 1.26`, `go get github.com/jackc/pgx/v5`.
+
+- [ ] **Step 2: Write `pkg/dbtest` and its test**
+
+```go
+func TestPoolFailsWhenRequiredButMissing(t *testing.T) // runs dbtest.Pool in a subprocess (go test -run with an env var) with KA_REQUIRE_DB=1 and no URL; asserts a non-zero exit and "KA_TEST_DATABASE_URL" in the output
+func TestPgCode(t *testing.T)                          // PgCode(&pgconn.PgError{Code: "23505"}) == "23505"; PgCode(errors.New("x")) == ""
+```
+
+Run: `go test ./pkg/dbtest/`, then implement until it passes.
+
+- [ ] **Step 3: Write the failing schema tests in `pkg/dbschema/schema_test.go`.** Each test inserts its own fixtures (two users A and B, a monitor of A, a deploy of B) inside `dbtest.InTx` and asserts the SQLSTATE:
+
+| Test | Action | Expected |
+|---|---|---|
+| `TestIncidentCannotLinkAnotherUsersDeploy` | incident of A with `suspected_deploy_id` = B's deploy | `23503` |
+| `TestOnlyOneOpenIncidentPerMonitor` | two OPEN incidents on A's monitor, no `ON CONFLICT` | `23505` |
+| `TestRoundCannotCloseWithoutVerdict` | open round, then `UPDATE rounds SET closed_at = now()` | `23514` |
+| `TestOneIdentityPerProviderPerUser` | two `google` identities for user A | `23505` |
+| `TestApiRoleCannotWriteResults` | `SET LOCAL ROLE ka_api`; insert into `check_results` | `42501` |
+| `TestNotifierReadsOnlyIncidentStatus` | `SET LOCAL ROLE ka_notifier`; `SELECT id, status FROM incidents` works; `SELECT summary FROM incidents` | `42501` |
+| `TestServiceLoginsInheritGroupRoles` | `pg_has_role('ka_<svc>_svc', 'ka_<svc>', 'member')` for api, scheduler, evaluator, notifier | all true |
+| `TestCaggBackfillRefreshesOldResults` | autocommit: a `check_results` row 3 days old for a new monitor, a `cagg_backfill` row covering it, `CALL run_job(<ka_cagg_backfill job id>)` | a `latency_1h` row exists for that monitor; `cagg_backfill` no longer holds the row; cleanup deletes the user |
+
+Run: `npm run test:go`
+Expected: FAIL (relations don't exist yet).
+
+- [ ] **Step 4: Write the migrations.** Each file is `-- migrate:up` followed by the SQL blocks of its DATABASE.md section **copied verbatim, in order**, then an empty `-- migrate:down` (forward-only). If dbmate reports "cannot run inside a transaction block" for a file, change its first line to `-- migrate:up transaction:false`.
+
+- [ ] **Step 5: Apply and test**
+
+Run: `npm run infra:reset; npm run infra:up && npm run test:go`
+Expected: dbmate applies 9 migrations; `db-roles` exits 0; all `pkg/...` tests PASS.
+
+- [ ] **Step 6: Re-running is harmless.** Run `npm run infra:up` again.
+Expected: dbmate applies nothing, `db-roles` exits 0.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add -A && git commit -m "feat(db): add the v2 schema as SQL migrations with schema tests"
+```
+
+---
+
+### Task 4: Protobuf contracts with Go and TypeScript code generation
+
+**Files:**
+- Create: `proto/keepalive/v1/checks.proto` (`CheckRequest`, `CheckSpec`, `StatusRange`, `CheckResult`, `Timings`, `CheckBatch`, `ProbeHealth`, `CheckBatchResult`), `proto/keepalive/v1/stream.proto` (`ResultEntry`, which imports `checks.proto`); both have `option go_package = "github.com/amh1k/keepalive-monitoring/pkg/kapb;kapb";`
+- Create: `buf.yaml`, `buf.gen.yaml`, `pkg/kapb/golden_test.go`, `proto/testdata/result_entry.binpb`, `apps/api/tests/unit/proto/result-entry.test.ts`
+- Generated (committed): `pkg/kapb/*.pb.go`, `apps/api/src/gen/keepalive/v1/*_pb.ts`
+- Modify: `go.mod` (tools), `apps/api/package.json` (deps), root `package.json` (`"proto": "go tool buf lint && go tool buf generate"`)
+
+**Interfaces:**
+- Produces: Go package `kapb` (`kapb.ResultEntry`, `kapb.ResultEntry_WATERMARK`, `kapb.CheckBatch`, …). TS module `apps/api/src/gen/keepalive/v1/stream_pb.js` exporting `ResultEntrySchema` and `ResultEntry_Source`, used with `fromBinary`/`toBinary` from `@bufbuild/protobuf`.
+
+- [ ] **Step 1: Tools.** `go get -tool github.com/bufbuild/buf/cmd/buf` and `go get -tool google.golang.org/protobuf/cmd/protoc-gen-go`; `npm i -w @keepalive/api @bufbuild/protobuf` and `npm i -D -w @keepalive/api @bufbuild/protoc-gen-es` (v2 of both).
+
+- [ ] **Step 2: Write the `.proto` files** with the messages, enums and field numbers of spec 16.2 copied exactly, split across the two files listed above.
+
+- [ ] **Step 3: buf config.** `buf.yaml`: `version: v2`, module path `proto`, lint `use: [STANDARD]` with `except: [ENUM_ZERO_VALUE_SUFFIX, ENUM_VALUE_PREFIX]` (the spec's enum names stay as written). `buf.gen.yaml`, `version: v2`:
+
+```yaml
+plugins:
+  - local: ["go", "tool", "protoc-gen-go"]
+    out: .
+    opt: module=github.com/amh1k/keepalive-monitoring
+  - local: node_modules/.bin/protoc-gen-es
+    out: apps/api/src/gen
+    opt: [target=ts, import_extension=js]
+```
+
+Run: `npm run proto`
+Expected: lint passes; the generated files appear at the paths above.
+
+- [ ] **Step 4: Write the Go golden test** `TestResultEntryGolden` with a fixture entry: result `{round_id "m-1:1765454400000", monitor_id "m-1", region "fra", probe_id "aws:eu-central-1", started_at_ms 1765454400100, ok true, status_code 200, timings {5, 12, 30, 80, 95}, probe_version "0.1.0"}`, `expected_regions ["fra","iad","sin"]`, `quorum 2`, `deadline_ms 1765454440000`, `source PROBE`, `dispatched_at_ms 1765454400000`, `received_at_ms 1765454400300`. With `-update` it writes `proto/testdata/result_entry.binpb`; otherwise it reads the file and asserts `proto.Equal` with the fixture (compare messages, not bytes: Go's encoding order isn't guaranteed).
+
+Run: `go test ./pkg/kapb/ -run Golden -update && go test ./pkg/kapb/`
+Expected: PASS.
+
+- [ ] **Step 5: Write the TS contract test** in `apps/api/tests/unit/proto/result-entry.test.ts`: read `new URL("../../../../../proto/testdata/result_entry.binpb", import.meta.url)`, `fromBinary(ResultEntrySchema, bytes)`, and assert `result?.monitorId === "m-1"`, `expectedRegions` equals `["fra","iad","sin"]`, `quorum === 2`, `deadlineMs === 1765454440000n`, `source === ResultEntry_Source.PROBE`, `result?.timings?.ttfbMs === 80`.
+
+Run: `npm exec -w @keepalive/api -- vitest run tests/unit/proto`
+Expected: PASS.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add -A && git commit -m "feat(proto): add the v1 contracts with Go and TypeScript code generation"
+```
+
+---
+
+### Task 5: Leader election with Postgres advisory locks (`pkg/leader`)
+
+**Files:**
+- Create: `pkg/leader/leader.go`, `pkg/leader/leader_test.go`
+
+**Interfaces:**
+- Consumes: `dbtest.Pool`, `KA_TEST_DATABASE_URL` (Task 3).
+- Produces (used by the scheduler and evaluator in M2):
+
+```go
+const (
+    SchedulerLockKey int64 = 7201001
+    EvaluatorLockKey int64 = 7201002
+)
+type Options struct {
+    CheckInterval time.Duration // default 1 s: health check of the lock connection (step-down)
+    RetryDelay    time.Duration // default 1 s: wait before campaigning again
+    Logger        *slog.Logger  // default slog.Default()
+}
+func New(connString string, key int64, opts Options) *Elector
+// Run campaigns until ctx is done and returns ctx.Err(). Each time this replica wins, it calls lead
+// with a context that is cancelled when the lock connection fails its check or ctx is done; Run
+// waits for lead to return before campaigning again, so one replica never runs lead twice at once.
+func (e *Elector) Run(ctx context.Context, lead func(ctx context.Context)) error
+func (e *Elector) IsLeader() bool
+```
+
+- [ ] **Step 1: Write the failing tests.** Each test uses its own random key in `[9_000_000, 9_999_999]`, so parallel runs don't collide, and `CheckInterval: 200 * time.Millisecond`.
+  - `TestSingleLeader`: two electors on one key; after 1.5 s exactly one `lead` has started, and the maximum number running at the same time is 1.
+  - `TestFailoverWhenLeaderConnectionIsKilled`: find the holder with `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND objid = $1 AND granted`, then `pg_terminate_backend(pid)` from the owner pool. The first leader's context is cancelled within 2 s, and the second elector leads within 2 s.
+  - `TestLockReleasedOnCancel`: cancel `Run`'s context; within 1 s no granted advisory lock row exists for the key, and `Run` returns `context.Canceled`.
+
+Run: `npm run test:go`
+Expected: FAIL (`leader.New` undefined).
+
+- [ ] **Step 2: Implement `Elector`.** Use a dedicated `pgx.Connect` (not the pool) per campaign. Block in `SELECT pg_advisory_lock($1)` under `ctx`; pgx cancels the query when `ctx` is cancelled. While leading, run `SELECT 1` every `CheckInterval` with a timeout of `CheckInterval`, and cancel the leader context on the first failure. Always close the connection when leadership ends, because that is what releases the lock.
+
+- [ ] **Step 3: Run the tests**
+
+Run: `npm run test:go -- -race` (the script passes extra args to `go test`; if not, run `go test -race ./pkg/leader/` with the env var set)
+Expected: PASS, no race reports.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add -A && git commit -m "feat(leader): add advisory-lock leader election with step-down"
+```
+
+---
+
+### Task 6: Continuous integration
+
+**Files:**
+- Create: `.github/workflows/ci.yml`
+
+**Interfaces:**
+- Produces: checks `node`, `go`, `proto` on every PR into `v2` or `main`, and on pushes to `v2` and `main` (`main` included so CI keeps working after the cutover).
+
+- [ ] **Step 1: Write the workflow.** Triggers: `pull_request` with `branches: [v2, main]`, and `push` with `branches: [v2, main]`. Concurrency group per ref, cancelling in-progress runs.
+  - **`node`**: `setup-node` 24 with npm cache; `npm ci`; `npx -w @keepalive/api prisma generate` with a dummy `DATABASE_URL=postgres://ci@localhost/ci`; api unit tests (`npm exec -w @keepalive/api -- vitest run tests/unit`); `npm run build -w @keepalive/web`; `npm run lint -w @keepalive/web` only if lint passed at the Task 1 baseline.
+  - **`go`**: service `timescale/timescaledb-ha:pg16` (env `POSTGRES_PASSWORD: postgres`, `POSTGRES_DB: keepalive`, port `5433:5432`, health check `pg_isready -h 127.0.0.1`); `setup-go` with `go-version-file: go.mod`; migrations with `docker run --rm --network host -v $PWD/migrations:/migrations ghcr.io/amacneil/dbmate:2 --url "postgres://postgres:postgres@localhost:5433/keepalive?sslmode=disable" --migrations-dir /migrations --no-dump-schema --wait up`; roles with `psql` and the four `-v` passwords (`ci_*`) on `infra/db/roles.sql`; `go vet ./...`; `go test -race ./...` with `KA_TEST_DATABASE_URL` set and `KA_REQUIRE_DB=1`.
+  - **`proto`**: setup-go + setup-node, `npm ci`, `npm run proto`, `git diff --exit-code` (generated code must match the `.proto` files).
+
+- [ ] **Step 2: Push and watch**
+
+Run: `git push -u origin feat/m1-foundations && gh run watch --exit-status`
+Expected: all three jobs green. If `go` shows any `SKIP` lines in `go test -v` output for DB tests, `KA_REQUIRE_DB` isn't wired (Review Focus 5).
+
+- [ ] **Step 3: Commit (if the workflow needed fixes) and open the PR**
+
+```bash
+git add -A && git commit -m "ci: add node, go and proto checks"
+gh pr create --base v2 --title "M1: foundations for v2" --body-file <prepared body without attribution lines>
+```
+
+---
+
+## Milestone check (M1 "done when")
+
+Run from a fresh clone: `npm ci && npm run infra:reset; npm run infra:up && npm run test:go && npm run proto && git status --porcelain`
+Expected: migrations apply from nothing, all Go tests pass, the proto step changes nothing, the tree is clean; CI is green on the PR.
