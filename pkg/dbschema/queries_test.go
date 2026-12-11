@@ -396,7 +396,7 @@ func TestCronJobPingIsNeverLost(t *testing.T) {
 		var pinged string
 		if err := tx.QueryRow(ctx, `
 			UPDATE heartbeats
-			SET last_ping_at = now(), last_ping_ok = $2,
+			SET last_ping_at = date_trunc('milliseconds', now()), last_ping_ok = $2,
 			    last_run_ms  = CASE WHEN last_start_at IS NOT NULL
 			                        THEN (extract(epoch FROM now() - last_start_at) * 1000)::integer END
 			WHERE token_hash = sha256($1::bytea)
@@ -422,9 +422,13 @@ func TestCronJobPingIsNeverLost(t *testing.T) {
 		}
 		mustExec(t, ctx, tx, publish, job, pingAt)
 
-		asRole(t, ctx, tx, "ka_evaluator_svc") // 4. the evaluator commits the ping's result
+		// 4. the evaluator commits the ping's result. It knows the ping time only from the stream
+		// entry, in milliseconds (ResultEntry.result.scheduled_at_ms), so the API must store ping
+		// times at millisecond precision for this to equal last_ping_at exactly.
+		asRole(t, ctx, tx, "ka_evaluator_svc")
+		fromStream := time.UnixMilli(pingAt.UnixMilli())
 		mustExec(t, ctx, tx, `UPDATE heartbeats SET processed_ping_at = greatest(processed_ping_at, $2)
-		                      WHERE monitor_id = $1`, job, pingAt)
+		                      WHERE monitor_id = $1`, job, fromStream)
 
 		asRole(t, ctx, tx, "ka_scheduler_svc") // 5. another Redis restart: nothing left to republish
 		mustExec(t, ctx, tx, rewind)

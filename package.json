@@ -11,6 +11,10 @@
     "infra:up": "docker compose -f infra/compose/docker-compose.dev.yml up -d --wait db redis && docker compose -f infra/compose/docker-compose.dev.yml run --rm migrate && docker compose -f infra/compose/docker-compose.dev.yml run --rm db-roles",
     "infra:down": "docker compose -f infra/compose/docker-compose.dev.yml down",
     "infra:reset": "docker compose -f infra/compose/docker-compose.dev.yml down -v",
-    "test:go": "KA_TEST_DATABASE_URL=${KA_TEST_DATABASE_URL:-postgres://postgres:postgres@localhost:5433/keepalive?sslmode=disable} go test ./..."
+    "test:go": "KA_TEST_DATABASE_URL=${KA_TEST_DATABASE_URL:-postgres://postgres:postgres@localhost:5433/keepalive?sslmode=disable} go test ./...",
+    "proto": "buf lint && buf generate"
+  },
+  "devDependencies": {
+    "@bufbuild/buf": "^1.76.0"
   }
 }

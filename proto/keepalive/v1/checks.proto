@@ -1,0 +1,109 @@
+// Messages between the scheduler and the regional probes (docs/PRODUCT_SPEC.md sections 6.5.2,
+// 6.7 and 16.2). They travel as protobuf bytes in the body of an HMAC-signed HTTPS POST to each
+// probe's Lambda function URL, and back in its response.
+//
+// Rules for changing these files (checked by `buf breaking`):
+//   - Field numbers are the wire format: never change or reuse one. To retire a field, delete it
+//     and add `reserved <number>;`. New fields get new numbers.
+//   - Every enum's zero value is *_UNSPECIFIED, so a value someone forgot to set can be told apart
+//     from a real one. Consumers reject UNSPECIFIED where a value is required.
+//   - Plain scalars can't tell 0 from "not set". Fields where 0 is a real value and "not set" means
+//     something else (e.g. a phase that was never reached) are marked `optional`.
+syntax = "proto3";
+
+package keepalive.v1;
+
+option go_package = "github.com/amh1k/keepalive-monitoring/pkg/kapb;kapb";
+
+// One check for one region, as sent to the probe.
+message CheckRequest {
+  string round_id = 1; // "<monitorId>:<scheduledAtMs>", for logs and traces
+  string monitor_id = 2;
+  int64 scheduled_at_ms = 3; // the round's scheduled time: identical in every region
+  string region = 4; // region code, e.g. "fra"
+  CheckSpec spec = 5; // snapshot of config at scheduling time
+}
+
+// What to check and when it counts as up. The probe decides `ok` from every rule here, so the
+// evaluator only counts votes.
+message CheckSpec {
+  enum Type {
+    TYPE_UNSPECIFIED = 0;
+    TYPE_HTTP = 1; // also the KEYWORD monitor type: an HTTP check with `keyword` set
+    TYPE_TCP = 2;
+    TYPE_TLS = 3;
+  }
+  Type type = 1;
+  string target = 2; // HTTP: URL. TCP: host:port. TLS: host or host:port (default 443)
+  string method = 3; // GET, HEAD or POST
+  map<string, string> headers = 4; // decrypted only inside the probe's memory
+  bytes body = 5; // POST body
+  repeated StatusRange expect_status = 6; // HTTP: inclusive ranges that count as up
+  string keyword = 7; // HTTP: searched in the first 64 KB of the body; empty = no keyword rule
+  bool keyword_must_be_absent = 8; // true: KEYWORD_PRESENT if found. false: KEYWORD_MISSING if not
+  int32 timeout_ms = 9; // 1000-30000
+  bool follow_redirects = 10; // HTTP: follow up to 3 redirects, each hop re-checked against the SSRF rules
+  int32 max_latency_ms = 11; // HTTP: fail with LATENCY_EXCEEDED above this total time; 0 = no limit
+  int32 tls_warn_days = 12; // TLS: fail with TLS_EXPIRING_SOON when the certificate expires within this many days
+}
+
+message StatusRange {
+  int32 from = 1;
+  int32 to = 2;
+}
+
+// The outcome of one check. Written by the probe, or by the scheduler for heartbeat entries and
+// unavailable probes (see ResultEntry.Source).
+message CheckResult {
+  string round_id = 1;
+  string monitor_id = 2;
+  string region = 3; // "fra", ... or "hb" for heartbeat entries
+  string probe_id = 4; // "aws:eu-central-1", or "api" / "scheduler" for entries the scheduler writes
+  int64 started_at_ms = 5; // when the probe started this check (excludes the probe's own cold start)
+  bool ok = 6;
+  int32 status_code = 7; // HTTP status; 0 = no response
+  string error_class = 8; // docs/PRODUCT_SPEC.md 4.3; empty when ok
+  string error_detail = 9; // at most 512 bytes (e.g. the start of an error body)
+  Timings timings = 10;
+  string resolved_ip = 11; // the IP that was connected to; empty if DNS failed
+  string probe_version = 12;
+  int64 scheduled_at_ms = 13; // copied from CheckRequest: with monitor_id, the round's key
+  optional int64 tls_not_after_ms = 14; // the certificate's expiry, when a TLS handshake completed
+  string tls_issuer = 15; // the certificate issuer's common name, when a TLS handshake completed
+}
+
+// Phase timings in milliseconds. A phase that was never reached (e.g. TLS after a refused
+// connection, or for plain http://) is left unset, which is different from a measured 0.
+message Timings {
+  optional int32 dns_ms = 1;
+  optional int32 connect_ms = 2;
+  optional int32 tls_ms = 3;
+  optional int32 ttfb_ms = 4;
+  optional int32 total_ms = 5; // heartbeat pings: the job's run time (/start to ping), when known
+}
+
+// Sent by the dispatcher to a regional Lambda (HTTPS, HMAC-signed over the body). The probe
+// rejects batches whose sent_at_ms is more than 30 s old. It adds its own canary checks.
+message CheckBatch {
+  string batch_id = 1;
+  string region = 2;
+  int64 sent_at_ms = 3;
+  repeated CheckRequest checks = 4; // at most 50, the probe's worker pool
+}
+
+// From the probe's canary checks in each batch.
+enum ProbeHealth {
+  PROBE_HEALTH_UNSPECIFIED = 0;
+  PROBE_HEALTH_HEALTHY = 1;
+  PROBE_HEALTH_UNHEALTHY = 2; // every canary failed: the region's network is suspect, so its votes don't count
+}
+
+// Returned in the Lambda's HTTP response.
+message CheckBatchResult {
+  string batch_id = 1;
+  string region = 2;
+  string probe_version = 3;
+  ProbeHealth health = 4;
+  bool probe_cold_start = 5; // this invocation started a new Lambda instance (stored in probes, not per result)
+  repeated CheckResult results = 6; // one per CheckRequest; canary results are not included
+}

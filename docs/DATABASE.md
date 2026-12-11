@@ -1413,13 +1413,13 @@ GROUP BY day ORDER BY day;
 
 ```sql
 UPDATE heartbeats
-SET last_ping_at = now(), last_ping_ok = $2,
+SET last_ping_at = date_trunc('milliseconds', now()), last_ping_ok = $2,
     last_run_ms  = CASE WHEN last_start_at IS NOT NULL
                         THEN (extract(epoch FROM now() - last_start_at) * 1000)::integer END
 WHERE token_hash = sha256($1::bytea)                                 -- heartbeats_token_hash_key
 RETURNING monitor_id;
 ```
-One indexed write, then a `ka:events:heartbeat` nudge. The API never writes to the stream. The **scheduler** publishes recorded pings:
+One indexed write, then a `ka:events:heartbeat` nudge. The ping time is stored at **millisecond** precision because stream entries carry milliseconds: the evaluator's `processed_ping_at` then equals `last_ping_at` exactly, and a Redis restart republishes only pings that weren't processed. The API never writes to the stream. The **scheduler** publishes recorded pings:
 
 ```sql
 SELECT monitor_id, last_ping_at, last_ping_ok, last_run_ms

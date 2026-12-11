@@ -20,7 +20,7 @@
 - Redis: `appendonly yes`, `appendfsync everysec`, `maxmemory 768mb`, `maxmemory-policy noeviction`; dev port 6379. Every key, stream and channel starts with `ka:`.
 - Migrations: plain SQL in `migrations/`, applied by dbmate. Nothing in this milestone runs Prisma Migrate.
 - Advisory-lock keys: **7201001** scheduler, **7201002** evaluator. Step-down check every **1 s**.
-- Protobuf package `keepalive.v1`; messages and field numbers exactly as spec 16.2.
+- Protobuf package `keepalive.v1` as spec 16.2: buf STANDARD lint with no exceptions, `*_UNSPECIFIED = 0` enums, `optional` where 0 is a real value.
 - DB integration tests read `KA_TEST_DATABASE_URL`; they skip when it is unset, unless `KA_REQUIRE_DB=1`, in which case they fail.
 - Local test URL: `postgres://postgres:postgres@localhost:5433/keepalive?sslmode=disable`.
 
@@ -240,19 +240,20 @@ git add -A && git commit -m "feat(db): add the v2 schema as SQL migrations with 
 ### Task 4: Protobuf contracts with Go and TypeScript code generation
 
 **Files:**
-- Create: `proto/keepalive/v1/checks.proto` (`CheckRequest`, `CheckSpec`, `StatusRange`, `CheckResult`, `Timings`, `CheckBatch`, `ProbeHealth`, `CheckBatchResult`), `proto/keepalive/v1/stream.proto` (`ResultEntry`, which imports `checks.proto`); both have `option go_package = "github.com/amh1k/keepalive-monitoring/pkg/kapb;kapb";`
-- Create: `buf.yaml`, `buf.gen.yaml`, `pkg/kapb/golden_test.go`, `proto/testdata/result_entry.binpb`, `apps/api/tests/unit/proto/result-entry.test.ts`
+- Create: `proto/keepalive/v1/checks.proto` (`CheckRequest`, `CheckSpec`, `StatusRange`, `CheckResult`, `Timings`, `CheckBatch`, `ProbeHealth`, `CheckBatchResult`), `proto/keepalive/v1/stream.proto` (`ResultEntry`), `proto/keepalive/v1/events.proto` (`Verdict`, `LiveUpdate`, `RegionStatus`, `LiveResult`, `MonitorEvent`, `HeartbeatEvent`, `OutboxEvent`); all have `option go_package = "github.com/amh1k/keepalive-monitoring/pkg/kapb;kapb";`
+- Create: `buf.yaml`, `buf.gen.yaml`, `pkg/kapb/json.go` (hand-written `UnmarshalJSON`/`MarshalJSON`), `pkg/kapb/golden_test.go`, `proto/testdata/result_entry.binpb` (written by Go), `proto/testdata/{monitor_event,live_update}.json` (hand-written), `apps/api/tests/unit/proto/contracts.test.ts`
+- Modify: `docs/PRODUCT_SPEC.md` 16.2 (summary of the files instead of the sketch), 4.3 (error classes `TLS_EXPIRING_SOON`, `TOO_MANY_REDIRECTS`, `LATENCY_EXCEEDED`, `PROBE_UNAVAILABLE`, `HEARTBEAT_MISSED`, `HEARTBEAT_FAILED`), 6.7, 6.10, 6.11, 7.3; `docs/DATABASE.md` 5.7 (ping time at millisecond precision)
 - Generated (committed): `pkg/kapb/*.pb.go`, `apps/api/src/gen/keepalive/v1/*_pb.ts`
-- Modify: `go.mod` (tools), `apps/api/package.json` (deps), root `package.json` (`"proto": "go tool buf lint && go tool buf generate"`)
+- Modify: `go.mod` (tool `protoc-gen-go`), `apps/api/package.json` (deps), root `package.json` (devDependency `@bufbuild/buf`; `"proto": "buf lint && buf generate"`)
 
 **Interfaces:**
-- Produces: Go package `kapb` (`kapb.ResultEntry`, `kapb.ResultEntry_WATERMARK`, `kapb.CheckBatch`, …). TS module `apps/api/src/gen/keepalive/v1/stream_pb.js` exporting `ResultEntrySchema` and `ResultEntry_Source`, used with `fromBinary`/`toBinary` from `@bufbuild/protobuf`.
+- Produces: Go package `kapb` (`kapb.ResultEntry`, `kapb.ResultEntry_SOURCE_WATERMARK`, `kapb.CheckBatch`, `kapb.LiveUpdate`, `kapb.UnmarshalJSON(b []byte, m proto.Message) error`, …). TS modules `apps/api/src/gen/keepalive/v1/{checks,stream,events}_pb.js` exporting `ResultEntrySchema`, `ResultEntry_Source`, `LiveUpdateSchema`, `MonitorEventSchema`, … (enum prefixes stripped: `ResultEntry_Source.PROBE`), used with `fromBinary`/`toBinary` and, for pub/sub, `fromJsonString(schema, text, { ignoreUnknownFields: true })`/`toJsonString` from `@bufbuild/protobuf`.
 
-- [ ] **Step 1: Tools.** `go get -tool github.com/bufbuild/buf/cmd/buf` and `go get -tool google.golang.org/protobuf/cmd/protoc-gen-go`; `npm i -w @keepalive/api @bufbuild/protobuf` and `npm i -D -w @keepalive/api @bufbuild/protoc-gen-es` (v2 of both).
+- [ ] **Step 1: Tools.** `go get -tool google.golang.org/protobuf/cmd/protoc-gen-go` (stable `google.golang.org/protobuf`); `npm i -D @bufbuild/buf` at the root; `npm i -w @keepalive/api @bufbuild/protobuf` and `npm i -D -w @keepalive/api @bufbuild/protoc-gen-es` (v2 of both). buf comes from npm, not `go get -tool`: Go tools share the module's dependency graph, and buf would pull a pre-release `google.golang.org/protobuf` and ~90 modules into the services' `go.mod`.
 
-- [ ] **Step 2: Write the `.proto` files** with the messages, enums and field numbers of spec 16.2 copied exactly, split across the two files listed above.
+- [ ] **Step 2: Write the `.proto` files** from spec 16.2, keeping its field numbers, plus what a review against the database and spec found missing: `CheckSpec.follow_redirects`/`max_latency_ms`/`tls_warn_days` (the probe decides `ok` from every rule), `CheckResult.scheduled_at_ms`/`tls_not_after_ms`/`tls_issuer`, `optional` timings, `*_UNSPECIFIED = 0` enums with prefixed values, and `events.proto` for the pub/sub payloads (spec 6.11). Comments say which fields each `ResultEntry.Source` sets.
 
-- [ ] **Step 3: buf config.** `buf.yaml`: `version: v2`, module path `proto`, lint `use: [STANDARD]` with `except: [ENUM_ZERO_VALUE_SUFFIX, ENUM_VALUE_PREFIX]` (the spec's enum names stay as written). `buf.gen.yaml`, `version: v2`:
+- [ ] **Step 3: buf config.** `buf.yaml`: `version: v2`, module path `proto`, lint `use: [STANDARD]` (no exceptions), breaking `use: [WIRE_JSON]` for CI. `buf.gen.yaml`, `version: v2`:
 
 ```yaml
 plugins:
@@ -267,12 +268,14 @@ plugins:
 Run: `npm run proto`
 Expected: lint passes; the generated files appear at the paths above.
 
-- [ ] **Step 4: Write the Go golden test** `TestResultEntryGolden` with a fixture entry: result `{round_id "m-1:1765454400000", monitor_id "m-1", region "fra", probe_id "aws:eu-central-1", started_at_ms 1765454400100, ok true, status_code 200, timings {5, 12, 30, 80, 95}, probe_version "0.1.0"}`, `expected_regions ["fra","iad","sin"]`, `quorum 2`, `deadline_ms 1765454440000`, `source PROBE`, `dispatched_at_ms 1765454400000`, `received_at_ms 1765454400300`. With `-update` it writes `proto/testdata/result_entry.binpb`; otherwise it reads the file and asserts `proto.Equal` with the fixture (compare messages, not bytes: Go's encoding order isn't guaranteed).
+- [ ] **Step 4: Write the Go tests** in `pkg/kapb/golden_test.go`:
+  - `TestResultEntryGolden`: a fixture entry (result `{round_id "m-1:1765454400000", monitor_id "m-1", region "fra", probe_id "aws:eu-central-1", started_at_ms 1765454400100, scheduled_at_ms 1765454400000, ok true, status_code 200, timings {0, 12, 30, 80, 95}, resolved_ip "203.0.113.10", probe_version "0.1.0", tls_not_after_ms 1773230400000, tls_issuer "R11"}`, `expected_regions ["fra","iad","sin"]`, `quorum 2`, `deadline_ms 1765454440000`, `SOURCE_PROBE`, `PROBE_HEALTH_HEALTHY`, `dispatched_at_ms 1765454400000`, `received_at_ms 1765454400300`). With `-update` it writes `proto/testdata/result_entry.binpb`; otherwise it reads the file and asserts `proto.Equal` (compare messages, not bytes: Go's encoding order isn't guaranteed).
+  - `TestResultEntryToleratesUnknownFields`, `TestUnreachedPhasesStayUnset` (a measured 0 stays 0, an unreached phase stays nil), `TestMonitorEventJSON` and `TestLiveUpdateJSON` (decode the hand-written fixtures), `TestUnmarshalJSONIgnoresUnknownFields`.
 
 Run: `go test ./pkg/kapb/ -run Golden -update && go test ./pkg/kapb/`
 Expected: PASS.
 
-- [ ] **Step 5: Write the TS contract test** in `apps/api/tests/unit/proto/result-entry.test.ts`: read `new URL("../../../../../proto/testdata/result_entry.binpb", import.meta.url)`, `fromBinary(ResultEntrySchema, bytes)`, and assert `result?.monitorId === "m-1"`, `expectedRegions` equals `["fra","iad","sin"]`, `quorum === 2`, `deadlineMs === 1765454440000n`, `source === ResultEntry_Source.PROBE`, `result?.timings?.ttfbMs === 80`.
+- [ ] **Step 5: Write the TS contract tests** in `apps/api/tests/unit/proto/contracts.test.ts`: decode `result_entry.binpb` with `fromBinary(ResultEntrySchema, bytes)` and assert every fixture value (`deadlineMs === 1765454440000n`, `source === ResultEntry_Source.PROBE`, `timings.dnsMs === 0`, …); decode both JSON fixtures with `fromJsonString(…, { ignoreUnknownFields: true })` and assert their values, including `regions.sin.ms` and an unreached `connectMs` being `undefined`; an unknown JSON field is ignored.
 
 Run: `npm exec -w @keepalive/api -- vitest run tests/unit/proto`
 Expected: PASS.
