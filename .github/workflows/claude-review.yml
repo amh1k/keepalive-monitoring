@@ -27,11 +27,12 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.draft == false &&
       github.event.sender.login == 'amh1k'
-    # At job level, so other label events (skipped by the `if`) don't queue behind a review and
-    # cancel a waiting one.
+    # One review per PR at a time; later requests wait in order (queue: max, up to 100) instead of
+    # GitHub's default of keeping only the newest waiting run. At job level, so other label events
+    # (skipped by the `if`) never join the queue.
     concurrency:
       group: claude-review-${{ github.event.pull_request.number }}
-      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -41,8 +42,12 @@ jobs:
       pull-requests: write
       id-token: write
     steps:
+      # The PR's own head, not the merge commit GitHub checks out by default: the agents read the
+      # files their inline comments point at, and the merge commit would also contain whatever
+      # reached the base branch since the PR was opened.
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0 # the base branch and earlier PR commits, for the diff range
 
       - name: Prepare the review (rules, round, diff range, earlier findings)
@@ -81,10 +86,8 @@ jobs:
             round=$(( $(sed -E 's/.*round=([0-9]+).*/\1/' <<<"$last") + 1 ))
             last_sha=$(sed -E 's/.*head=([0-9a-f]{40}).*/\1/' <<<"$last")
           fi
-          # Diff the PR's own commits, not the merge commit actions/checkout made (which would
-          # also contain whatever reached the base branch since). After a rebase or force-push
-          # the old head is gone, and with no new commits there is nothing to narrow to: then
-          # the whole PR is reviewed again.
+          # Only the PR's own commits. After a rebase or force-push the old head is gone, and with
+          # no new commits there is nothing to narrow to: then the whole PR is reviewed again.
           if [ -n "$last_sha" ] && [ "$last_sha" != "$HEAD_SHA" ] &&
              git merge-base --is-ancestor "$last_sha" "$HEAD_SHA" 2>/dev/null; then
             range="$last_sha..$HEAD_SHA"
@@ -197,4 +200,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/claude-review" --silent || echo "label already gone"
+        run: |
+          # Only a missing label is fine. Any other error fails the step: the label would stay on
+          # the PR, and adding it again would not start a new review.
+          if ! out=$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/claude-review" 2>&1); then
+            if grep -q "HTTP 404" <<<"$out"; then
+              echo "label already gone"
+            else
+              echo "$out"
+              echo "::error::Could not remove the claude-review label: remove it by hand before adding it again."
+              exit 1
+            fi
+          fi
