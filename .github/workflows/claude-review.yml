@@ -1,0 +1,119 @@
+# Claude reviews a pull request when the repo owner adds the `claude-review` label. The label is
+# removed afterwards, so adding it again starts another review. Review rules: REVIEW.md.
+#
+# Two agents run one after the other, as in Anthropic's own review setup:
+#   1. find:   looks for bugs and returns candidate findings; posts nothing.
+#   2. verify: a fresh agent (no memory of step 1) tries to disprove each candidate and posts
+#              only the ones that hold up, so noise from step 1 never reaches the PR.
+name: Claude review
+
+on:
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    # Only for: the review label, a branch in this repo (not a fork), a ready PR, added by the owner.
+    if: >-
+      github.event.label.name == 'claude-review' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.draft == false &&
+      github.event.sender.login == 'amh1k'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # read-only: Claude can comment but can't push
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # to diff against the commit an earlier review stopped at
+
+      - name: "Agent 1: find candidate bugs"
+        id: find
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+            BASE BRANCH: ${{ github.event.pull_request.base.ref }}
+
+            You are the first of two reviewers of this pull request. Your job is to FIND
+            candidate bugs. A second reviewer will check each one, so lean towards including a
+            suspicion rather than dropping it, but every candidate needs a concrete scenario.
+            Do not post anything on the PR.
+
+            1. Read REVIEW.md and follow it.
+            2. Read the PR description (`gh pr view`) and its comments (`gh pr view --comments`).
+               Earlier reviews end with a line like `<!-- claude-review round=N head=SHA -->`.
+            3. Scope:
+               - No earlier review: round 1, review the whole diff (`gh pr diff`).
+               - Earlier reviews: round = last N + 1; review only `git diff <last SHA>..HEAD`,
+                 and leave out findings already posted.
+               - Round 4 or later: leave out nits.
+            4. Read the changed code and the code around it, and list suspected bugs with file,
+               line, severity, the defect, and the input or state that triggers it.
+               No style, naming or formatting findings.
+          claude_args: |
+            --model claude-opus-5-5
+            --effort medium
+            --max-turns 30
+            --allowedTools "Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+            --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*)"
+            --json-schema '{"type":"object","properties":{"round":{"type":"integer","description":"This review round: 1 + the number of earlier claude-review summaries"},"scope":{"type":"string","description":"What was reviewed: the whole diff, or git diff SHA..HEAD"},"findings":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer"},"severity":{"type":"string","enum":["Important","Nit","Pre-existing"]},"summary":{"type":"string","description":"The defect in one or two sentences"},"scenario":{"type":"string","description":"Concrete input or state that leads to the wrong result"}},"required":["file","line","severity","summary","scenario"]}}},"required":["round","scope","findings"]}'
+
+      - name: Hand the candidates to agent 2
+        env:
+          FOUND: ${{ steps.find.outputs.structured_output }}
+        run: |
+          mkdir -p .claude-review
+          [ -n "$FOUND" ] || FOUND='{}' # empty if agent 1 didn't finish
+          printf '%s' "$FOUND" > .claude-review/candidates.json
+          jq -r '"round \(.round // "?"): \(.findings // [] | length) candidate(s), scope: \(.scope // "?")"' .claude-review/candidates.json
+
+      - name: "Agent 2: verify and post"
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+            HEAD COMMIT: ${{ github.event.pull_request.head.sha }}
+
+            You are the second of two reviewers of this pull request. The first reviewer's
+            candidate bugs are in .claude-review/candidates.json (round, scope, findings). Your
+            job is to VERIFY them, and you are the only one who posts.
+
+            1. Read REVIEW.md and follow it.
+            2. For each candidate, read the actual code yourself and try to prove it wrong: is the
+               scenario really possible, is it already handled elsewhere, is it really in this PR's
+               scope? Keep it only if you can confirm the wrong result. Fix its severity if needed
+               (a bug the PR didn't introduce is Pre-existing). Drop duplicates and style comments.
+               Don't add new findings of your own.
+            3. Post each confirmed finding as one inline comment on its line, starting with its
+               tag: **Important**, **Nit** or **Pre-existing**. At most 3 nits.
+            4. Post one summary comment (`gh pr comment`): start with the number of confirmed
+               findings, list them most severe first, and say plainly if nothing needs fixing. If
+               the round is 4 or more, also say whether the approach itself needs rethinking.
+               End the summary with this line, with N = the round from the file:
+               `<!-- claude-review round=N head=${{ github.event.pull_request.head.sha }} -->`
+            Never approve, request changes, push or merge.
+          claude_args: |
+            --model claude-opus-5-5
+            --effort medium
+            --max-turns 30
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+            --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch"
+
+      - name: Remove the label, so adding it again starts another review
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/claude-review" --silent || echo "label already gone"
