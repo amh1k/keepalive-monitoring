@@ -40,7 +40,7 @@ const (
 )
 
 type Options struct {
-	CheckInterval time.Duration // default 1 s: health check of the lock connection; sets the other timings (see package doc)
+	CheckInterval time.Duration // default 1 s, at least 1 ms: health check of the lock connection; sets the other timings (see package doc)
 	RetryDelay    time.Duration // default 1 s: wait before campaigning again
 	Logger        *slog.Logger  // default slog.Default()
 }
@@ -56,6 +56,8 @@ func New(connString string, key int64, opts Options) *Elector {
 	if opts.CheckInterval <= 0 {
 		opts.CheckInterval = time.Second
 	}
+	// The Postgres settings derived from it are whole milliseconds, and 0 turns them off.
+	opts.CheckInterval = max(opts.CheckInterval, time.Millisecond)
 	if opts.RetryDelay <= 0 {
 		opts.RetryDelay = time.Second
 	}
@@ -162,10 +164,12 @@ func (e *Elector) connect(ctx context.Context) (*pgx.Conn, error) {
 	//   - statement_timeout, lock_timeout: off. Either would end the wait for the lock (advisory
 	//     lock waits count as lock waits), so a standby would keep dropping out of the queue.
 	//   - idle_session_timeout: see the package doc.
-	//   - client_connection_check_interval: a replica that stops normally leaves the queue (pgx
-	//     sends Postgres a cancel request), but one that crashes while waiting runs no code, and
-	//     Postgres doesn't notice a closed connection during a lock wait. With this it checks every
-	//     interval and drops the dead waiter, which would otherwise be granted the lock later.
+	//   - client_connection_check_interval: a replica that stops normally leaves the queue at once:
+	//     cancelling ctx makes pgx close the connection, and pgx's close sends Postgres a cancel
+	//     request (from a background goroutine, pgconn asyncClose). A replica that crashes while
+	//     waiting, or exits before that request is sent, runs no code, and Postgres doesn't notice
+	//     a closed connection during a lock wait. With this it checks every interval and drops the
+	//     dead waiter, which would otherwise be granted the lock later.
 	interval := e.opts.CheckInterval.Milliseconds()
 	settings := fmt.Sprintf(`SET statement_timeout = 0; SET lock_timeout = 0;
 		SET idle_session_timeout = %d; SET client_connection_check_interval = %d`, 5*interval, interval)
