@@ -1,0 +1,9 @@
+# Generated code is committed. Regenerate with `npm run proto` after changing proto/.
+version: v2
+plugins:
+  - local: ["go", "tool", "protoc-gen-go"]
+    out: .
+    opt: module=github.com/amh1k/keepalive-monitoring
+  - local: node_modules/.bin/protoc-gen-es
+    out: apps/api/src/gen
+    opt: [target=ts, import_extension=js]

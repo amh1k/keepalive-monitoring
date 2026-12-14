@@ -1,0 +1,77 @@
+// Redis pub/sub payloads (docs/PRODUCT_SPEC.md sections 6.11 and 7.3). Unlike the stream, these
+// are small JSON documents encoded with the protobuf JSON mapping (lowerCamelCase names; int64
+// values as strings; enums by name), so they stay readable in `redis-cli MONITOR`. Same change
+// rules as checks.proto.
+//
+// Consumers must ignore unknown fields, or a producer that adds a field breaks older consumers:
+// Go uses kapb.UnmarshalJSON (protojson rejects unknown fields by default), TypeScript
+// fromJsonString(schema, text, { ignoreUnknownFields: true }).
+//
+// Pub/sub is fire-and-forget: a subscriber that is down misses messages. Every consumer can
+// recover from Postgres (SSE clients reload over REST, the scheduler and evaluator re-sync every
+// 5 minutes, the notifier polls every second).
+syntax = "proto3";
+
+package keepalive.v1;
+
+import "keepalive/v1/checks.proto";
+
+option go_package = "github.com/amh1k/keepalive-monitoring/pkg/kapb;kapb";
+
+// A monitor's overall state, as in monitor_state.verdict.
+enum Verdict {
+  VERDICT_UNSPECIFIED = 0;
+  VERDICT_UP = 1;
+  VERDICT_DEGRADED = 2;
+  VERDICT_DOWN = 3;
+  VERDICT_UNKNOWN = 4; // not enough votes from healthy probes
+}
+
+// ka:live:<monitorId>, evaluator -> API, which forwards it to the monitor's SSE clients. Sent
+// after each committed batch that stored results for the monitor.
+message LiveUpdate {
+  string monitor_id = 1;
+  Verdict verdict = 2; // after this batch
+  int64 verdict_since_ms = 3;
+  map<string, RegionStatus> regions = 4; // the region chips, keyed by region code (monitor_state.region_status)
+  repeated LiveResult results = 5; // the results stored in this batch, oldest first
+  string traceparent = 6; // W3C Trace Context
+}
+
+// One region chip. The same shape as the values of monitor_state.region_status.
+message RegionStatus {
+  bool ok = 1;
+  optional int32 ms = 2; // the latest total time, when measured
+}
+
+// A stored result with the flags the evaluator adds (check_results.late, is_anomaly).
+message LiveResult {
+  CheckResult result = 1;
+  bool late = 2;
+  bool is_anomaly = 3;
+}
+
+// ka:events:monitor, API -> scheduler and evaluator: reload this monitor from Postgres.
+message MonitorEvent {
+  enum Op {
+    OP_UNSPECIFIED = 0;
+    OP_CREATED = 1;
+    OP_UPDATED = 2; // includes resuming a paused monitor
+    OP_PAUSED = 3;
+    OP_DELETED = 4;
+  }
+  string monitor_id = 1;
+  Op op = 2;
+  string traceparent = 3;
+}
+
+// ka:events:heartbeat, API -> scheduler: a cron job ping was recorded, publish it now.
+message HeartbeatEvent {
+  string monitor_id = 1;
+  string traceparent = 2;
+}
+
+// ka:events:outbox, evaluator -> notifier: new outbox rows were committed, claim them now.
+message OutboxEvent {
+  string traceparent = 1;
+}

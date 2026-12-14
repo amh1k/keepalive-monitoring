@@ -1,0 +1,48 @@
+// The entries of the ka:results Redis Stream (docs/PRODUCT_SPEC.md sections 6.5 and 6.6), stored
+// as protobuf bytes in the entry's "d" field. Same change rules as checks.proto.
+syntax = "proto3";
+
+package keepalive.v1;
+
+import "keepalive/v1/checks.proto";
+
+option go_package = "github.com/amh1k/keepalive-monitoring/pkg/kapb;kapb";
+
+// One entry in the ka:results Redis Stream. The scheduler is the only producer: probe results,
+// cron job pings (read from Postgres), missed deadlines and watermarks.
+//
+// Which fields each source sets:
+//   PROBE:             everything except watermark_ms. One vote in the round.
+//   PROBE_UNAVAILABLE: the probe call failed. result has ok = false, error_class
+//                      "PROBE_UNAVAILABLE", probe_id of the probe that was called and
+//                      started_at_ms = dispatch time. Stored, but never a vote.
+//   HEARTBEAT_PING:    a ping recorded by the API. result: region "hb", probe_id "api",
+//                      scheduled_at_ms = started_at_ms = the ping time (heartbeats.last_ping_at,
+//                      stored at millisecond precision so it round-trips exactly), ok =
+//                      last_ping_ok (error_class "HEARTBEAT_FAILED" for a /fail ping),
+//                      timings.total_ms = last_run_ms when known. expected_regions ["hb"],
+//                      quorum 1, deadline_ms = received_at_ms = the ping time,
+//                      dispatched_at_ms = 0 (stored as NULL).
+//   HEARTBEAT_MISSED:  no ping before period + grace. As HEARTBEAT_PING, but probe_id
+//                      "scheduler", scheduled_at_ms = the deadline that passed, ok = false,
+//                      error_class "HEARTBEAT_MISSED".
+//   WATERMARK:         only source and watermark_ms. Never stored.
+message ResultEntry {
+  CheckResult result = 1;
+  repeated string expected_regions = 2; // round metadata, so the evaluator knows how many votes to wait for
+  int32 quorum = 3;
+  int64 deadline_ms = 4; // the same in every region of the round
+  enum Source {
+    SOURCE_UNSPECIFIED = 0;
+    SOURCE_PROBE = 1;
+    SOURCE_HEARTBEAT_PING = 2;
+    SOURCE_HEARTBEAT_MISSED = 3;
+    SOURCE_PROBE_UNAVAILABLE = 4;
+    SOURCE_WATERMARK = 5;
+  }
+  Source source = 5;
+  ProbeHealth probe_health = 6; // PROBE only, copied from CheckBatchResult.health; UNHEALTHY votes are excluded
+  int64 dispatched_at_ms = 7; // when the batch was sent (the deadline counts from here); 0 for heartbeats
+  int64 received_at_ms = 8; // when the probe's response arrived (decides "late")
+  int64 watermark_ms = 9; // WATERMARK only: all results received before this are appended
+}

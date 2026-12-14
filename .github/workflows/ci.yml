@@ -1,0 +1,123 @@
+# Checks for every PR into v2 or main and every push to them (docs/plans/2026-12-11-m1-foundations.md,
+# Task 6). main is included so CI keeps working after the v2 cutover.
+name: CI
+
+on:
+  pull_request:
+    branches: [v2, main]
+  push:
+    branches: [v2, main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Generate the Prisma client
+        run: npm exec -w @keepalive/api -- prisma generate
+        env:
+          DATABASE_URL: postgres://ci@localhost/ci # generate never connects
+      - name: API unit tests
+        run: npm exec -w @keepalive/api -- vitest run tests/unit
+      - name: API type check
+        run: npm exec -w @keepalive/api -- tsc --noEmit -p tsconfig.build.json
+      - name: Web build
+        run: npm run build -w @keepalive/web
+      # No web lint yet: the existing frontend has 16 lint errors (unchanged since the monorepo move).
+
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      db:
+        image: timescale/timescaledb-ha:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: keepalive
+        ports: ["5433:5432"]
+        # TCP on 127.0.0.1: the temporary server used during first-boot init listens on the socket
+        # only, so the database counts as healthy only once the real server is up.
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d keepalive"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 60
+          --health-start-period 20s
+    env:
+      KA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5433/keepalive?sslmode=disable
+      KA_REQUIRE_DB: "1" # a database test that would skip fails instead
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Apply the migrations
+        run: >-
+          docker run --rm --network host -v "$PWD/migrations:/migrations:ro"
+          ghcr.io/amacneil/dbmate:2 --url "$KA_TEST_DATABASE_URL" --migrations-dir /migrations
+          --no-dump-schema --wait up
+      - name: Create the service logins
+        # psql from the database image (already pulled for the service), as in the dev stack.
+        run: >-
+          docker run --rm --network host -v "$PWD/infra/db:/infra:ro" --entrypoint psql
+          timescale/timescaledb-ha:pg16 "$KA_TEST_DATABASE_URL" -v ON_ERROR_STOP=1
+          -v api_pw=ci_api -v scheduler_pw=ci_scheduler -v evaluator_pw=ci_evaluator
+          -v notifier_pw=ci_notifier -f /infra/roles.sql
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::Not gofmt-formatted (run gofmt -w): $unformatted"
+            exit 1
+          fi
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  proto:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the breaking-change check reads the base branch
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Lint and regenerate
+        run: npm run proto
+      - name: Generated code matches the .proto files
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            git diff
+            echo "::error::Generated code is out of date: run npm run proto and commit the result"
+            exit 1
+          fi
+      - name: No wire or JSON breaking changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          if git cat-file -e "origin/$BASE:buf.yaml" 2>/dev/null; then
+            npx buf breaking --against ".git#ref=refs/remotes/origin/$BASE"
+          else
+            echo "origin/$BASE has no buf.yaml yet: nothing to compare against"
+          fi
