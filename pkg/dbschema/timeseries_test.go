@@ -200,3 +200,138 @@ func TestLateResultsReachTheChartsThroughTheBackfill(t *testing.T) {
 		t.Errorf("the range is still queued after the backfill ran")
 	}
 }
+
+// A range committed while the backfill runs must survive the run. Ids are handed out at insert,
+// not at commit, so a slow transaction (two evaluators during a leader overlap) can commit a lower
+// id after the job has read the queue. The job is paused inside its first refresh, by holding a
+// lock on latency_1m's table, while such a transaction commits.
+func TestBackfillKeepsRangesCommittedWhileItRuns(t *testing.T) {
+	pool := dbtest.Pool(t)
+	ctx := context.Background()
+	at := time.Now().UTC().Add(-50 * time.Hour).Truncate(time.Hour).Add(10 * time.Minute)
+	const queue = `INSERT INTO cagg_backfill (from_at, to_at) VALUES ($1, $2) RETURNING id`
+
+	// A late result in the range, so the refresh has work to do: TimescaleDB skips a range that
+	// hasn't changed, without touching (or waiting for) the roll-up's table.
+	var monitor string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO check_results (scheduled_at, monitor_id, region, source, probe_id, started_at, received_at, ok, total_ms)
+		VALUES ($1, gen_random_uuid(), 'fra', 'PROBE', 'aws:eu-central-1', $1, now(), true, 250) RETURNING monitor_id`,
+		at).Scan(&monitor); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// Remove the result, then refresh the range again so the roll-ups drop it.
+		if _, err := pool.Exec(ctx, `DELETE FROM check_results WHERE monitor_id = $1`, monitor); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO cagg_backfill (from_at, to_at) VALUES ($1, $2)`, at, at.Add(time.Second)); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `CALL ka_cagg_backfill(0, NULL)`); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+	})
+
+	slow, err := pool.Begin(ctx) // inserts first, commits last
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slow.Rollback(ctx) //nolint:errcheck // no-op once committed
+	var slowID, fastID int64
+	if err := slow.QueryRow(ctx, queue, at, at.Add(time.Second)).Scan(&slowID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, queue, at, at.Add(time.Second)).Scan(&fastID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(ctx, `DELETE FROM cagg_backfill WHERE id IN ($1, $2)`, slowID, fastID); err != nil {
+			t.Errorf("cleanup: %v", err)
+		}
+	})
+	if slowID >= fastID {
+		t.Fatalf("ids %d, %d: the slow transaction needs the lower id, or the test proves nothing", slowID, fastID)
+	}
+
+	pause, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pause.Rollback(ctx) //nolint:errcheck // no-op once committed
+	var table string
+	if err := pause.QueryRow(ctx, `
+		SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name)
+		FROM timescaledb_information.continuous_aggregates WHERE view_name = 'latency_1m'`).Scan(&table); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pause.Exec(ctx, `LOCK TABLE `+table+` IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+
+	job, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer job.Release()
+	var jobPID int
+	if err := job.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&jobPID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := job.Exec(ctx, `CALL ka_cagg_backfill(0, NULL)`)
+		done <- err
+	}()
+
+	// The job has read the queue (only fastID is committed) and now waits for the lock.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		var waiting bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock')`,
+			jobPID).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the backfill never waited for the lock on latency_1m")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := slow.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := pause.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("backfill: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the backfill did not finish")
+	}
+
+	queued := func(id int64) bool {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM cagg_backfill WHERE id = $1`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 1
+	}
+	if queued(fastID) {
+		t.Error("the range the backfill read is still queued")
+	}
+	if !queued(slowID) {
+		t.Fatal("the range committed while the backfill ran was deleted without being refreshed")
+	}
+	if _, err := pool.Exec(ctx, `CALL ka_cagg_backfill(0, NULL)`); err != nil {
+		t.Fatalf("second backfill: %v", err)
+	}
+	if queued(slowID) {
+		t.Error("the next backfill run did not take the range")
+	}
+}

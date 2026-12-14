@@ -916,16 +916,17 @@ CREATE TABLE cagg_backfill (
 
 CREATE PROCEDURE ka_cagg_backfill(job_id integer, config jsonb)
 LANGUAGE plpgsql AS $$
-DECLARE f timestamptz; t timestamptz; last_id bigint;
+DECLARE f timestamptz; t timestamptz; ids bigint[];
 BEGIN
-  SELECT date_trunc('hour', min(from_at)), date_trunc('hour', max(to_at)) + INTERVAL '1 hour', max(id)
-  INTO f, t, last_id FROM cagg_backfill;
-  IF last_id IS NULL THEN RETURN; END IF;
+  -- the ids read, not max(id): ids are handed out at insert, so a lower id can commit after this
+  SELECT date_trunc('hour', min(from_at)), date_trunc('hour', max(to_at)) + INTERVAL '1 hour', array_agg(id)
+  INTO f, t, ids FROM cagg_backfill;
+  IF ids IS NULL THEN RETURN; END IF;
   -- whole hours, so the hourly roll-ups see complete buckets; finest level first
   CALL refresh_continuous_aggregate('latency_1m', f, t);
   CALL refresh_continuous_aggregate('latency_1h', f, t);
   CALL refresh_continuous_aggregate('uptime_1h',  f, t);
-  DELETE FROM cagg_backfill WHERE id <= last_id;   -- ranges queued meanwhile wait for the next run
+  DELETE FROM cagg_backfill WHERE id = ANY (ids);   -- ranges queued meanwhile wait for the next run
 END $$;
 SELECT add_job('ka_cagg_backfill', INTERVAL '5 minutes');
 
