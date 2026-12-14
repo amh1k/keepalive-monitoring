@@ -73,7 +73,12 @@ jobs:
           FOUND: ${{ steps.find.outputs.structured_output }}
         run: |
           mkdir -p .claude-review
-          [ -n "$FOUND" ] || FOUND='{}' # empty if agent 1 didn't finish
+          # Empty when agent 1 was skipped or failed: fail here, so a review that never ran can't
+          # look like a clean one (the action itself reports success when it skips).
+          if [ -z "$FOUND" ]; then
+            echo "::error::Agent 1 returned nothing, so no review happened. Check its log for a warning such as 'Skipping action'."
+            exit 1
+          fi
           printf '%s' "$FOUND" > .claude-review/candidates.json
           jq -r '"round \(.round // "?"): \(.findings // [] | length) candidate(s), scope: \(.scope // "?")"' .claude-review/candidates.json
 
