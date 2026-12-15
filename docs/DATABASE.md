@@ -1490,6 +1490,23 @@ Because time-series rows have no foreign keys, deleting a guest or a monitor nev
 
 Backups (spec section 12): nightly `pg_dump` to Cloudflare R2. TimescaleDB needs `timescaledb_pre_restore()` / `timescaledb_post_restore()` around a restore, and the restore must be tested, not assumed.
 
+**As built (M3, D44):**
+
+- **Schedule:** the systemd timer `keepalive-backup.timer` (installed by `bootstrap.sh`) runs the one-shot compose service `backup` at 03:17 UTC (`Persistent=true`, so a run missed while the VM was off happens at boot).
+- **Dump:** `infra/backup/backup.sh` runs `pg_dump -Fc` as `postgres` and checks the file with `pg_restore --list`.
+- **Upload:** rclone copies it to R2 as `pg/keepalive-<YYYYMMDDTHHMMSSZ>.dump`.
+- **Retention:** the 14 newest `keepalive-*.dump` files are kept. Pruning runs only after a successful upload; a failed dump or upload exits non-zero and deletes nothing.
+- **Signal:** success pushes the gauge `backup_last_success_timestamp_seconds` to the collector; the `BackupFailed` alert watches it.
+- **Restore check:** `infra/backup/restore-check.sh <dump>` restores into a throwaway `timescale/timescaledb-ha:pg16` container and prints row counts for `users`, `monitors`, `rounds`, `check_results` and `monitor_state`. CI runs it on every push against the dev database (`tests/infra/backup.test.ts`); run it once by hand at go-live. Monthly automation against R2 waits for January.
+
+**Restoring for real** follows the same steps as `restore-check.sh`, against the new database:
+
+1. Download the dump: `rclone copyto r2:keepalive-backups/pg/<file> ./<file>` (or from the R2 dashboard).
+2. `CREATE DATABASE keepalive;` then, in it, `CREATE EXTENSION IF NOT EXISTS timescaledb; SELECT timescaledb_pre_restore();`
+3. `pg_restore --no-owner --no-privileges -U postgres -d keepalive <file>`
+4. `SELECT timescaledb_post_restore();`
+5. Compare the row counts with what you expect, then run `deploy.sh` (it re-creates the per-service logins with `db-roles`).
+
 ---
 
 ## 7. Leader-election locks
