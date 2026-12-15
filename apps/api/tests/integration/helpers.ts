@@ -58,7 +58,21 @@ let owner: pg.Pool | undefined;
 export function ownerDb(): pg.Pool {
   return (owner ??= new pg.Pool({ connectionString: env.ownerUrl, max: 2 }));
 }
+
+/** Ids of the users this test file signed up (accounts and guests), deleted by closeOwnerDb. */
+const createdUsers = new Set<string>();
+
+/** Deletes the tracked users, then closes the owner pool. Call it in afterAll. */
 export async function closeOwnerDb() {
+  if (createdUsers.size) {
+    const ids = [...createdUsers];
+    createdUsers.clear();
+    // rounds and check_results have no foreign key to monitors; the rest cascades from users.
+    const mine = "SELECT id FROM monitors WHERE user_id = ANY($1::uuid[])";
+    await ownerDb().query(`DELETE FROM check_results WHERE monitor_id IN (${mine})`, [ids]);
+    await ownerDb().query(`DELETE FROM rounds WHERE monitor_id IN (${mine})`, [ids]);
+    await ownerDb().query("DELETE FROM users WHERE id = ANY($1::uuid[])", [ids]);
+  }
   await owner?.end();
   owner = undefined;
 }
@@ -70,7 +84,11 @@ export const randomIp = () => `10.${[...randomBytes(3)].join(".")}`;
 
 /** A supertest wrapper that sends one fixed client IP and the allowed Origin. */
 export function client(app: TestApp["app"], ip = randomIp()) {
-  const wrap = (t: request.Test) => t.set("X-Forwarded-For", ip).set("Origin", ORIGIN);
+  const wrap = (t: request.Test) =>
+    t.set("X-Forwarded-For", ip).set("Origin", ORIGIN).on("response", (res: request.Response) => {
+      const id = res.body?.user?.id;
+      if (typeof id === "string") createdUsers.add(id);
+    });
   const agent = request(app);
   return {
     ip,

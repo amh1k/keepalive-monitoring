@@ -2,7 +2,7 @@ import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { errorHandler } from "../../src/lib/errors.js";
-import { CLOSED_PORT, client, makeApp, type TestApp } from "./helpers.js";
+import { CLOSED_PORT, client, closeOwnerDb, makeApp, type TestApp } from "./helpers.js";
 import { describeDb } from "./setup.js";
 
 describeDb("app", () => {
@@ -12,6 +12,7 @@ describeDb("app", () => {
   });
   afterAll(async () => {
     await t?.close();
+    await closeOwnerDb();
   });
 
   it("error shapes", async () => {

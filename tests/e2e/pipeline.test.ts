@@ -1,7 +1,7 @@
 // End to end against the local stack (npm run dev:stack): scheduler -> probes -> ka:results ->
 // evaluator -> TimescaleDB -> SSE, with both leaders killed along the way.
 import { afterAll, describe, expect, it } from "vitest";
-import { apiJson, closeDb, closedRounds, compose, leader, liveEvents, sleep, type Round } from "./stack.js";
+import { apiJson, closeDb, closedRounds, compose, deleteUser, leader, liveEvents, sleep, type Round } from "./stack.js";
 
 const INTERVAL_S = 30;
 const up = (v: unknown) => v === "UP" || v === "VERDICT_UP";
@@ -18,13 +18,18 @@ async function waitFor<T>(what: string, timeoutMs: number, fn: () => Promise<T |
 
 describe.sequential("pipeline", () => {
   let monitorId = "";
-  afterAll(closeDb);
+  let userId = "";
+  afterAll(async () => {
+    if (userId) await deleteUser(userId);
+    await closeDb();
+  });
 
   it("registers and creates a monitor", async () => {
-    await apiJson("/api/v2/auth/register", {
+    const { user } = await apiJson("/api/v2/auth/register", {
       method: "POST",
       json: { email: `e2e-${Date.now()}@example.com`, password: "e2e-password-123" },
     });
+    userId = user.id;
     const { monitor } = await apiJson("/api/v2/monitors", {
       method: "POST",
       json: { type: "HTTP", name: "e2e target", target: "http://target/", intervalS: INTERVAL_S, regions: ["fra", "iad", "sin"] },

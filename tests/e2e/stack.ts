@@ -51,6 +51,14 @@ export async function apiJson<T = any>(path: string, init: RequestInit & { json?
 const pool = new pg.Pool({ connectionString: DB_URL, max: 2 });
 export const closeDb = () => pool.end();
 
+/** Deletes a user the test signed up; the rest cascades except rounds and check_results. */
+export async function deleteUser(userId: string): Promise<void> {
+  const mine = "SELECT id FROM monitors WHERE user_id = $1";
+  await pool.query(`DELETE FROM check_results WHERE monitor_id IN (${mine})`, [userId]);
+  await pool.query(`DELETE FROM rounds WHERE monitor_id IN (${mine})`, [userId]);
+  await pool.query("DELETE FROM users WHERE id = $1", [userId]);
+}
+
 /** The application_name (= compose service) of the session holding a leader lock, or null. */
 export async function leader(kind: keyof typeof LOCK_KEYS): Promise<string | null> {
   const { rows } = await pool.query<{ application_name: string }>(
