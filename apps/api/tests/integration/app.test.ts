@@ -1,7 +1,9 @@
 import express from "express";
 import request from "supertest";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createApp } from "../../src/app.js";
 import { errorHandler } from "../../src/lib/errors.js";
+import { createLogger } from "../../src/lib/log.js";
 import { CLOSED_PORT, client, closeOwnerDb, makeApp, type TestApp } from "./helpers.js";
 import { describeDb } from "./setup.js";
 
@@ -50,6 +52,35 @@ describeDb("app", () => {
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_FAILED");
     expect(Array.isArray(res.body.error.details)).toBe(true);
+  });
+
+  it("logs one line per request with trace_id", async () => {
+    const lines: Record<string, unknown>[] = [];
+    const log = createLogger({}, (l) => void lines.push(JSON.parse(l)));
+    const app = createApp({ ...t.deps, log });
+    const requests = () => lines.filter((l) => l.msg === "request");
+
+    const traced = await request(app)
+      .get("/api/v2/nope?secret=1")
+      .set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    expect(requests()[0]).toMatchObject({
+      method: "GET",
+      path: "/api/v2/nope",
+      status: 404,
+      request_id: traced.headers["x-request-id"],
+      trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+    });
+    expect(typeof requests()[0]!.ms).toBe("number");
+
+    await request(app).get("/api/v2/nope");
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    expect(requests()[1]!.trace_id).toMatch(/^[0-9a-f]{32}$/);
+    expect(requests()[1]!.trace_id).not.toBe("4bf92f3577b34da6a3ce929d0e0e4736");
+
+    await request(app).get("/healthz");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(requests()).toHaveLength(2);
   });
 
   it("healthz", async () => {

@@ -50,4 +50,12 @@ describe("config", () => {
       cookieSecure: false,
     });
   });
+
+  it("config reads KA_TARGET_DENYLIST", () => {
+    expect(loadConfig(valid).targetDenylist).toEqual([]);
+    expect(loadConfig({ ...valid, KA_TARGET_DENYLIST: "Denied.test, .foo.org" }).targetDenylist).toEqual([
+      "denied.test",
+      "foo.org",
+    ]);
+  });
 });

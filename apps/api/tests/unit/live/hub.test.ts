@@ -62,6 +62,36 @@ describe("LiveHub", () => {
     expect(got2).toEqual([]);
   });
 
+  it("whenSubscribed waits for SUBSCRIBE", async () => {
+    const sub = new FakeSub();
+    const gates = new Map<string, () => void>();
+    sub.subscribe.mockImplementation((c: string) => new Promise<void>((r) => gates.set(c, r)));
+    const hub = hubWith(sub);
+    hub.add(["m1", "m2"], () => {});
+    let done = false;
+    const p = hub.whenSubscribed(["m1", "m2"]).then(() => (done = true));
+    await flush();
+    expect(done).toBe(false);
+    gates.get("ka:live:m1")!();
+    await flush();
+    expect(done).toBe(false);
+    gates.get("ka:live:m2")!();
+    await p;
+    expect(done).toBe(true);
+    expect(hub.channelCount()).toBe(2);
+  });
+
+  it("whenSubscribed rejects when SUBSCRIBE fails", async () => {
+    const sub = new FakeSub();
+    sub.subscribe.mockImplementation(async () => {
+      throw new Error("boom");
+    });
+    const hub = hubWith(sub);
+    hub.add(["m1"], () => {});
+    await expect(hub.whenSubscribed(["m1"])).rejects.toThrow(/m1/);
+    expect(hub.channelCount()).toBe(0);
+  });
+
   it("closes every listener when the subscriber connection drops", async () => {
     const sub = new FakeSub();
     const hub = hubWith(sub);

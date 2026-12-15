@@ -50,10 +50,25 @@ export class LiveHub {
     };
   }
 
-  /** Channels with at least one listener. */
+  /**
+   * Resolves once every channel's SUBSCRIBE has completed (call it after add). Rejects when a
+   * channel is not subscribed after its sync, for example because SUBSCRIBE failed.
+   */
+  async whenSubscribed(monitorIds: string[]): Promise<void> {
+    const names = [...new Set(monitorIds)].map((id) => PREFIX + id);
+    await Promise.all(
+      names.map(async (name) => {
+        const ch = this.channels.get(name);
+        if (ch) await ch.syncing;
+        if (!ch?.subscribed) throw new Error(`live channel ${name} is not subscribed`);
+      }),
+    );
+  }
+
+  /** Subscribed channels with at least one listener. */
   channelCount(): number {
     let n = 0;
-    for (const ch of this.channels.values()) if (ch.listeners.size > 0) n++;
+    for (const ch of this.channels.values()) if (ch.listeners.size > 0 && ch.subscribed) n++;
     return n;
   }
 
