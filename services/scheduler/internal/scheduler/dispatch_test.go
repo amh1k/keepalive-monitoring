@@ -1,11 +1,13 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -44,6 +46,7 @@ type fakeProbe struct {
 	region  string
 	delay   time.Duration
 	fail    int32 // answer 502 to this many calls first
+	maxBody int   // answer 413 to bodies larger than this, like the real probe; 0 = no limit
 	calls   atomic.Int32
 	mu      sync.Mutex
 	batches []*kapb.CheckBatch
@@ -52,6 +55,10 @@ type fakeProbe struct {
 func (p *fakeProbe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	n := p.calls.Add(1)
 	body, _ := io.ReadAll(r.Body)
+	if p.maxBody > 0 && len(body) > p.maxBody {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
 	sentAt, err := probeauth.Verify(testSecret, r.Header.Get(probeauth.HeaderTimestamp), r.Header.Get(probeauth.HeaderSignature), body, time.Now())
 	if err != nil || r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/x-protobuf" {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -119,6 +126,48 @@ func TestSplitsCallsAt50(t *testing.T) {
 	}
 	if len(s.all()) != 120 {
 		t.Fatalf("%d entries", len(s.all()))
+	}
+}
+
+// The API accepts monitors with a 16 KiB body, 20 headers of 1 KiB and a 2 KiB URL. 26 of those
+// already exceed the probe's 1 MiB body limit, so calls must also be cut by size, or one 413
+// would make every check in the call PROBE_UNAVAILABLE.
+func TestSplitsCallsBySize(t *testing.T) {
+	const probeLimit = 1 << 20 // services/probe MaxBodyBytes
+	p := &fakeProbe{region: "fra", maxBody: probeLimit}
+	d, s := setup(t, p)
+	now := time.Now()
+	rs := make([]Round, 26)
+	for i := range rs {
+		headers := map[string]string{}
+		for h := range 20 {
+			headers[fmt.Sprintf("X-Header-%02d", h)] = strings.Repeat("v", 1024)
+		}
+		spec := &kapb.CheckSpec{
+			Type: kapb.CheckSpec_TYPE_HTTP, Target: "https://example.com/" + strings.Repeat("p", 2000),
+			Method: "POST", Headers: headers, Body: bytes.Repeat([]byte("b"), 16<<10), TimeoutMs: 1000,
+			ExpectStatus: []*kapb.StatusRange{{From: 200, To: 399}},
+		}
+		m := Monitor{ID: fmt.Sprintf("big%d", i), Type: "HTTP", TimeoutMs: 1000, IntervalS: 60, Regions: []string{"fra"}}
+		rs[i] = Round{Monitor: m, ScheduledAt: now, Spec: spec}
+	}
+	d.Dispatch(context.Background(), rs, now, TickDeadline(now))
+	if len(p.batches) < 2 {
+		t.Fatalf("%d calls, want the checks split over at least 2", len(p.batches))
+	}
+	for _, b := range p.batches {
+		if n := proto.Size(b); n > probeLimit {
+			t.Fatalf("a call of %d bytes exceeds the probe's limit", n)
+		}
+	}
+	es := s.all()
+	if len(es) != 26 {
+		t.Fatalf("%d entries, want 26", len(es))
+	}
+	for _, e := range es {
+		if e.GetSource() != kapb.ResultEntry_SOURCE_PROBE {
+			t.Fatalf("check %s came back %v", e.GetResult().GetMonitorId(), e.GetSource())
+		}
 	}
 }
 

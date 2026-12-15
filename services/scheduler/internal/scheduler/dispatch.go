@@ -23,9 +23,12 @@ import (
 // Dispatch limits (Global Constraints, "Scheduler timings").
 const (
 	MaxChecksPerCall = 50
-	MaxTimeout       = 30 * time.Second
-	Transit          = 5 * time.Second
-	Grace            = 5 * time.Second
+	// MaxCallBytes caps a call's encoded checks well below the probe's 1 MiB body limit, leaving
+	// room for the batch envelope. One check is at most about 40 KiB (API limits), so it always fits.
+	MaxCallBytes = 768 << 10
+	MaxTimeout   = 30 * time.Second
+	Transit      = 5 * time.Second
+	Grace        = 5 * time.Second
 )
 
 // ErrorProbeUnavailable is the error_class of a PROBE_UNAVAILABLE entry.
@@ -118,8 +121,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, rounds []Round, dispatchedAt,
 	var wg sync.WaitGroup
 	for _, region := range order {
 		c := byRegion[region]
-		for start := 0; start < len(c.checks); start += MaxChecksPerCall {
-			end := min(start+MaxChecksPerCall, len(c.checks))
+		for _, span := range splitCalls(c.checks) {
+			start, end := span[0], span[1]
 			part := &call{region: region, checks: c.checks[start:end], rounds: c.rounds[start:end]}
 			wg.Add(1)
 			go func() {
@@ -134,6 +137,25 @@ func (d *Dispatcher) Dispatch(ctx context.Context, rounds []Round, dispatchedAt,
 	case <-done:
 	case <-ctx.Done():
 	}
+}
+
+// splitCalls cuts checks into [start, end) spans of at most MaxChecksPerCall checks and
+// MaxCallBytes encoded bytes. Every span holds at least one check.
+func splitCalls(checks []*kapb.CheckRequest) [][2]int {
+	var spans [][2]int
+	start, size := 0, 0
+	for i, c := range checks {
+		n := proto.Size(c)
+		if i > start && (i-start == MaxChecksPerCall || size+n > MaxCallBytes) {
+			spans = append(spans, [2]int{start, i})
+			start, size = i, 0
+		}
+		size += n
+	}
+	if start < len(checks) {
+		spans = append(spans, [2]int{start, len(checks)})
+	}
+	return spans
 }
 
 func (d *Dispatcher) now() time.Time {
