@@ -1,0 +1,8 @@
+**/node_modules
+**/dist
+apps/api/generated
+apps/web
+.git
+.claude
+.env
+**/.env
