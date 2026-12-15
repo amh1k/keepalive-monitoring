@@ -59,7 +59,9 @@ export function latestFromLive(r: LiveResult): LatestResult {
   };
 }
 
-export function withAsOf(d: MonitorDetail): MonitorData {
+export function withAsOf(raw: MonitorDetail): MonitorData {
+  // Defensive: a response without results (older API) must not crash the cache update.
+  const d = { ...raw, latest: raw.latest ?? [] };
   const asOf = d.latest.reduce((m, l) => Math.max(m, timeOf(l.scheduledAt)), 0);
   return { ...d, asOf };
 }

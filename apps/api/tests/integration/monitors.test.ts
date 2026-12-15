@@ -69,7 +69,7 @@ describeDb("monitors", () => {
     expect(m).toMatchObject({
       type: "HTTP", name: "Site", target: "https://example.com/", method: "GET", headerNames: ["Authorization", "X-Trace"],
       expectStatus: [[200, 399]], timeoutMs: 10000, intervalS: 60, regions: ["fra", "iad", "sin"], quorum: null,
-      failureThreshold: 2, recoveryThreshold: 2, tags: ["prod"], configVersion: 1, pausedAt: null, state: null,
+      failureThreshold: 2, recoveryThreshold: 2, tags: ["prod"], configVersion: 1, pausedAt: null, state: null, latest: [],
     });
     const { rows } = await ownerDb().query(`SELECT headers_enc, enc_key_id FROM monitors WHERE id = $1`, [m.id]);
     const plain = decrypt(t.deps.config.encKeys, rows[0].enc_key_id, rows[0].headers_enc, AAD_MONITOR_HEADERS);

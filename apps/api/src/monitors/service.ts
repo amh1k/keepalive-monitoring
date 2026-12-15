@@ -160,7 +160,8 @@ export async function createMonitor(deps: Deps, user: User, input: CreateMonitor
     });
   });
   await publishMonitorEvent(deps, row.id, MonitorEvent_Op.CREATED);
-  return { ...monitorView(deps.config.encKeys, row as MonitorRow), state: null };
+  // The same shape as getMonitor: a new monitor has no state and no results yet.
+  return { ...monitorView(deps.config.encKeys, row as MonitorRow), state: null, latest: [] };
 }
 
 /** The config, its state, and the newest result per region from the last 24 h (the phase waterfall). */
