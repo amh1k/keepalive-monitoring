@@ -80,9 +80,11 @@ jobs:
         run: npm run test:unit -w @keepalive/api
       - name: API integration tests
         run: npm run test:integration -w @keepalive/api
-      - name: Web build
-        run: npm run build -w @keepalive/web
-      # No web lint yet: the existing frontend has 16 lint errors (unchanged since the monorepo move).
+      - name: "Web: type check, unit tests, build"
+        run: |
+          npm run typecheck -w @keepalive/web
+          npm test -w @keepalive/web
+          npm run build -w @keepalive/web
 
   go:
     runs-on: ubuntu-24.04
@@ -150,6 +152,7 @@ jobs:
       - name: Lint and regenerate
         run: npm run proto
       - name: Generated code matches the .proto files
+        # The whole tree: pkg/kapb, apps/api/src/gen and apps/web/src/gen.
         run: |
           if [ -n "$(git status --porcelain)" ]; then
             git status --porcelain

@@ -230,6 +230,8 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 ```
 
 - **Images:** multi-arch (amd64 + arm64) images built in GitHub Actions and pushed to GitHub Container Registry.
+- **Hostnames (D23):** the web app runs at `v2.<domain>` and the API at `api-v2.<domain>`. Both are first-level subdomains, because Cloudflare's Universal SSL covers only one level (`api.v2.<domain>` would have no certificate). The API host is Cloudflare-proxied. The two hosts are same-site, so the `SameSite=Strict` session cookies flow with credentialed `fetch` and `EventSource`. `*.pages.dev` previews are cross-site, so their cookies never flow: they show the landing page only.
+- **Cross-origin, everywhere (D24):** the web always calls the API cross-origin through `VITE_API_URL` (default `http://localhost:3000`), with `credentials: "include"`, in dev too. There is no Vite proxy. The dev server runs on `:5173`; browser tests serve the built app with `vite preview` on `:4173`, and the dev API's CORS allow list holds both origins. CORS and cookie bugs then show up on a laptop, not first in production.
 - **Deploys:** the core is updated over SSH with `docker compose pull && docker compose up -d`; probes are deployed per region with SAM or OpenTofu; the frontend is built by Cloudflare Pages from the repository.
 - **Migrations:** run as a one-off container before the new API version starts.
 - **Memory budget on the VM:** about 5–6 GB in use out of 12 GB (Postgres takes the largest share).
