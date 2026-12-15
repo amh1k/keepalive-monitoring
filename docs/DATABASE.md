@@ -936,6 +936,7 @@ SELECT add_retention_policy('uptime_1h',  drop_after => INTERVAL '1 year');
 ```
 
 **Notes**
+- **A decided round stays open until it is applied (D4).** `rounds` is closed (`verdict`, `closed_at`) in the same transaction that applies it to `monitor_state`. A round decided while an earlier round of the same monitor is still open therefore stays open in the table, and the failover rebuild (5.3) finds it without an extra query.
 - **No `round_id` column.** A round *is* `(monitor_id, scheduled_at)`, so storing `monitorId:scheduledAtMs` as text (~50 bytes) on every row would only repeat the key. Stream entries can still carry it as a string.
 - **Heartbeats use the same tables.** A ping becomes a `check_results` row with `region = 'hb'` and `source = 'HEARTBEAT_PING'` (or `HEARTBEAT_MISSED` with `ok = false`), plus a one-vote round. Uptime bars, incidents and charts then work for heartbeats with no special cases.
 - `PROBE_UNAVAILABLE` results are stored (`ok = false`, `error_class = 'PROBE_UNAVAILABLE'`) for the under-the-hood page, but they never count as votes, and the latency roll-ups only read `source = 'PROBE'`.
@@ -1298,7 +1299,9 @@ ON CONFLICT (monitor_id, scheduled_at, region) DO NOTHING;
 INSERT INTO rounds (scheduled_at, monitor_id, expected_regions, quorum, dispatched_at, deadline_at)
 VALUES (...) ON CONFLICT (monitor_id, scheduled_at) DO NOTHING;
 
--- 2b. rounds that closed in this batch (applied to monitor_state in scheduled_at order per monitor)
+-- 2b. rounds applied to monitor_state in this batch (scheduled_at order per monitor). A decided round
+--     that waits for an earlier open round is not closed until the batch that applies it (D4).
+--     Steps 3 and 4 run only for rounds this UPDATE actually closed, so a replay changes nothing.
 UPDATE rounds SET verdict = $3, reporting = $4, failures = $5, closed_at = now(), close_reason = $6
 WHERE monitor_id = $1 AND scheduled_at = $2 AND closed_at IS NULL;
 
@@ -1337,11 +1340,12 @@ An escalation step is just a policy whose `escalate_after_minutes` is greater th
 
 ```sql
 SELECT r.monitor_id, r.scheduled_at, r.expected_regions, r.quorum, r.deadline_at,
-       c.region, c.ok, c.received_at, c.late, c.probe_unhealthy
+       r.dispatched_at, c.region, c.source, c.ok, c.received_at, c.late, c.probe_unhealthy, c.total_ms, c.error_class
 FROM rounds r
 LEFT JOIN check_results c ON c.monitor_id = r.monitor_id AND c.scheduled_at = r.scheduled_at
 WHERE r.closed_at IS NULL;                                           -- rounds_open_idx
 ```
+`c.source` is needed (D6): a stored `PROBE_UNAVAILABLE` row settles its region without voting, and would otherwise come back as a failing vote. `total_ms` and `error_class` rebuild the region chips and the incident's error class.
 Every open round comes back with its metadata and its stored votes, **whatever its deadline** and however old it is, so an acknowledged vote whose stream entry was already trimmed is never lost. The watermark entries the scheduler appends to the stream are not stored in Postgres; the evaluator keeps its watermark in memory and recomputes it from the stream after a failover.
 
 ### 5.4 Evaluator: re-notification sweep (every minute)

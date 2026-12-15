@@ -1,0 +1,146 @@
+package evaluator
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
+	"github.com/amh1k/keepalive-monitoring/pkg/pipeline"
+)
+
+func (e *testEnv) deadLetters(t *testing.T) []redis.XMessage {
+	t.Helper()
+	ms, err := e.rdb.XRange(context.Background(), e.dead, "-", "+").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ms
+}
+
+func TestGroupStartsAtTheBeginning(t *testing.T) {
+	e := newEnv(t)
+	mon, _ := e.newMonitor(t, 2)
+	e.add(t, roundEntries(mon, sched(1), true)...) // before the group exists
+	lead(t, e.service(e.consumer("new")))
+	e.waitClosed(t, mon, sched(1))
+}
+
+func TestUndecodableEntryIsDeadLettered(t *testing.T) {
+	e := newEnv(t)
+	mon, _ := e.newMonitor(t, 2)
+	ctx := context.Background()
+	bad, err := e.rdb.XAdd(ctx, &redis.XAddArgs{Stream: e.stream, Values: []any{"d", "\xff\xff\xff", "tp", "x"}}).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.add(t, roundEntries(mon, sched(1), true)...)
+	lead(t, e.service(e.consumer("new")))
+	e.waitClosed(t, mon, sched(1))
+	e.waitAcked(t)
+	dead := e.deadLetters(t)
+	if len(dead) != 1 || dead[0].Values["id"] != bad || dead[0].Values["err"] == "" {
+		t.Fatalf("dead letters = %v", dead)
+	}
+}
+
+func TestHeartbeatEntriesAreDeadLetteredInM2(t *testing.T) {
+	e := newEnv(t)
+	mon, _ := e.newMonitor(t, 2)
+	hb := streamVote(mon, sched(1), "hb", true)
+	hb.Source, hb.ExpectedRegions, hb.Quorum = kapb.ResultEntry_SOURCE_HEARTBEAT_PING, []string{"hb"}, 1
+	ids := e.add(t, hb)
+	e.add(t, roundEntries(mon, sched(2), true)...)
+	lead(t, e.service(e.consumer("new")))
+	e.waitClosed(t, mon, sched(2))
+	e.waitAcked(t)
+	if dead := e.deadLetters(t); len(dead) != 1 || dead[0].Values["id"] != ids[0] {
+		t.Fatalf("dead letters = %v", dead)
+	}
+}
+
+func TestCrashLoopingEntryIsDeadLetteredAfter5Deliveries(t *testing.T) {
+	e := newEnv(t)
+	mon, _ := e.newMonitor(t, 2)
+	ctx := context.Background()
+	old := e.consumer("old")
+	if err := old.EnsureGroup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ids := e.add(t, streamVote(mon, sched(1), "fra", true))
+	if _, err := old.Read(ctx, 10, 10*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	for range 6 {
+		if err := e.rdb.XClaim(ctx, &redis.XClaimArgs{Stream: e.stream, Group: pipeline.EvaluatorsGroup, Consumer: "old",
+			Messages: ids}).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lead(t, e.service(e.consumer("new")))
+	waitFor(t, "dead letter", func() bool { return len(e.deadLetters(t)) == 1 })
+	e.waitAcked(t)
+	if n := e.count(t, `SELECT count(*) FROM check_results WHERE monitor_id = $1`, mon); n != 0 {
+		t.Fatalf("the crash-looping entry was stored")
+	}
+}
+
+func TestTakeoverFinishesThePreviousLeadersWork(t *testing.T) {
+	e := newEnv(t)
+	mon, _ := e.newMonitor(t, 2)
+	ctx := context.Background()
+	old := e.consumer("old")
+	if err := old.EnsureGroup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.add(t, roundEntries(mon, sched(1), true)...)
+	if ms, err := old.Read(ctx, 10, 10*time.Millisecond); err != nil || len(ms) != 3 {
+		t.Fatalf("old read %d entries, %v", len(ms), err)
+	}
+	lead(t, e.service(e.consumer("new")))
+	if v, reason, _ := e.waitClosed(t, mon, sched(1)); v != "UP" || reason != ReasonAllReported {
+		t.Fatalf("round %s/%s", v, reason)
+	}
+	e.waitAcked(t)
+	waitFor(t, "old consumer forgotten", func() bool {
+		cs, err := e.rdb.XInfoConsumers(ctx, e.stream, pipeline.EvaluatorsGroup).Result()
+		if err != nil {
+			return false
+		}
+		for _, c := range cs {
+			if c.Name == "old" {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func TestTrimsOnlyAcknowledgedEntries(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	var marks []*kapb.ResultEntry
+	for i := range 300 {
+		marks = append(marks, watermark(testBase+int64(i)))
+	}
+	e.add(t, marks...)
+	c := e.consumer("new")
+	stop, _ := lead(t, e.service(c))
+	e.waitAcked(t)
+	waitFor(t, "processed entries trimmed", func() bool {
+		n, _ := e.rdb.XLen(ctx, e.stream).Result()
+		return n < 300
+	})
+	stop()
+	unread := e.add(t, watermark(testBase+1000), watermark(testBase+1001))
+	if err := c.Trim(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range unread {
+		if ms, _ := e.rdb.XRange(ctx, e.stream, id, id).Result(); len(ms) != 1 {
+			t.Fatalf("unread entry %s was trimmed", id)
+		}
+	}
+}
