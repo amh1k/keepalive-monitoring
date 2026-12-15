@@ -113,6 +113,13 @@ describeDb("monitors", () => {
     expect(r.body.error.code).toBe("VALIDATION_FAILED");
   });
 
+  it("validation: a max latency beyond the int4 column is a 400, not a 500", async () => {
+    const s = await member();
+    const r = await create(s, { maxLatencyMs: 5_000_000_000 });
+    expect(r.status).toBe(400);
+    expect(r.body.error.code).toBe("VALIDATION_FAILED");
+  });
+
   it("limits", async () => {
     const m = await member();
     await seed(m.id, 20);

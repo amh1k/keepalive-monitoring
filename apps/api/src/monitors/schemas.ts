@@ -56,7 +56,8 @@ const fields = {
   failureThreshold: z.number().int().min(1).max(10),
   recoveryThreshold: z.number().int().min(1).max(10),
   followRedirects: z.boolean(),
-  maxLatencyMs: z.number().int().positive().nullable(),
+  // At most the longest timeout: a slower check times out first, and the column is int4.
+  maxLatencyMs: z.number().int().positive().max(30000).nullable(),
   tags: z.array(z.string().min(1).max(32)).max(20),
 };
 

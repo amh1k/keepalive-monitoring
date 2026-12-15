@@ -87,4 +87,10 @@ describe("sseWriter", () => {
     sseWriter(res as never, 256 * 1024)("x");
     expect(res.write).toHaveBeenCalledWith("x");
   });
+  it("does nothing once the response has ended but not yet closed", () => {
+    const res = { writableLength: 0, write: vi.fn(), end: vi.fn(), destroyed: false, writableEnded: true };
+    sseWriter(res as never, 256 * 1024)("x");
+    expect(res.write).not.toHaveBeenCalled();
+    expect(res.end).not.toHaveBeenCalled();
+  });
 });
