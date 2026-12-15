@@ -487,7 +487,7 @@ Recent data is written and read in row form. After 3 days a chunk is compressed 
 | Time | Always `timestamptz`, stored in UTC; conversion to the user's time zone happens in the UI. |
 | Closed value sets | Postgres `ENUM` types where the code switches over every value (`verdict`, `incident_status`, `outbox_status`). Adding a value is a one-line migration (`ALTER TYPE ... ADD VALUE`). |
 | Open value sets | `text`: error classes (the probe adds new ones), region codes (data in `regions`), chaos modes. |
-| Secrets | `*_enc bytea` = `nonce ‖ ciphertext ‖ tag` (AES-256-GCM), plus an `enc_key_id` so keys can be rotated. Never returned in full by the API, never logged. |
+| Secrets | `*_enc bytea` = `nonce ‖ ciphertext ‖ tag` (AES-256-GCM), plus an `enc_key_id` so keys can be rotated. The AAD is a purpose label naming the column, e.g. `ka:monitors.headers_enc`, so a ciphertext copied into another column won't decrypt. Never returned in full by the API, never logged. |
 | Tokens | Random 128-bit values, given to the user once and stored as `sha256` in `*_hash bytea` (with a short `token_prefix` for display). |
 | Deletion | Monitors are soft-deleted (`deleted_at`) and purged after 30 days; everything a user owns cascades from `users`. Time-series rows have no foreign keys and expire through retention. |
 | Free-text limits | Every user-controlled text column has a length `CHECK`. The database, not only the API, refuses a 10 MB "name". |
