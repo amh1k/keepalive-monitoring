@@ -37,7 +37,7 @@ describe("production compose", () => {
   it("images are pinned", () => {
     for (const name of ["api", "scheduler-a", "scheduler-b", "evaluator-a", "evaluator-b", "backup"]) {
       const svc = cfg.services[name];
-      if (!svc) continue; // backup arrives with Task 9
+      expect(svc, name).toBeDefined();
       expect(svc.image, name).toMatch(/:sha-test$/);
     }
     for (const [name, svc] of Object.entries(cfg.services)) {
@@ -94,6 +94,35 @@ describe("production compose", () => {
         labels: "com.docker.compose.service",
       });
     }
+  });
+
+  it("backup gets the database, R2 and the collector from .env", () => {
+    const backup = cfg.services.backup;
+    expect(backup.profiles).toEqual(["tools"]);
+    expect(backup.restart ?? "no").toBe("no");
+    const env = backup.environment ?? {};
+    expect(Object.keys(env).sort()).toEqual(
+      [
+        "KA_BACKUP_KEEP",
+        "KA_METRICS_URL",
+        "PGDATABASE",
+        "PGHOST",
+        "PGPASSWORD",
+        "PGUSER",
+        "R2_ACCESS_KEY_ID",
+        "R2_ACCOUNT_ID",
+        "R2_BUCKET",
+        "R2_SECRET_ACCESS_KEY",
+      ].sort(),
+    );
+    expect(env).toMatchObject({
+      PGHOST: "db",
+      PGUSER: "postgres",
+      PGDATABASE: "keepalive",
+      KA_BACKUP_KEEP: "14",
+      KA_METRICS_URL: "http://otel-collector:4318/v1/metrics",
+      R2_BUCKET: "keepalive-backups",
+    });
   });
 
   it("long-running services restart", () => {

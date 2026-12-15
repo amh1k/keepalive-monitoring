@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-time (and idempotent) setup of the production VM, Ubuntu 24.04 (spec 12.2-12.4, D38, D45).
-# Run as root:  DEPLOY_PUBKEY="ssh-ed25519 AAAA... deploy" bash bootstrap.sh
+# Run as root from a checkout (it installs ./systemd/*):  DEPLOY_PUBKEY="ssh-ed25519 AAAA... deploy" bash bootstrap.sh
 set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then
@@ -87,5 +87,11 @@ systemctl enable --now unattended-upgrades
 echo "==> 9. $KA_ROOT"
 install -d -m 0755 -o deploy -g deploy "$KA_ROOT" "$KA_ROOT/releases"
 install -d -m 0700 -o deploy -g deploy "$KA_ROOT/certs"
+
+echo "==> 10. Nightly backup timer (D44)"
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+install -m 0644 "$here/systemd/keepalive-backup.service" "$here/systemd/keepalive-backup.timer" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now keepalive-backup.timer
 
 echo "Done. Next: put origin.pem/origin.key in $KA_ROOT/certs and write $KA_ROOT/.env (mode 600)."

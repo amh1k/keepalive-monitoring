@@ -197,9 +197,14 @@ jobs:
           cache: npm
       - run: npm ci
       - name: shellcheck
-        run: shellcheck infra/bootstrap/*.sh
-      - name: Compose, Caddy, collector and deploy checks
+        run: shellcheck infra/bootstrap/*.sh infra/backup/*.sh
+      - name: Dev database for the backup test
+        run: npm run infra:up
+      - name: Compose, Caddy, collector, deploy and backup checks
         run: npm run test:infra
+        env:
+          KA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5433/keepalive
+          KA_REQUIRE_DB: "1"
       - name: promtool check rules
         run: docker run --rm -v "$PWD/infra/observability:/w" --entrypoint promtool prom/prometheus:v3.17.0 check rules /w/alerts.yaml
       - name: promtool test rules

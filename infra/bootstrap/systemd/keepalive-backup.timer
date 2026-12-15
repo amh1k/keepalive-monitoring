@@ -1,0 +1,11 @@
+# Nightly backup at 03:17 UTC (D44). Persistent: a run missed while the VM was off happens at boot.
+[Unit]
+Description=keepalive nightly Postgres backup
+
+[Timer]
+OnCalendar=*-*-* 03:17:00 UTC
+Persistent=true
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target
