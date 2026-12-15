@@ -230,7 +230,13 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 ```
 
 - **Images:** multi-arch (amd64 + arm64) images built in GitHub Actions and pushed to GitHub Container Registry.
-- **Deploys:** the core is updated over SSH with `docker compose pull && docker compose up -d`; probes are deployed per region with SAM or OpenTofu; the frontend is built by Cloudflare Pages from the repository.
+- **Deploys:** the core is updated over SSH with `docker compose pull && docker compose up -d`; the probes are deployed with OpenTofu (not SAM); the frontend is built by Cloudflare Pages from the repository.
+- **Probe infrastructure (`infra/aws`):**
+  - `modules/probe`: one region's probe. A `provided.al2023` arm64 Lambda `keepalive-probe` (128 MB, 40 s, reserved concurrency 5, or `-1` for unreserved when the account quota is too low), its log group `/aws/lambda/keepalive-probe` kept 3 days, and a function URL with auth `NONE` (batches are HMAC-signed and checked in code).
+  - `probes`: the root CI applies. Three provider aliases (`eu-central-1`, `us-east-1`, `ap-southeast-1`) each get the module; state is in S3. It outputs `ka_probes`, the `KA_PROBES` value for the VM.
+  - `bootstrap`: applied once by hand with local state: the state bucket, GitHub OIDC, the deploy and execution roles, and the $1 budget (section 9).
+  - `build-probe.sh` builds `dist/probe.zip` (an arm64 `bootstrap`); `test.sh` runs `tofu fmt`, `validate` and the mock-provider `tofu test`s.
+  - **Function URL permissions:** a URL with auth `NONE` needs two `aws_lambda_permission`s: `lambda:InvokeFunctionUrl` with `function_url_auth_type = "NONE"`, and `lambda:InvokeFunction` with `invoked_via_function_url = true`. Since October 2025 a public URL without the second returns 403; only the console and SAM add it automatically.
 - **Migrations:** run as a one-off container before the new API version starts.
 - **Memory budget on the VM:** about 5–6 GB in use out of 12 GB (Postgres takes the largest share).
 
@@ -246,6 +252,8 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 | Probes → monitored sites | SSRF protection enforced at connection time (private, loopback, link-local, metadata and reserved ranges blocked after DNS resolution); redirects not followed by default; per-host rate caps |
 | Secrets in monitor headers | Encrypted at rest (AES-256-GCM); never returned in full or logged |
 | Outgoing webhooks | HMAC-SHA256 signatures so receivers can verify them. The notifier applies the probe's SSRF rules to webhook URLs, on save and at connection time (private, loopback, link-local, metadata and reserved ranges blocked after DNS resolution); HTTPS only, no redirects; Discord and Slack only on their official webhook hosts |
+| CI → AWS | GitHub OIDC, no stored AWS keys. The deploy role `keepalive-deploy` trusts only `repo:amh1k/keepalive-monitoring:environment:production` (a job that uses an environment gets that `sub`, not the ref; the environment is limited to branch `v2`). Least privilege: the `keepalive-probe` functions, their log groups, `iam:PassRole` on the execution role (to Lambda only) and the state bucket. A $1 AWS budget alerts on actual and forecasted cost |
+| Probe secrets | One per region, kept as GitHub secrets. OpenTofu puts each into its Lambda's env, so it is also in the S3 state, which is private, encrypted, versioned and reachable only by the deploy role and the account owner. The VM `.env` holds the same values as `KA_PROBE_SECRETS` |
 | Users | httpOnly SameSite cookies, hashed refresh tokens, rate-limited auth, guest limits. Google and GitHub sign-in use PKCE, a single-use `state` and a cookie that binds the flow to the browser that started it |
 
 ---

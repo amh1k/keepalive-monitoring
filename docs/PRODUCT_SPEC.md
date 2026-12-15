@@ -916,7 +916,7 @@ The Oracle free tier is the biggest risk in this plan. Known issues from the res
 
 1. **Stay inside the limits:** one VM at exactly 2 OCPU / 12 GB or less. Never exceed the documented allowance.
 2. **Idle reclamation:** a monitoring system is busy around the clock, which helps. Many users also **upgrade the account to Pay-As-You-Go**, which reportedly keeps Always Free resources free and exempts them from idle reclamation. **Verify on Oracle's docs before relying on it**, and set an Oracle budget alert at $1 if you do.
-3. **Rebuild in 30 minutes:** everything lives in code (Docker Compose, Caddyfile, a `bootstrap.sh` that installs Docker and starts the stack). Rebuilding is: new VM → run script → restore backup.
+3. **Rebuild in 30 minutes:** everything lives in code (Docker Compose, Caddyfile, a `bootstrap.sh` that installs Docker and starts the stack, and the probe Lambdas in OpenTofu under `infra/aws`, section 12.5). Rebuilding is: new VM → run script → restore backup.
 4. **Nightly backups** of Postgres to R2 (`pg_dump`, compressed), keeping 14 days; a **monthly restore test** (automated in CI against a throwaway container).
 5. **Static landing page on Cloudflare Pages:** if the core is down, the landing page still loads and shows "live demo temporarily unavailable" with the GIF and the architecture write-up, never a blank error (anti-goal A4).
 6. **External uptime check** of the core, so you hear about an outage before a recruiter does.
@@ -932,8 +932,8 @@ The Oracle free tier is the biggest risk in this plan. Known issues from the res
 
 ### 12.5 Deployment mechanics
 - **Core:** Docker Compose with **Caddy** (automatic TLS), behind Cloudflare. The Oracle VCN firewall (security list) allows only 80/443 and SSH by key. Postgres and Redis are internal (no published ports).
-- **Probes:** a small IaC setup for the 3 Lambdas. **[Proposal]** AWS SAM or OpenTofu: one template, applied per region with the region as a variable. Function URL, `AWS_IAM`-less auth (HMAC is checked in code), reserved concurrency, log retention 3 days (CloudWatch Logs free allowance is small).
-- **CI/CD (GitHub Actions):** lint + tests → build arm64 images → push to GHCR → deploy core via SSH (`docker compose pull && docker compose up -d`) → deploy Lambdas (`sam deploy` or `tofu apply` per region) → Cloudflare Pages builds the frontend from the repo automatically.
+- **Probes:** OpenTofu in `infra/aws`. One module (`modules/probe`) applied to three regions by the `probes` root: an arm64 `provided.al2023` Lambda (128 MB, 40 s timeout, reserved concurrency 5, or unreserved if the account quota is too low), a function URL with auth `NONE` (HMAC is checked in code) and both public-invoke permissions, logs kept 3 days (CloudWatch Logs free allowance is small). CI deploys through a GitHub OIDC role that only the `production` environment can assume; state is in a private, encrypted, versioned S3 bucket. A one-time `bootstrap` root creates that bucket, the roles and a $1 budget.
+- **CI/CD (GitHub Actions):** lint + tests → build arm64 images → push to GHCR → deploy core via SSH (`docker compose pull && docker compose up -d`) → deploy Lambdas (`tofu apply` of `infra/aws/probes`, all three regions) → Cloudflare Pages builds the frontend from the repo automatically.
 - **Migrations:** a one-off container run before the new API version starts.
 - **Status pages and stale-if-error:** Cloudflare caches status-page HTML for 30 s; a cache rule serves stale content when the origin errors, so the page survives a core outage.
 

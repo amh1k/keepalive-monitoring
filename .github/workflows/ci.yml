@@ -185,3 +185,25 @@ jobs:
       - name: Stack logs
         if: failure()
         run: docker compose -f infra/compose/docker-compose.dev.yml --profile stack logs --no-color
+
+  infra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: opentofu/setup-opentofu@v2.0.2
+        with:
+          tofu_version: 1.13.11
+          tofu_wrapper: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: OpenTofu fmt, validate and tests (mock providers, no AWS)
+        run: infra/aws/test.sh
+      - name: Build the probe zip
+        run: |
+          infra/aws/build-probe.sh "ci-${GITHUB_SHA::12}"
+          unzip -l dist/probe.zip | grep -q ' bootstrap$'
+          file dist/probe/bootstrap | grep -q 'ARM aarch64'
+      - name: shellcheck
+        run: shellcheck infra/aws/*.sh
