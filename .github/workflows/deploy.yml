@@ -137,12 +137,13 @@ jobs:
           IAD: ${{ secrets.KA_PROBE_SECRET_IAD }}
           SIN: ${{ secrets.KA_PROBE_SECRET_SIN }}
           KA_DOMAIN: ${{ vars.KA_DOMAIN }}
-          TF_VAR_reserved_concurrency: ${{ vars.KA_PROBE_RESERVED_CONCURRENCY }}
+          TF_VAR_reserved_concurrency: ${{ vars.KA_PROBE_RESERVED_CONCURRENCY || '5' }}
         run: |
           TF_VAR_probe_secrets=$(jq -cn --arg fra "$FRA" --arg iad "$IAD" --arg sin "$SIN" \
             '{fra: $fra, iad: $iad, sin: $sin}')
           export TF_VAR_probe_secrets
           export TF_VAR_bot_url="https://v2.${KA_DOMAIN}/bot"
+          export TF_VAR_probe_zip="$GITHUB_WORKSPACE/dist/probe.zip"
           tofu apply -input=false -auto-approve
       - name: Print ka_probes
         working-directory: infra/aws/probes
