@@ -44,7 +44,7 @@
 - Tick deadline = dispatch + 30 s + 5 s transit + 5 s grace.
 - Fast-lane deadline = dispatch + the monitor's timeout + 10 s.
 - Probe call timeout = the largest check timeout in the call + 5 s. Retry once, and only if the retry can finish before the deadline.
-- At most 50 checks per call.
+- At most 50 checks and 768 KiB of encoded checks per call. The size cap keeps every call under the probe's 1 MiB body limit.
 - Watermark every 1 s.
 - Stream budget: 800,000 entries or 12 h for the oldest entry, whichever comes first. Buffer: 10,000 results. That is about 3 min of Redis outage at 50 results/s; beyond it the oldest results are dropped and counted (`Dropped()`), and the scheduler logs a warning.
 - Re-sync every 5 min. Takeover catch-up window = tick + 5 s.
@@ -140,6 +140,7 @@ These refine the spec where it is silent or where its wording would cause a bug.
 | D19 | The probe's region code comes from `--region` / `KA_REGION` in both modes. `AWS_REGION` only names the probe id (`aws:<AWS_REGION>`). | Avoids keeping a second copy of the `regions` table in code. | — |
 | D20 | While Postgres is unreachable the scheduler **stops sending checks**: it loses the advisory lock, and no replica leads. When the DB returns, a leader takes over and catches up only slots in the D8 window. Rounds have a gap for the outage, and that is expected. | Dispatching without the lock could mean two leaders. Safety beats a few minutes of checks, and the gap is recorded honestly. | spec 6.5.1 |
 | D21 | Evaluator Redis failures (`XREADGROUP`, `XAUTOCLAIM`, `XACK`, `XTRIM`, `PUBLISH`) never crash the leader. They retry with backoff from 100 ms to 5 s. If the commit succeeded but `XACK` failed, the entries are delivered again and replayed as no-ops (idempotent commit, D7). | A Redis blip must not lose results or kill the loop. | spec 6.6 |
+| D22 | **(Built in M3, web app.)** Live updates are a fast path, never the only one. Each monitor page also refreshes over REST (`GET /api/v2/monitors/:id`) when no `live` event has arrived for 2× the monitor's interval, and at least every 60 s. It also reloads over REST after every SSE reconnect. | A `PUBLISH` lost while the subscriber stays connected would otherwise leave the page stale until the next update, or indefinitely if updates keep failing. This bounds staleness at a cost of at most one small request per page per minute. | spec 7.3 |
 
 ## File map
 
@@ -173,6 +174,7 @@ tests/e2e/             pipeline.test.ts against the running stack               
 | EWMA and CUSUM, `is_anomaly`, cold starts | M5 |
 | OpenAPI docs at `/api/docs` | M6 |
 | New web app. The old `apps/web` still builds, but it calls `/api/v1`, which is removed here. | M3 |
+| The web app's REST safety-net refresh for live pages (D22) | M3 |
 | Data migration from the old `Check` table | January, only if wanted |
 
 ---
