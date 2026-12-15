@@ -27,7 +27,7 @@ describe("session", () => {
       }),
     );
     const { router } = renderApp("/app");
-    expect(await screen.findByText(/Dashboard is coming soon/)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Monitors" })).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/app");
   });
 

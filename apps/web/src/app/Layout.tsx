@@ -1,30 +1,7 @@
-import { useState } from "react";
 import { Link, Outlet, useNavigate } from "react-router";
-import type { User } from "../api/types";
-import { UpgradeForm } from "../auth/UpgradeForm";
+import { GuestBanner } from "../components/GuestBanner";
 import { useMe, useSignOut } from "../auth/session";
 import styles from "./Layout.module.css";
-
-function GuestBanner({ user }: { user: User }) {
-  const [open, setOpen] = useState(false);
-  const expires = user.guestExpiresAt ? new Date(user.guestExpiresAt) : null;
-  return (
-    <div className={styles.banner} role="region" aria-label="Guest account">
-      <div className={styles.bannerInner}>
-        <p>
-          You are using a guest account. Its monitors are deleted 24 hours after your last visit
-          {expires ? ` (now ${expires.toLocaleString()})` : ""}.{" "}
-          {!open && (
-            <button type="button" className={styles.linkButton} onClick={() => setOpen(true)}>
-              Save my monitors
-            </button>
-          )}
-        </p>
-        {open && <UpgradeForm />}
-      </div>
-    </div>
-  );
-}
 
 export function Layout() {
   const me = useMe();
