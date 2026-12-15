@@ -1,0 +1,109 @@
+// Command scheduler sends due checks to the regional probes and appends their results to the
+// results stream, while it holds the scheduler's advisory lock.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/amh1k/keepalive-monitoring/pkg/leader"
+	"github.com/amh1k/keepalive-monitoring/pkg/secrets"
+	"github.com/amh1k/keepalive-monitoring/pkg/svc"
+	"github.com/amh1k/keepalive-monitoring/services/scheduler/internal/scheduler"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "scheduler:", err)
+		os.Exit(1)
+	}
+}
+
+// parsePairs reads "a=x,b=y" into a map.
+func parsePairs(name, spec string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, part := range strings.Split(spec, ",") {
+		if part = strings.TrimSpace(part); part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		if !ok || k == "" || v == "" {
+			return nil, fmt.Errorf("%s: %q is not region=value", name, part)
+		}
+		out[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
+	return out, nil
+}
+
+func probes(urlSpec, secretSpec string) (map[string]scheduler.Probe, error) {
+	urls, err := parsePairs("KA_PROBES", urlSpec)
+	if err != nil {
+		return nil, err
+	}
+	secretsByRegion, err := parsePairs("KA_PROBE_SECRETS", secretSpec)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]scheduler.Probe{}
+	for region, u := range urls {
+		s, ok := secretsByRegion[region]
+		if !ok {
+			return nil, fmt.Errorf("KA_PROBE_SECRETS has no secret for region %s", region)
+		}
+		out[region] = scheduler.Probe{Region: region, URL: u, Secret: []byte(s)}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("KA_PROBES names no probe")
+	}
+	return out, nil
+}
+
+func run() error {
+	if err := svc.Required("DATABASE_URL", "REDIS_URL", "KA_ENC_KEYS", "KA_PROBES", "KA_PROBE_SECRETS"); err != nil {
+		return err
+	}
+	tick, err := svc.Duration("KA_TICK", scheduler.DefaultTick)
+	if err != nil {
+		return err
+	}
+	keys, err := secrets.ParseKeyRing(os.Getenv("KA_ENC_KEYS"))
+	if err != nil {
+		return fmt.Errorf("KA_ENC_KEYS: %w", err)
+	}
+	ps, err := probes(os.Getenv("KA_PROBES"), os.Getenv("KA_PROBE_SECRETS"))
+	if err != nil {
+		return err
+	}
+	ropts, err := redis.ParseURL(os.Getenv("REDIS_URL"))
+	if err != nil {
+		return fmt.Errorf("REDIS_URL: %w", err)
+	}
+
+	log := svc.Logger("scheduler")
+	ctx, cancel := svc.SignalContext()
+	defer cancel()
+
+	dbURL := os.Getenv("DATABASE_URL")
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		return fmt.Errorf("DATABASE_URL: %w", err)
+	}
+	defer pool.Close()
+	rdb := redis.NewClient(ropts)
+	defer rdb.Close()
+
+	s := scheduler.NewService(scheduler.Config{Tick: tick, Probes: ps, Keys: keys},
+		&scheduler.Store{Pool: pool}, rdb, &http.Client{}, log)
+	err = leader.New(dbURL, leader.SchedulerLockKey, leader.Options{Logger: log}).Run(ctx, s.Lead)
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}

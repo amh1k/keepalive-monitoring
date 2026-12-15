@@ -57,9 +57,15 @@ type Round struct {
 	Traceparent string
 }
 
-// Sink receives results. Receive must stamp received_at_ms and queue the entries atomically (D12, Task 5).
+// Outgoing is one result entry with the traceparent of its round.
+type Outgoing struct {
+	Entry       *kapb.ResultEntry
+	Traceparent string
+}
+
+// Sink receives results. Receive must stamp received_at_ms and queue the entries atomically (D12).
 type Sink interface {
-	Receive(build func(receivedAtMs int64) []*kapb.ResultEntry)
+	Receive(build func(receivedAtMs int64) []Outgoing)
 }
 
 // Dispatcher sends rounds to the probes and hands the results to Sink.
@@ -231,7 +237,7 @@ func (d *Dispatcher) deliver(c *call, res *kapb.CheckBatchResult, dispatchedAt, 
 		byRound[chk.GetRoundId()] = i
 	}
 	seen := make([]bool, len(c.checks))
-	var entries []*kapb.ResultEntry
+	var entries []Outgoing
 	for _, r := range res.GetResults() {
 		i, ok := byRound[r.GetRoundId()]
 		if !ok || seen[i] {
@@ -248,10 +254,10 @@ func (d *Dispatcher) deliver(c *call, res *kapb.CheckBatchResult, dispatchedAt, 
 			d.mu.Unlock()
 		}
 		regions, q, dl, dp := meta(c.rounds[i], deadline, dispatchedAt)
-		entries = append(entries, &kapb.ResultEntry{
+		entries = append(entries, Outgoing{Entry: &kapb.ResultEntry{
 			Result: r, ExpectedRegions: regions, Quorum: q, DeadlineMs: dl,
 			Source: kapb.ResultEntry_SOURCE_PROBE, ProbeHealth: res.GetHealth(), DispatchedAtMs: dp,
-		})
+		}, Traceparent: c.rounds[i].Traceparent})
 	}
 	var missing []int
 	for i, ok := range seen {
@@ -271,7 +277,7 @@ func (d *Dispatcher) unavailable(c *call, dispatchedAt, deadline time.Time, deta
 	d.receive(d.unavailableEntries(c, idx, dispatchedAt, deadline, detail))
 }
 
-func (d *Dispatcher) unavailableEntries(c *call, idx []int, dispatchedAt, deadline time.Time, detail string) []*kapb.ResultEntry {
+func (d *Dispatcher) unavailableEntries(c *call, idx []int, dispatchedAt, deadline time.Time, detail string) []Outgoing {
 	if len(idx) == 0 {
 		return nil
 	}
@@ -285,11 +291,11 @@ func (d *Dispatcher) unavailableEntries(c *call, idx []int, dispatchedAt, deadli
 		detail = detail[:512]
 	}
 	detail = string(bytes.ToValidUTF8([]byte(detail), nil))
-	out := make([]*kapb.ResultEntry, 0, len(idx))
+	out := make([]Outgoing, 0, len(idx))
 	for _, i := range idx {
 		chk := c.checks[i]
 		regions, q, dl, dp := meta(c.rounds[i], deadline, dispatchedAt)
-		out = append(out, &kapb.ResultEntry{
+		out = append(out, Outgoing{Traceparent: c.rounds[i].Traceparent, Entry: &kapb.ResultEntry{
 			Result: &kapb.CheckResult{
 				RoundId: chk.GetRoundId(), MonitorId: chk.GetMonitorId(), Region: c.region, ProbeId: probeID,
 				StartedAtMs: dp, Ok: false, ErrorClass: ErrorProbeUnavailable, ErrorDetail: detail,
@@ -297,18 +303,18 @@ func (d *Dispatcher) unavailableEntries(c *call, idx []int, dispatchedAt, deadli
 			},
 			ExpectedRegions: regions, Quorum: q, DeadlineMs: dl,
 			Source: kapb.ResultEntry_SOURCE_PROBE_UNAVAILABLE, DispatchedAtMs: dp,
-		})
+		}})
 	}
 	return out
 }
 
-func (d *Dispatcher) receive(entries []*kapb.ResultEntry) {
+func (d *Dispatcher) receive(entries []Outgoing) {
 	if len(entries) == 0 || d.Sink == nil {
 		return
 	}
-	d.Sink.Receive(func(receivedAtMs int64) []*kapb.ResultEntry {
+	d.Sink.Receive(func(receivedAtMs int64) []Outgoing {
 		for _, e := range entries {
-			e.ReceivedAtMs = receivedAtMs
+			e.Entry.ReceivedAtMs = receivedAtMs
 		}
 		return entries
 	})

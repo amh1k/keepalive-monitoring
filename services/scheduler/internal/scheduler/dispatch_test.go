@@ -22,12 +22,16 @@ var testSecret = []byte("test-secret")
 type sink struct {
 	mu      sync.Mutex
 	entries []*kapb.ResultEntry
+	tps     []string
 }
 
-func (s *sink) Receive(build func(int64) []*kapb.ResultEntry) {
+func (s *sink) Receive(build func(int64) []Outgoing) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries = append(s.entries, build(time.Now().UnixMilli())...)
+	for _, o := range build(time.Now().UnixMilli()) {
+		s.entries = append(s.entries, o.Entry)
+		s.tps = append(s.tps, o.Traceparent)
+	}
 }
 
 func (s *sink) all() []*kapb.ResultEntry {
@@ -140,6 +144,7 @@ func TestEntriesCarryRoundMetadata(t *testing.T) {
 	d, s := setup(t, &fakeProbe{region: "fra"}, &fakeProbe{region: "iad"})
 	rs := rounds(1, "fra", "iad", "sin")
 	rs[0].Monitor.Quorum = ptr(int16(1))
+	rs[0].Traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 	now := time.Now()
 	dl := TickDeadline(now)
 	d.Dispatch(context.Background(), rs, now, dl)
@@ -165,6 +170,13 @@ func TestEntriesCarryRoundMetadata(t *testing.T) {
 	}
 	if probes != 2 {
 		t.Fatalf("%d PROBE entries", probes)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, tp := range s.tps {
+		if tp != rs[0].Traceparent {
+			t.Fatalf("traceparent %q, want the round's", tp)
+		}
 	}
 }
 

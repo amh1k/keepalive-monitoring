@@ -1281,11 +1281,11 @@ The queries that matter, and the index or key each one relies on.
 
 ```sql
 SELECT id, type, target, method, headers_enc, enc_key_id, body, expect_status, keyword, keyword_mode,
-       follow_redirects, timeout_ms, interval_s, regions, quorum, config_version
+       follow_redirects, max_latency_ms, timeout_ms, interval_s, regions, quorum, config_version
 FROM monitors
-WHERE paused_at IS NULL AND deleted_at IS NULL;
+WHERE paused_at IS NULL AND deleted_at IS NULL AND type IN ('HTTP', 'KEYWORD');
 ```
-A sequential scan of at most ~10,000 rows, once per leader election. Afterwards the scheduler only reloads single monitors named in `ka:events:monitor`, by primary key.
+A sequential scan of at most ~10,000 rows, once per leader election and once per 5-minute re-sync. `max_latency_ms` is selected because the probe decides `LATENCY_EXCEEDED` from `CheckSpec.max_latency_ms`. The `type` filter keeps the types the scheduler can check (TCP, TLS and heartbeats come later). Between re-syncs the scheduler reloads single monitors named in `ka:events:monitor` with the same query plus `AND id = $1`, by primary key.
 
 ### 5.2 Evaluator: one batch of stream entries, one transaction
 

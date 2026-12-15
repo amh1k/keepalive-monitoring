@@ -1,0 +1,244 @@
+package scheduler
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
+	"github.com/amh1k/keepalive-monitoring/pkg/pipeline"
+	"github.com/amh1k/keepalive-monitoring/pkg/secrets"
+)
+
+// DefaultTick is the dispatch tick when KA_TICK is unset.
+const DefaultTick = 20 * time.Second
+
+// Config configures the leader's loop. Zero values take the defaults.
+type Config struct {
+	Tick    time.Duration // default 20 s
+	Resync  time.Duration // default 5 min
+	CatchUp time.Duration // default Tick + 5 s (D8)
+	Probes  map[string]Probe
+	Stream  string // default pipeline.ResultsStream
+	Events  string // default pipeline.MonitorEvents
+	Keys    *secrets.KeyRing
+}
+
+// Service is the scheduler's leader work.
+type Service struct {
+	cfg    Config
+	store  *Store
+	rdb    redis.UniversalClient
+	client *http.Client
+	log    *slog.Logger
+}
+
+// NewService returns a service; run Lead while holding the scheduler lock.
+func NewService(cfg Config, store *Store, rdb redis.UniversalClient, client *http.Client, log *slog.Logger) *Service {
+	if cfg.Tick <= 0 {
+		cfg.Tick = DefaultTick
+	}
+	if cfg.Resync <= 0 {
+		cfg.Resync = 5 * time.Minute
+	}
+	if cfg.CatchUp <= 0 {
+		cfg.CatchUp = cfg.Tick + 5*time.Second
+	}
+	if cfg.Stream == "" {
+		cfg.Stream = pipeline.ResultsStream
+	}
+	if cfg.Events == "" {
+		cfg.Events = pipeline.MonitorEvents
+	}
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return &Service{cfg: cfg, store: store, rdb: rdb, client: client, log: log}
+}
+
+// leaderRun is the state of one Lead call; only Lead's goroutine touches it.
+type leaderRun struct {
+	*Service
+	ctx      context.Context
+	schedule *Schedule
+	disp     *Dispatcher
+	wg       sync.WaitGroup
+}
+
+// Lead runs while this replica holds the lock: load monitors, subscribe to events, dispatch on every
+// tick, publish. When ctx is done it returns and drops in-flight work; the next leader re-sends it (D8).
+func (s *Service) Lead(ctx context.Context) {
+	pub := NewPublisher(s.rdb, PublisherConfig{Stream: s.cfg.Stream}, s.log)
+	r := &leaderRun{
+		Service:  s,
+		ctx:      ctx,
+		schedule: NewSchedule(),
+		disp:     &Dispatcher{Probes: s.cfg.Probes, Client: s.client, Sink: pub, Log: s.log},
+	}
+	defer r.wg.Wait()
+	r.wg.Go(func() { pub.Run(ctx) })
+
+	// Subscribe before loading, so no change between the load and the subscription is missed.
+	sub := s.rdb.Subscribe(ctx, s.cfg.Events)
+	defer sub.Close()
+	events := sub.Channel()
+
+	if !r.loadAll() {
+		return
+	}
+	resync := time.NewTicker(s.cfg.Resync)
+	defer resync.Stop()
+	tick := time.NewTimer(time.Until(nextTick(time.Now(), s.cfg.Tick)))
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			now := time.Now()
+			r.dispatchDue(now)
+			tick.Reset(time.Until(nextTick(now, s.cfg.Tick)))
+		case msg, ok := <-events:
+			if !ok {
+				return
+			}
+			r.onEvent(msg.Payload)
+		case <-resync.C:
+			r.resync()
+		}
+	}
+}
+
+func nextTick(now time.Time, tick time.Duration) time.Time { return now.Truncate(tick).Add(tick) }
+
+// loadAll loads every monitor, retrying each second until it works or ctx is done.
+func (r *leaderRun) loadAll() bool {
+	for {
+		ms, err := r.store.LoadMonitors(r.ctx)
+		if err == nil {
+			now := time.Now()
+			for _, m := range ms {
+				r.schedule.Upsert(m, FirstRun(now, m, r.cfg.CatchUp))
+			}
+			r.log.Info("loaded monitors", "count", len(ms))
+			return true
+		}
+		if r.ctx.Err() != nil {
+			return false
+		}
+		r.log.Warn("loading monitors failed, retrying", "err", err)
+		select {
+		case <-r.ctx.Done():
+			return false
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (r *leaderRun) dispatchDue(now time.Time) {
+	var rounds []Round
+	for _, d := range r.schedule.PopDue(now) {
+		if rd, ok := r.round(d.Monitor, d.ScheduledAt); ok {
+			rounds = append(rounds, rd)
+		}
+	}
+	r.dispatch(rounds, now, TickDeadline(now))
+}
+
+func (r *leaderRun) round(m Monitor, at time.Time) (Round, bool) {
+	spec, err := BuildSpec(m, r.cfg.Keys)
+	if err != nil {
+		r.log.Error("cannot build the check, skipping it", "monitor_id", m.ID, "err", err)
+		return Round{}, false
+	}
+	return Round{Monitor: m, ScheduledAt: at, Spec: spec, Traceparent: pipeline.NewTraceparent()}, true
+}
+
+func (r *leaderRun) dispatch(rounds []Round, now, deadline time.Time) {
+	if len(rounds) == 0 {
+		return
+	}
+	r.wg.Go(func() { r.disp.Dispatch(r.ctx, rounds, now, deadline) })
+}
+
+// nextSlot is the monitor's first slot after now.
+func nextSlot(now time.Time, m Monitor) time.Time {
+	iv := m.Interval()
+	return SlotAtOrBefore(now, iv, Jitter(m.ID, iv)).Add(iv)
+}
+
+// onEvent applies one ka:events:monitor message (protobuf JSON MonitorEvent).
+func (r *leaderRun) onEvent(payload string) {
+	ev := &kapb.MonitorEvent{}
+	if err := kapb.UnmarshalJSON([]byte(payload), ev); err != nil || ev.GetMonitorId() == "" {
+		r.log.Warn("ignoring a malformed monitor event", "err", err)
+		return
+	}
+	id := ev.GetMonitorId()
+	m, found, err := r.store.LoadMonitor(r.ctx, id)
+	if err != nil {
+		r.log.Warn("reloading a monitor failed; the re-sync will repair it", "monitor_id", id, "err", err)
+		return
+	}
+	if !found {
+		r.schedule.Remove(id)
+		return
+	}
+	old, known := r.schedule.Get(id)
+	if known && old.ConfigVersion == m.ConfigVersion {
+		return
+	}
+	now := time.Now()
+	if !known && ev.GetOp() == kapb.MonitorEvent_OP_CREATED {
+		// Fast lane: the first check of a new monitor goes out at once.
+		at := time.UnixMilli(now.UnixMilli())
+		if rd, ok := r.round(m, at); ok {
+			r.dispatch([]Round{rd}, now, FastLaneDeadline(now, time.Duration(m.TimeoutMs)*time.Millisecond))
+		}
+	}
+	r.upsertChanged(m, now)
+}
+
+// upsertChanged stores a changed monitor. With the same interval it keeps its next run, so a slot
+// that is due but not yet dispatched still goes out; otherwise it moves to its first slot after now.
+func (r *leaderRun) upsertChanged(m Monitor, now time.Time) {
+	if it, ok := r.schedule.byID[m.ID]; ok && it.m.IntervalS == m.IntervalS {
+		r.schedule.Upsert(m, it.next)
+		return
+	}
+	r.schedule.Upsert(m, nextSlot(now, m))
+}
+
+// resync reloads every monitor and applies the difference by (id, config_version) (D9).
+func (r *leaderRun) resync() {
+	ms, err := r.store.LoadMonitors(r.ctx)
+	if err != nil {
+		r.log.Warn("re-sync failed", "err", err)
+		return
+	}
+	now := time.Now()
+	live := make(map[string]struct{}, len(ms))
+	for _, m := range ms {
+		live[m.ID] = struct{}{}
+		if old, ok := r.schedule.Get(m.ID); ok && old.ConfigVersion == m.ConfigVersion {
+			continue
+		}
+		r.upsertChanged(m, now)
+	}
+	var gone []string
+	for id := range r.schedule.byID {
+		if _, ok := live[id]; !ok {
+			gone = append(gone, id)
+		}
+	}
+	for _, id := range gone {
+		r.schedule.Remove(id)
+	}
+}
