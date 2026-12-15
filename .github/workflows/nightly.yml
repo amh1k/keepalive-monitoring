@@ -1,0 +1,28 @@
+# Nightly browser check against production (M3 plan, Task 10; spec 5.3).
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Browser tests against production
+        env:
+          KA_BROWSER_BASE_URL: https://v2.${{ vars.KA_DOMAIN }}
+          KA_BROWSER_TARGET: https://example.com/
+        run: npm run test:browser

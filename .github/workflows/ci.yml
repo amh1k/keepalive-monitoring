@@ -185,3 +185,15 @@ jobs:
       - name: Stack logs
         if: failure()
         run: docker compose -f infra/compose/docker-compose.dev.yml --profile stack logs --no-color
+
+  infra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: promtool check rules
+        run: docker run --rm -v "$PWD/infra/observability:/w" --entrypoint promtool prom/prometheus:v3.17.0 check rules /w/alerts.yaml
+      - name: promtool test rules
+        run: docker run --rm -v "$PWD/infra/observability:/w" --entrypoint promtool prom/prometheus:v3.17.0 test rules /w/alerts.test.yaml
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color

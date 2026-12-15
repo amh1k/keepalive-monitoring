@@ -1,0 +1,8 @@
+# actionlint 1.7.12 does not know GitHub's `concurrency.queue` key yet; ignore only that finding.
+paths:
+  .github/workflows/claude.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/claude-review.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
