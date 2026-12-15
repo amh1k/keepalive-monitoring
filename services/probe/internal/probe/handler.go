@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/amh1k/keepalive-monitoring/pkg/checks"
 	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
+	"github.com/amh1k/keepalive-monitoring/pkg/pipeline"
 	"github.com/amh1k/keepalive-monitoring/pkg/probeauth"
 )
 
@@ -36,6 +38,19 @@ type Config struct {
 	Workers                          int      // default 50
 	Now                              func() time.Time
 	Checks                           checks.Options // tests set Lookup and RootCAs; Guard, UserAgent and Region come from the fields above
+	Log                              *slog.Logger   // nil = no logs
+}
+
+type traceparentKey struct{}
+
+// WithTraceparent returns ctx carrying the batch's W3C traceparent, for the batch log line.
+func WithTraceparent(ctx context.Context, tp string) context.Context {
+	return context.WithValue(ctx, traceparentKey{}, tp)
+}
+
+func traceparentFrom(ctx context.Context) string {
+	tp, _ := ctx.Value(traceparentKey{}).(string)
+	return tp
 }
 
 // Handler verifies and runs check batches.
@@ -51,6 +66,9 @@ func NewHandler(cfg Config) *Handler {
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.Log == nil {
+		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 	cfg.Checks.Guard = checks.NewGuard(cfg.Allow)
 	cfg.Checks.UserAgent = "KeepaliveBot/2 (+" + cfg.BotURL + ")"
@@ -74,6 +92,7 @@ func (h *Handler) Handle(ctx context.Context, timestamp, signature string, body 
 	}
 
 	coldStart := !h.warmed.Swap(true)
+	start := h.cfg.Now()
 
 	healthCh := make(chan kapb.ProbeHealth, 1)
 	go func() { healthCh <- h.canaryHealth(ctx) }()
@@ -94,11 +113,15 @@ func (h *Handler) Handle(ctx context.Context, timestamp, signature string, body 
 	}
 	wg.Wait()
 
+	health := <-healthCh
+	h.cfg.Log.Info("batch", "batch_id", batch.GetBatchId(), "region", h.cfg.Region, "checks", len(results),
+		"ms", h.cfg.Now().Sub(start).Milliseconds(), "health", health.String(), "cold_start", coldStart,
+		"trace_id", pipeline.TraceID(traceparentFrom(ctx)))
 	out, err := proto.Marshal(&kapb.CheckBatchResult{
 		BatchId:        batch.GetBatchId(),
 		Region:         h.cfg.Region,
 		ProbeVersion:   h.cfg.Version,
-		Health:         <-healthCh,
+		Health:         health,
 		ProbeColdStart: coldStart,
 		Results:        results,
 	})
@@ -176,7 +199,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	status, out := h.Handle(r.Context(), r.Header.Get(probeauth.HeaderTimestamp), r.Header.Get(probeauth.HeaderSignature), body)
+	ctx := WithTraceparent(r.Context(), r.Header.Get("traceparent"))
+	status, out := h.Handle(ctx, r.Header.Get(probeauth.HeaderTimestamp), r.Header.Get(probeauth.HeaderSignature), body)
 	if status == http.StatusOK {
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Length", strconv.Itoa(len(out)))

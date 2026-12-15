@@ -308,3 +308,13 @@ func TestRestoreIgnoresRegionsTheRoundDidNotExpect(t *testing.T) {
 		t.Fatal("the unexpected region is still settled")
 	}
 }
+
+func TestAssemblerTracksLastReceived(t *testing.T) {
+	a := NewAssembler()
+	a.Add(vote("m", 0, "fra", true, 10))
+	a.Add(vote("m", 0, "iad", true, 30))
+	ad := a.Add(vote("m", 0, "sin", true, 20))
+	if ad.Round.LastReceivedAtMs != 30 || ad.Round.Reason != ReasonAllReported {
+		t.Fatalf("LastReceivedAtMs = %d, reason %q", ad.Round.LastReceivedAtMs, ad.Round.Reason)
+	}
+}

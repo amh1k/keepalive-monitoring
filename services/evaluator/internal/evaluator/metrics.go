@@ -1,0 +1,85 @@
+package evaluator
+
+import (
+	"context"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/amh1k/keepalive-monitoring/pkg/telemetry"
+)
+
+// Metrics holds the evaluator's instruments (spec 10.1, D42). All methods are nil-receiver safe.
+type Metrics struct {
+	processed     metric.Int64Counter
+	verdicts      metric.Int64Counter
+	toVerdict     metric.Float64Histogram
+	publishErrors metric.Int64Counter
+	deadLetters   metric.Int64Counter
+}
+
+// NewMetrics creates the evaluator's instruments on m.
+func NewMetrics(m metric.Meter) (*Metrics, error) {
+	var out Metrics
+	var err error
+	if out.processed, err = m.Int64Counter("results_processed_total",
+		metric.WithDescription("results committed to Postgres")); err != nil {
+		return nil, err
+	}
+	if out.verdicts, err = m.Int64Counter("round_verdicts_total",
+		metric.WithDescription("rounds closed, by verdict")); err != nil {
+		return nil, err
+	}
+	if out.toVerdict, err = m.Float64Histogram("result_to_verdict_ms",
+		metric.WithExplicitBucketBoundaries(telemetry.MsBuckets...),
+		metric.WithDescription("commit time minus the newest received_at of a round closed ALL_REPORTED")); err != nil {
+		return nil, err
+	}
+	if out.publishErrors, err = m.Int64Counter("redis_publish_errors_total",
+		metric.WithDescription("failed PUBLISH calls")); err != nil {
+		return nil, err
+	}
+	if out.deadLetters, err = m.Int64Counter("dead_letter_total",
+		metric.WithDescription("stream entries moved to the dead letter stream")); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Committed records a committed batch: results_processed_total, round_verdicts_total{verdict}
+// and, for rounds closed ALL_REPORTED that were assembled live, result_to_verdict_ms (D42).
+func (m *Metrics) Committed(now time.Time, results int, applied []Applied) {
+	if m == nil {
+		return
+	}
+	ctx := context.Background()
+	if results > 0 {
+		m.processed.Add(ctx, int64(results))
+	}
+	for _, a := range applied {
+		r := a.Round
+		m.verdicts.Add(ctx, 1, metric.WithAttributes(attribute.String("verdict", string(r.Verdict))))
+		if r.Reason == ReasonAllReported && r.LastReceivedAtMs > 0 {
+			m.toVerdict.Record(ctx, float64(now.UnixMilli()-r.LastReceivedAtMs))
+		}
+	}
+}
+
+var liveChannel = attribute.String("channel", "ka:live")
+
+// PublishFailed records redis_publish_errors_total{channel="ka:live"}.
+func (m *Metrics) PublishFailed() {
+	if m == nil {
+		return
+	}
+	m.publishErrors.Add(context.Background(), 1, metric.WithAttributes(liveChannel))
+}
+
+// DeadLettered records dead_letter_total.
+func (m *Metrics) DeadLettered() {
+	if m == nil {
+		return
+	}
+	m.deadLetters.Add(context.Background(), 1)
+}

@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
+	"github.com/amh1k/keepalive-monitoring/pkg/pipeline"
 	"github.com/amh1k/keepalive-monitoring/pkg/probeauth"
 )
 
@@ -78,6 +79,9 @@ type Dispatcher struct {
 	Sink   Sink
 	Now    func() time.Time
 	Log    *slog.Logger
+	// Report is called once per call, after its entries reach the Sink; nil = ignored. It must
+	// not block.
+	Report func(CallReport)
 
 	mu        sync.Mutex
 	lastProbe map[string]string // region → last probe_id seen
@@ -178,34 +182,69 @@ func callTimeout(checks []*kapb.CheckRequest) time.Duration {
 }
 
 func (d *Dispatcher) run(ctx context.Context, c *call, dispatchedAt, deadline time.Time) {
+	rep := CallReport{Region: c.region, BatchID: newBatchID(), Checks: len(c.checks), Outcome: OutcomeUnavailable}
+	start := d.now()
 	probe, ok := d.Probes[c.region]
 	if !ok {
 		d.log().Warn("no probe for region", "region", c.region)
-		d.unavailable(c, dispatchedAt, deadline, "no probe configured for region")
+		rep.Detail = "no probe configured for region"
+		d.unavailable(c, dispatchedAt, deadline, rep.Detail)
+		d.report(c, rep, start)
 		return
 	}
 	timeout := callTimeout(c.checks)
-	res, err := d.send(ctx, probe, c, timeout)
+	res, err := d.send(ctx, probe, c, rep.BatchID, timeout)
 	if err != nil && ctx.Err() == nil && !d.now().Add(timeout).After(deadline) {
-		d.log().Warn("probe call failed, retrying", "region", c.region, "err", err)
-		res, err = d.send(ctx, probe, c, timeout)
+		d.log().Warn("probe call failed, retrying", "region", c.region, "batch_id", rep.BatchID, "err", err)
+		res, err = d.send(ctx, probe, c, rep.BatchID, timeout)
 	}
 	if ctx.Err() != nil {
 		return // leadership ended: the next leader re-sends these slots (D8)
 	}
 	if err != nil {
 		d.log().Warn("probe unavailable", "region", c.region, "checks", len(c.checks), "err", err)
-		d.unavailable(c, dispatchedAt, deadline, err.Error())
+		rep.Detail = err.Error()
+		d.unavailable(c, dispatchedAt, deadline, rep.Detail)
+		d.report(c, rep, start)
 		return
 	}
+	rep.Outcome, rep.Version, rep.Health, rep.ColdStart = OutcomeOK, res.GetProbeVersion(), res.GetHealth(), res.GetProbeColdStart()
+	rep.Results = res.GetResults()
+	for _, r := range rep.Results {
+		if r.GetProbeId() != "" {
+			rep.ProbeID = r.GetProbeId()
+			break
+		}
+	}
 	d.deliver(c, res, dispatchedAt, deadline)
+	d.report(c, rep, start)
 }
 
-func (d *Dispatcher) send(ctx context.Context, probe Probe, c *call, timeout time.Duration) (*kapb.CheckBatchResult, error) {
+// report logs the call and hands it to Report.
+func (d *Dispatcher) report(c *call, rep CallReport, start time.Time) {
+	rep.At = d.now()
+	rep.Duration = rep.At.Sub(start)
+	if rep.ProbeID == "" {
+		d.mu.Lock()
+		rep.ProbeID = d.lastProbe[c.region]
+		d.mu.Unlock()
+	}
+	traceID := ""
+	if len(c.rounds) > 0 {
+		traceID = pipeline.TraceID(c.rounds[0].Traceparent)
+	}
+	d.log().Info("probe call", "region", rep.Region, "batch_id", rep.BatchID, "checks", rep.Checks,
+		"outcome", rep.Outcome, "ms", rep.Duration.Milliseconds(), "trace_id", traceID)
+	if d.Report != nil {
+		d.Report(rep)
+	}
+}
+
+func (d *Dispatcher) send(ctx context.Context, probe Probe, c *call, batchID string, timeout time.Duration) (*kapb.CheckBatchResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	sentAt := d.now().UnixMilli()
-	body, err := proto.Marshal(&kapb.CheckBatch{BatchId: newBatchID(), Region: c.region, SentAtMs: sentAt, Checks: c.checks})
+	body, err := proto.Marshal(&kapb.CheckBatch{BatchId: batchID, Region: c.region, SentAtMs: sentAt, Checks: c.checks})
 	if err != nil {
 		return nil, err
 	}

@@ -26,6 +26,7 @@ type Config struct {
 	Stream  string // default pipeline.ResultsStream
 	Events  string // default pipeline.MonitorEvents
 	Keys    *secrets.KeyRing
+	Metrics *Metrics // nil = no metrics
 }
 
 // Service is the scheduler's leader work.
@@ -75,12 +76,12 @@ type leaderRun struct {
 // Lead runs while this replica holds the lock: load monitors, subscribe to events, dispatch on every
 // tick, publish. When ctx is done it returns and drops in-flight work; the next leader re-sends it (D8).
 func (s *Service) Lead(ctx context.Context) {
-	pub := NewPublisher(s.rdb, PublisherConfig{Stream: s.cfg.Stream}, s.log)
+	pub := NewPublisher(s.rdb, PublisherConfig{Stream: s.cfg.Stream, OnDrop: s.cfg.Metrics.Dropped}, s.log)
 	r := &leaderRun{
 		Service:  s,
 		ctx:      ctx,
 		schedule: NewSchedule(),
-		disp:     &Dispatcher{Probes: s.cfg.Probes, Client: s.client, Sink: pub, Log: s.log},
+		disp:     &Dispatcher{Probes: s.cfg.Probes, Client: s.client, Sink: pub, Log: s.log, Report: s.cfg.Metrics.Call},
 	}
 	defer r.wg.Wait()
 	r.wg.Go(func() { pub.Run(ctx) })
@@ -98,7 +99,8 @@ func (s *Service) Lead(ctx context.Context) {
 	r.dispatchDue(time.Now())
 	resync := time.NewTicker(s.cfg.Resync)
 	defer resync.Stop()
-	tick := time.NewTimer(time.Until(nextTick(time.Now(), s.cfg.Tick)))
+	nominal := nextTick(time.Now(), s.cfg.Tick)
+	tick := time.NewTimer(time.Until(nominal))
 	defer tick.Stop()
 	for {
 		select {
@@ -106,8 +108,9 @@ func (s *Service) Lead(ctx context.Context) {
 			return
 		case <-tick.C:
 			now := time.Now()
-			r.dispatchDue(now)
-			tick.Reset(time.Until(nextTick(now, s.cfg.Tick)))
+			r.onTick(now, nominal)
+			nominal = nextTick(now, s.cfg.Tick)
+			tick.Reset(time.Until(nominal))
 		case msg, ok := <-events:
 			if !ok {
 				return
@@ -145,23 +148,29 @@ func (r *leaderRun) loadAll() bool {
 	}
 }
 
+// onTick records how late the tick fired against its nominal time, then dispatches what is due.
+func (r *leaderRun) onTick(now, nominal time.Time) {
+	r.cfg.Metrics.Drift(now.Sub(nominal))
+	r.dispatchDue(now)
+}
+
 func (r *leaderRun) dispatchDue(now time.Time) {
 	var rounds []Round
 	for _, d := range r.schedule.PopDue(now) {
-		if rd, ok := r.round(d.Monitor, d.ScheduledAt); ok {
+		if rd, ok := r.round(d.Monitor, d.ScheduledAt, pipeline.NewTraceparent()); ok {
 			rounds = append(rounds, rd)
 		}
 	}
 	r.dispatch(rounds, now, TickDeadline(now))
 }
 
-func (r *leaderRun) round(m Monitor, at time.Time) (Round, bool) {
+func (r *leaderRun) round(m Monitor, at time.Time, traceparent string) (Round, bool) {
 	spec, err := BuildSpec(m, r.cfg.Keys)
 	if err != nil {
 		r.log.Error("cannot build the check, skipping it", "monitor_id", m.ID, "err", err)
 		return Round{}, false
 	}
-	return Round{Monitor: m, ScheduledAt: at, Spec: spec, Traceparent: pipeline.NewTraceparent()}, true
+	return Round{Monitor: m, ScheduledAt: at, Spec: spec, Traceparent: traceparent}, true
 }
 
 func (r *leaderRun) dispatch(rounds []Round, now, deadline time.Time) {
@@ -201,12 +210,21 @@ func (r *leaderRun) onEvent(payload string) {
 	now := time.Now()
 	if !known && ev.GetOp() == kapb.MonitorEvent_OP_CREATED {
 		// Fast lane: the first check of a new monitor goes out at once.
-		at := time.UnixMilli(now.UnixMilli())
-		if rd, ok := r.round(m, at); ok {
+		if rd, ok := r.fastLaneRound(m, ev, now); ok {
 			r.dispatch([]Round{rd}, now, FastLaneDeadline(now, time.Duration(m.TimeoutMs)*time.Millisecond))
 		}
 	}
 	r.upsertChanged(m, now)
+}
+
+// fastLaneRound is a new monitor's first round. It keeps the event's traceparent, so the API
+// request that created the monitor and its first results share one trace id (D40).
+func (r *leaderRun) fastLaneRound(m Monitor, ev *kapb.MonitorEvent, now time.Time) (Round, bool) {
+	tp := ev.GetTraceparent()
+	if !pipeline.ValidTraceparent(tp) {
+		tp = pipeline.NewTraceparent()
+	}
+	return r.round(m, time.UnixMilli(now.UnixMilli()), tp)
 }
 
 // upsertChanged stores a changed monitor. With the same interval it keeps its next run, so a slot
