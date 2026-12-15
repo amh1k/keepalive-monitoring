@@ -76,7 +76,7 @@ services:
       REDIS_URL: redis://redis:6379
       KA_JWT_SECRET: dev-only-jwt-secret-0123456789abcdef0123456789
       KA_ENC_KEYS: *enc_keys
-      KA_WEB_ORIGIN: http://localhost:5173
+      KA_WEB_ORIGIN: "http://localhost:5173,http://localhost:4173"
       KA_COOKIE_SECURE: "false"
       KA_SSRF_ALLOW_CIDRS: 10.213.99.0/24
     networks: [default, targets]
