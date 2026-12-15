@@ -1,0 +1,261 @@
+package scheduler
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
+	"github.com/amh1k/keepalive-monitoring/pkg/probeauth"
+)
+
+var testSecret = []byte("test-secret")
+
+type sink struct {
+	mu      sync.Mutex
+	entries []*kapb.ResultEntry
+}
+
+func (s *sink) Receive(build func(int64) []*kapb.ResultEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries = append(s.entries, build(time.Now().UnixMilli())...)
+}
+
+func (s *sink) all() []*kapb.ResultEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*kapb.ResultEntry(nil), s.entries...)
+}
+
+type fakeProbe struct {
+	region  string
+	delay   time.Duration
+	fail    int32 // answer 502 to this many calls first
+	calls   atomic.Int32
+	mu      sync.Mutex
+	batches []*kapb.CheckBatch
+}
+
+func (p *fakeProbe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	n := p.calls.Add(1)
+	body, _ := io.ReadAll(r.Body)
+	sentAt, err := probeauth.Verify(testSecret, r.Header.Get(probeauth.HeaderTimestamp), r.Header.Get(probeauth.HeaderSignature), body, time.Now())
+	if err != nil || r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/x-protobuf" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	b := &kapb.CheckBatch{}
+	if proto.Unmarshal(body, b) != nil || b.GetSentAtMs() != sentAt || b.GetRegion() != p.region {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	p.mu.Lock()
+	p.batches = append(p.batches, b)
+	p.mu.Unlock()
+	if n <= p.fail {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	time.Sleep(p.delay)
+	res := &kapb.CheckBatchResult{BatchId: b.GetBatchId(), Region: p.region, Health: kapb.ProbeHealth_PROBE_HEALTH_HEALTHY}
+	for _, c := range b.GetChecks() {
+		res.Results = append(res.Results, &kapb.CheckResult{
+			RoundId: c.GetRoundId(), MonitorId: c.GetMonitorId(), Region: p.region, ProbeId: "aws:" + p.region,
+			StartedAtMs: time.Now().UnixMilli(), Ok: true, StatusCode: 200, ScheduledAtMs: c.GetScheduledAtMs(),
+		})
+	}
+	out, _ := proto.Marshal(res)
+	w.Header().Set("Content-Type", "application/x-protobuf")
+	_, _ = w.Write(out)
+}
+
+func setup(t *testing.T, probes ...*fakeProbe) (*Dispatcher, *sink) {
+	t.Helper()
+	s := &sink{}
+	d := &Dispatcher{Probes: map[string]Probe{}, Client: &http.Client{}, Sink: s, Now: time.Now}
+	for _, p := range probes {
+		srv := httptest.NewServer(p)
+		t.Cleanup(srv.Close)
+		d.Probes[p.region] = Probe{Region: p.region, URL: srv.URL, Secret: testSecret}
+	}
+	return d, s
+}
+
+func rounds(n int, regions ...string) []Round {
+	now := time.Now().Truncate(time.Second)
+	out := make([]Round, n)
+	for i := range out {
+		m := Monitor{ID: fmt.Sprintf("m%d", i), Type: "HTTP", Target: "https://example.com", Method: "GET", TimeoutMs: 1000, IntervalS: 60, Regions: regions}
+		spec, _ := BuildSpec(m, nil)
+		out[i] = Round{Monitor: m, ScheduledAt: now, Spec: spec}
+	}
+	return out
+}
+
+func TestSplitsCallsAt50(t *testing.T) {
+	p := &fakeProbe{region: "fra"}
+	d, s := setup(t, p)
+	now := time.Now()
+	d.Dispatch(context.Background(), rounds(120, "fra"), now, TickDeadline(now))
+	var sizes []int
+	for _, b := range p.batches {
+		sizes = append(sizes, len(b.GetChecks()))
+	}
+	if len(sizes) != 3 || sizes[0]+sizes[1]+sizes[2] != 120 || max(sizes[0], sizes[1], sizes[2]) != 50 || min(sizes[0], sizes[1], sizes[2]) != 20 {
+		t.Fatalf("call sizes %v", sizes)
+	}
+	if len(s.all()) != 120 {
+		t.Fatalf("%d entries", len(s.all()))
+	}
+}
+
+func TestCallsAreSignedAndParallel(t *testing.T) {
+	ps := []*fakeProbe{{region: "fra", delay: 300 * time.Millisecond}, {region: "iad", delay: 300 * time.Millisecond}, {region: "sin", delay: 300 * time.Millisecond}}
+	d, s := setup(t, ps...)
+	start := time.Now()
+	d.Dispatch(context.Background(), rounds(2, "fra", "iad", "sin"), start, TickDeadline(start))
+	if el := time.Since(start); el >= 600*time.Millisecond {
+		t.Fatalf("took %v", el)
+	}
+	for _, e := range s.all() {
+		if e.GetSource() != kapb.ResultEntry_SOURCE_PROBE {
+			t.Fatalf("not signed correctly: %v", e)
+		}
+	}
+	if len(s.all()) != 6 {
+		t.Fatalf("%d entries", len(s.all()))
+	}
+}
+
+func TestEntriesCarryRoundMetadata(t *testing.T) {
+	d, s := setup(t, &fakeProbe{region: "fra"}, &fakeProbe{region: "iad"})
+	rs := rounds(1, "fra", "iad", "sin")
+	rs[0].Monitor.Quorum = ptr(int16(1))
+	now := time.Now()
+	dl := TickDeadline(now)
+	d.Dispatch(context.Background(), rs, now, dl)
+	es := s.all()
+	if len(es) != 3 {
+		t.Fatalf("%d entries", len(es))
+	}
+	probes := 0
+	for _, e := range es {
+		if len(e.GetExpectedRegions()) != 3 || e.GetQuorum() != 1 || e.GetDeadlineMs() != dl.UnixMilli() ||
+			e.GetDispatchedAtMs() != now.UnixMilli() || e.GetReceivedAtMs() < now.UnixMilli() {
+			t.Fatalf("metadata: %v", e)
+		}
+		if e.GetResult().GetRoundId() != RoundID("m0", rs[0].ScheduledAt) {
+			t.Fatalf("round id %q", e.GetResult().GetRoundId())
+		}
+		if e.GetSource() == kapb.ResultEntry_SOURCE_PROBE {
+			probes++
+			if e.GetProbeHealth() != kapb.ProbeHealth_PROBE_HEALTH_HEALTHY {
+				t.Fatal("health not copied")
+			}
+		}
+	}
+	if probes != 2 {
+		t.Fatalf("%d PROBE entries", probes)
+	}
+}
+
+func TestRetriesOnceWhenItFitsTheDeadline(t *testing.T) {
+	p := &fakeProbe{region: "fra", fail: 1}
+	d, s := setup(t, p)
+	now := time.Now()
+	d.Dispatch(context.Background(), rounds(2, "fra"), now, TickDeadline(now))
+	if p.calls.Load() != 2 {
+		t.Fatalf("%d calls", p.calls.Load())
+	}
+	for _, e := range s.all() {
+		if e.GetSource() != kapb.ResultEntry_SOURCE_PROBE {
+			t.Fatalf("source %v", e.GetSource())
+		}
+	}
+	if len(s.all()) != 2 {
+		t.Fatalf("%d entries", len(s.all()))
+	}
+}
+
+func TestUnavailableWhenTheRetryCannotFinish(t *testing.T) {
+	p := &fakeProbe{region: "fra", fail: 1}
+	d, s := setup(t, p)
+	rs := rounds(2, "fra")
+	for i := range rs {
+		rs[i].Spec.TimeoutMs = 1000 // call timeout 6 s
+	}
+	now := time.Now()
+	d.Dispatch(context.Background(), rs, now, now.Add(2*time.Second))
+	if p.calls.Load() != 1 {
+		t.Fatalf("%d calls", p.calls.Load())
+	}
+	check := func(wantProbe string) {
+		es := s.all()
+		if len(es) != 2 {
+			t.Fatalf("%d entries", len(es))
+		}
+		for _, e := range es {
+			r := e.GetResult()
+			if e.GetSource() != kapb.ResultEntry_SOURCE_PROBE_UNAVAILABLE || r.GetOk() || r.GetErrorClass() != "PROBE_UNAVAILABLE" ||
+				r.GetStartedAtMs() != now.UnixMilli() || r.GetProbeId() != wantProbe {
+				t.Fatalf("entry %v", e)
+			}
+		}
+		s.mu.Lock()
+		s.entries = nil
+		s.mu.Unlock()
+	}
+	check("unknown:fra")
+
+	// After a successful call, the last probe id seen is used.
+	p.fail = 0
+	d.Dispatch(context.Background(), rs, now, TickDeadline(now))
+	s.mu.Lock()
+	s.entries = nil
+	s.mu.Unlock()
+	p.calls.Store(0)
+	p.fail = 1
+	d.Dispatch(context.Background(), rs, now, now.Add(2*time.Second))
+	check("aws:fra")
+}
+
+func TestRegionWithoutAProbeIsUnavailable(t *testing.T) {
+	d, s := setup(t, &fakeProbe{region: "fra"})
+	now := time.Now()
+	d.Dispatch(context.Background(), rounds(1, "fra", "xyz"), now, TickDeadline(now))
+	var unavailable int
+	for _, e := range s.all() {
+		if e.GetSource() == kapb.ResultEntry_SOURCE_PROBE_UNAVAILABLE {
+			unavailable++
+			if e.GetResult().GetRegion() != "xyz" || e.GetResult().GetProbeId() != "unknown:xyz" {
+				t.Fatalf("entry %v", e)
+			}
+		}
+	}
+	if unavailable != 1 || len(s.all()) != 2 {
+		t.Fatalf("entries %v", s.all())
+	}
+}
+
+func TestCallTimeoutIsTheSlowestCheckPlus5s(t *testing.T) {
+	cs := []*kapb.CheckRequest{{Spec: &kapb.CheckSpec{TimeoutMs: 2000}}, {Spec: &kapb.CheckSpec{TimeoutMs: 9000}}}
+	if got := callTimeout(cs); got != 14*time.Second {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestDeadlines(t *testing.T) {
+	now := time.Now()
+	if TickDeadline(now).Sub(now) != 40*time.Second || FastLaneDeadline(now, 7*time.Second).Sub(now) != 17*time.Second {
+		t.Fatal("deadlines")
+	}
+}
