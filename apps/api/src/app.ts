@@ -13,6 +13,8 @@ import type { Logger } from "./lib/log.js";
 import type { Redis } from "./lib/redis.js";
 import { LiveHub } from "./live/hub.js";
 import { liveRouter } from "./live/routes.js";
+import { monitorsRouter } from "./monitors/routes.js";
+import { regionsRouter } from "./regions/routes.js";
 
 export type Deps = { config: Config; prisma: PrismaClient; redis: Redis; subscriber: Redis; log: Logger };
 
@@ -92,6 +94,8 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
   );
 
   app.use("/api/v2/live", liveRouter(deps, new LiveHub(deps.subscriber, deps.log), opts.heartbeatMs));
+  app.use("/api/v2/regions", regionsRouter(deps));
+  app.use("/api/v2/monitors", monitorsRouter(deps));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
