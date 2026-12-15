@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,12 +52,22 @@ type fakeProbe struct {
 	fail    int32 // answer 502 to this many calls first
 	maxBody int   // answer 413 to bodies larger than this, like the real probe; 0 = no limit
 	calls   atomic.Int32
-	mu      sync.Mutex
-	batches []*kapb.CheckBatch
+	// inflight and maxInflight count requests being served at once.
+	inflight, maxInflight atomic.Int32
+	mu                    sync.Mutex
+	batches               []*kapb.CheckBatch
 }
 
 func (p *fakeProbe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	n := p.calls.Add(1)
+	cur := p.inflight.Add(1)
+	defer p.inflight.Add(-1)
+	for {
+		m := p.maxInflight.Load()
+		if cur <= m || p.maxInflight.CompareAndSwap(m, cur) {
+			break
+		}
+	}
 	body, _ := io.ReadAll(r.Body)
 	if p.maxBody > 0 && len(body) > p.maxBody {
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
@@ -108,7 +119,8 @@ func rounds(n int, regions ...string) []Round {
 	now := time.Now().Truncate(time.Second)
 	out := make([]Round, n)
 	for i := range out {
-		m := Monitor{ID: fmt.Sprintf("m%d", i), Type: "HTTP", Target: "https://example.com", Method: "GET", TimeoutMs: 1000, IntervalS: 60, Regions: regions}
+		// Distinct targets: identical specs would be sent once (D31).
+		m := Monitor{ID: fmt.Sprintf("m%d", i), Type: "HTTP", Target: fmt.Sprintf("https://example.com/%d", i), Method: "GET", TimeoutMs: 1000, IntervalS: 60, Regions: regions}
 		spec, _ := BuildSpec(m, nil)
 		out[i] = Round{Monitor: m, ScheduledAt: now, Spec: spec}
 	}
@@ -147,7 +159,7 @@ func TestSplitsCallsBySize(t *testing.T) {
 			headers[fmt.Sprintf("X-Header-%02d", h)] = strings.Repeat("v", 1024)
 		}
 		spec := &kapb.CheckSpec{
-			Type: kapb.CheckSpec_TYPE_HTTP, Target: "https://example.com/" + strings.Repeat("p", 2000),
+			Type: kapb.CheckSpec_TYPE_HTTP, Target: fmt.Sprintf("https://example.com/%02d", i) + strings.Repeat("p", 2000), // distinct: no dedupe
 			Method: "POST", Headers: headers, Body: bytes.Repeat([]byte("b"), 16<<10), TimeoutMs: 1000,
 			ExpectStatus: []*kapb.StatusRange{{From: 200, To: 399}},
 		}
@@ -381,4 +393,85 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+func TestConcurrencyCapQueuesAndExpires(t *testing.T) {
+	// Far deadline: the two calls queue for the one slot and never overlap.
+	p := &fakeProbe{region: "fra", delay: 300 * time.Millisecond}
+	d, s := setup(t, p)
+	d.Concurrency = 1
+	now := time.Now()
+	d.Dispatch(context.Background(), rounds(100, "fra"), now, TickDeadline(now))
+	if p.calls.Load() != 2 || p.maxInflight.Load() != 1 {
+		t.Fatalf("%d calls, max in flight %d", p.calls.Load(), p.maxInflight.Load())
+	}
+	if len(s.all()) != 100 {
+		t.Fatalf("%d entries", len(s.all()))
+	}
+
+	// A deadline that leaves no room after the first call: the second call is never sent.
+	p2 := &fakeProbe{region: "fra", delay: 300 * time.Millisecond}
+	d2, s2 := setup(t, p2)
+	d2.Concurrency = 1
+	var mu sync.Mutex
+	var reports []CallReport
+	var skipped []string
+	d2.Report = func(r CallReport) { mu.Lock(); reports = append(reports, r); mu.Unlock() }
+	d2.Skipped = func(region, reason string, n int) {
+		mu.Lock()
+		skipped = append(skipped, fmt.Sprintf("%s/%s/%d", region, reason, n))
+		mu.Unlock()
+	}
+	rs := rounds(100, "fra") // timeout 1 s: call timeout 6 s
+	now = time.Now()
+	d2.Dispatch(context.Background(), rs, now, now.Add(6*time.Second+100*time.Millisecond))
+	if p2.calls.Load() != 1 {
+		t.Fatalf("%d calls reached the probe, want 1", p2.calls.Load())
+	}
+	var probe, limited int
+	for _, e := range s2.all() {
+		switch {
+		case e.GetSource() == kapb.ResultEntry_SOURCE_PROBE:
+			probe++
+		case e.GetSource() == kapb.ResultEntry_SOURCE_PROBE_UNAVAILABLE && e.GetResult().GetErrorDetail() == DetailConcurrency &&
+			e.GetResult().GetErrorClass() == ErrorProbeUnavailable && !e.GetResult().GetOk():
+			limited++
+		default:
+			t.Fatalf("entry %v", e)
+		}
+	}
+	if probe != 50 || limited != 50 {
+		t.Fatalf("%d probe entries, %d skipped", probe, limited)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var outcomes []string
+	for _, r := range reports {
+		outcomes = append(outcomes, r.Outcome)
+	}
+	if len(reports) != 2 || !slices.Contains(outcomes, OutcomeSkipped) || !slices.Contains(outcomes, OutcomeOK) {
+		t.Fatalf("report outcomes %v", outcomes)
+	}
+	if len(skipped) != 1 || skipped[0] != "fra/concurrency/50" {
+		t.Fatalf("Skipped calls %v", skipped)
+	}
+}
+
+func TestInFlight(t *testing.T) {
+	p := &fakeProbe{region: "fra", delay: 300 * time.Millisecond}
+	d, _ := setup(t, p)
+	now := time.Now()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.Dispatch(context.Background(), rounds(1, "fra"), now, TickDeadline(now))
+	}()
+	eventually(t, 2*time.Second, "one call in flight", func() bool { return d.InFlight("fra") == 1 })
+	<-done
+	if n := d.InFlight("fra"); n != 0 {
+		t.Fatalf("InFlight after the call = %d", n)
+	}
+	if n := d.InFlight("iad"); n != 0 {
+		t.Fatalf("InFlight of an unused region = %d", n)
+	}
 }

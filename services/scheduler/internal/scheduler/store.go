@@ -67,3 +67,46 @@ func scanMonitor(row pgx.CollectableRow) (Monitor, error) {
 	}
 	return m, nil
 }
+
+const upsertProbeSQL = `
+INSERT INTO probes (id, region, version, health, last_batch_at, last_cold_start_at, updated_at)
+VALUES ($1, $2, $3, $4::probe_health, $5, $6, now())
+ON CONFLICT (id) DO UPDATE SET
+  region             = EXCLUDED.region,
+  version            = EXCLUDED.version,
+  health             = EXCLUDED.health,
+  last_batch_at      = EXCLUDED.last_batch_at,
+  last_cold_start_at = COALESCE(EXCLUDED.last_cold_start_at, probes.last_cold_start_at),
+  updated_at         = now()`
+
+// UpsertProbes writes one probes row per probe (D33).
+func (s *Store) UpsertProbes(ctx context.Context, rows []ProbeRow) error {
+	b := &pgx.Batch{}
+	for _, r := range rows {
+		health := "HEALTHY"
+		if !r.Healthy {
+			health = "UNHEALTHY"
+		}
+		b.Queue(upsertProbeSQL, r.ID, r.Region, r.Version, health, r.LastBatchAt, r.LastColdStartAt)
+	}
+	if err := s.Pool.SendBatch(ctx, b).Close(); err != nil {
+		return fmt.Errorf("upsert probes: %w", err)
+	}
+	return nil
+}
+
+// InsertSystemEvents writes fleet state changes (D33).
+func (s *Store) InsertSystemEvents(ctx context.Context, evs []SystemEvent) error {
+	b := &pgx.Batch{}
+	for _, e := range evs {
+		data := e.Data
+		if data == nil {
+			data = map[string]any{}
+		}
+		b.Queue(`INSERT INTO system_events (at, kind, region, data) VALUES ($1, $2, $3, $4)`, e.At, e.Kind, e.Region, data)
+	}
+	if err := s.Pool.SendBatch(ctx, b).Close(); err != nil {
+		return fmt.Errorf("insert system events: %w", err)
+	}
+	return nil
+}

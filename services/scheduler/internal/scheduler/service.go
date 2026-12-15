@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -27,6 +28,9 @@ type Config struct {
 	Events  string // default pipeline.MonitorEvents
 	Keys    *secrets.KeyRing
 	Metrics *Metrics // nil = no metrics
+	// Concurrency is the most probe calls in flight per region (KA_PROBE_CONCURRENCY, D32);
+	// 0 = DefaultConcurrency.
+	Concurrency int
 }
 
 // Service is the scheduler's leader work.
@@ -36,7 +40,32 @@ type Service struct {
 	rdb    redis.UniversalClient
 	client *http.Client
 	log    *slog.Logger
+
+	// The current leadership's dispatcher, fleet and schedule size, for the gauges.
+	disp  atomic.Pointer[Dispatcher]
+	fleet atomic.Pointer[Fleet]
+	size  atomic.Int64
 }
+
+// InFlight is the number of probe calls in flight to region; 0 when not leading.
+func (s *Service) InFlight(region string) int {
+	if d := s.disp.Load(); d != nil {
+		return d.InFlight(region)
+	}
+	return 0
+}
+
+// Health is region's probe health as last reported; known is false when not leading or before
+// the region's first successful call.
+func (s *Service) Health(region string) (healthy, known bool) {
+	if f := s.fleet.Load(); f != nil {
+		return f.Health(region)
+	}
+	return false, false
+}
+
+// ScheduleSize is the number of monitors in the leader's schedule; 0 when not leading.
+func (s *Service) ScheduleSize() int { return int(s.size.Load()) }
 
 // NewService returns a service; run Lead while holding the scheduler lock.
 func NewService(cfg Config, store *Store, rdb redis.UniversalClient, client *http.Client, log *slog.Logger) *Service {
@@ -77,14 +106,32 @@ type leaderRun struct {
 // tick, publish. When ctx is done it returns and drops in-flight work; the next leader re-sends it (D8).
 func (s *Service) Lead(ctx context.Context) {
 	pub := NewPublisher(s.rdb, PublisherConfig{Stream: s.cfg.Stream, OnDrop: s.cfg.Metrics.Dropped}, s.log)
+	fleet := NewFleet(s.store, s.log)
 	r := &leaderRun{
 		Service:  s,
 		ctx:      ctx,
 		schedule: NewSchedule(),
-		disp:     &Dispatcher{Probes: s.cfg.Probes, Client: s.client, Sink: pub, Log: s.log, Report: s.cfg.Metrics.Call},
+		disp: &Dispatcher{
+			Probes: s.cfg.Probes, Client: s.client, Sink: pub, Log: s.log,
+			Report: func(c CallReport) {
+				s.cfg.Metrics.Call(c)
+				fleet.Record(c)
+			},
+			Concurrency: s.cfg.Concurrency,
+			Hosts:       NewHostLimiter(1, int(s.cfg.Tick/time.Second)),
+			Skipped:     s.cfg.Metrics.Skipped,
+		},
 	}
+	s.disp.Store(r.disp)
+	s.fleet.Store(fleet)
+	defer func() {
+		s.disp.Store(nil)
+		s.fleet.Store(nil)
+		s.size.Store(0)
+	}()
 	defer r.wg.Wait()
 	r.wg.Go(func() { pub.Run(ctx) })
+	r.wg.Go(func() { fleet.Run(ctx, 5*time.Second) })
 
 	// Subscribe before loading, so no change between the load and the subscription is missed.
 	sub := s.rdb.Subscribe(ctx, s.cfg.Events)
@@ -103,6 +150,7 @@ func (s *Service) Lead(ctx context.Context) {
 	tick := time.NewTimer(time.Until(nominal))
 	defer tick.Stop()
 	for {
+		s.size.Store(int64(r.schedule.Len()))
 		select {
 		case <-ctx.Done():
 			return
