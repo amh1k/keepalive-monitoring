@@ -10,6 +10,7 @@ import type { Config } from "./config.js";
 import type { PrismaClient } from "./lib/db.js";
 import { errorHandler, HttpError, notFoundHandler } from "./lib/errors.js";
 import type { Logger } from "./lib/log.js";
+import { requestContext, traceMiddleware } from "./lib/trace.js";
 import type { Redis } from "./lib/redis.js";
 import { LiveHub } from "./live/hub.js";
 import { liveRouter } from "./live/routes.js";
@@ -45,6 +46,32 @@ function limiter(deps: Deps, name: string, windowMs: number, limit: number): Req
   });
 }
 
+/** One "request" line per request when it finishes; /healthz is not logged. */
+export function requestLog(log: Logger): RequestHandler {
+  return (req, res, next) => {
+    const path = req.originalUrl.split("?")[0]!;
+    if (path === "/healthz") return next();
+    const start = performance.now();
+    const traceId = requestContext.getStore()?.traceId;
+    let done = false;
+    const line = () => {
+      if (done) return;
+      done = true;
+      log.info("request", {
+        method: req.method,
+        path,
+        status: res.statusCode,
+        ms: Math.round(performance.now() - start),
+        request_id: req.id,
+        trace_id: traceId,
+      });
+    };
+    res.once("finish", line);
+    res.once("close", line);
+    next();
+  };
+}
+
 export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): express.Express {
   const { config } = deps;
   const app = express();
@@ -62,6 +89,8 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
     };
     next();
   });
+  app.use(traceMiddleware());
+  app.use(requestLog(deps.log));
 
   app.get("/healthz", async (_req, res) => {
     const [db, redis] = await Promise.all([

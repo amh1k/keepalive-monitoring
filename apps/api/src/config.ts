@@ -1,4 +1,5 @@
 import type { BlockList } from "node:net";
+import { parseDenylist } from "./lib/denylist.js";
 import { type KeyRing, parseKeyRing } from "./lib/secrets.js";
 import { parseAllowList } from "./lib/ssrf.js";
 
@@ -14,6 +15,8 @@ export type Config = {
   cookieSecure: boolean;
   ssrfAllow: BlockList | undefined;
   maxMonitorsTotal: number;
+  /** Host suffixes monitors may not target (KA_TARGET_DENYLIST, D34). */
+  targetDenylist: string[];
 };
 
 /** Reads the API's configuration. Throws one Error naming every missing or invalid variable. */
@@ -89,5 +92,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   return {
     nodeEnv, port, databaseUrl, redisUrl, jwtSecret, encKeys, webOrigins,
     trustProxy, cookieSecure, ssrfAllow, maxMonitorsTotal,
+    targetDenylist: parseDenylist(env.KA_TARGET_DENYLIST),
   };
 }

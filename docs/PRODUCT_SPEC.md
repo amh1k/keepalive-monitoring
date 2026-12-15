@@ -518,9 +518,10 @@ Evaluator state (`monitor_state`: verdict, counters, EWMA and CUSUM values) is s
 
 ### 6.10 API service
 - REST under `/api/v2/...`. The OpenAPI spec is generated from the Zod schemas (e.g. `zod-to-openapi`) and published at `/api/docs`.
-- **SSE endpoint:** `GET /api/v2/live?monitors=a,b,c` checks the monitors belong to the user, then streams their events. The API holds **one** Redis subscriber connection, subscribes to `ka:live:<id>` for every monitor that has at least one open SSE client (reference-counted; unsubscribes when the last client leaves), and fans each message out to the matching clients. Heartbeat comments every 15 s keep proxies from closing the connection. On (re)connect, the client first fetches the current state over REST, so a message missed while disconnected never leaves a stale screen.
+- **SSE endpoint:** `GET /api/v2/live?monitors=a,b,c` checks the monitors belong to the user, then streams their events. The API holds **one** Redis subscriber connection, subscribes to `ka:live:<id>` for every monitor that has at least one open SSE client (reference-counted; unsubscribes when the last client leaves), and fans each message out to the matching clients. Heartbeat comments every 15 s keep proxies from closing the connection. The stream starts with `retry: 3000`; once every channel's `SUBSCRIBE` has completed, the API sends `event: ready` (`data: {}`). If a `SUBSCRIBE` fails, the stream ends without `ready` and the client reconnects. The client reloads the current state over REST on every `ready`, not on `open`: headers are flushed before `SUBSCRIBE` completes, so a result published in between would otherwise be in neither the REST snapshot nor the stream, and a message missed while disconnected never leaves a stale screen (D25).
 - **Heartbeat ingest:** `GET|POST /hb/:token[/start|/fail]` → one indexed write (`UPDATE heartbeats SET last_ping_at = date_trunc('milliseconds', now()), last_ping_ok = ..., last_run_ms = ...`), then `PUBLISH ka:events:heartbeat` as a nudge. The API **doesn't** write to `ka:results`: the scheduler publishes recorded pings from Postgres (section 6.5.1). A Redis failure therefore can't lose a ping, and with a single producer the stream budget and the producer watermark cover everything in the stream.
-- **Config events:** after every monitor create, update, pause or delete, `PUBLISH ka:events:monitor` with a `MonitorEvent {monitorId, op}` (sections 6.5.1 and 6.6).
+- **Config events:** after every monitor create, update, pause or delete, `PUBLISH ka:events:monitor` with a `MonitorEvent {monitorId, op, traceparent}` (sections 6.5.1 and 6.6). The `traceparent` is a new span in the request's trace.
+- **Target denylist:** creating or updating a monitor whose host is on `KA_TARGET_DENYLIST` returns 400 `TARGET_DENIED` (section 11).
 - **Fixes carried over from the current code:** `trust proxy`, consistent error shapes, no raw error messages to clients, no user enumeration on login, refresh tokens stored hashed, startup checks for required env vars.
 
 ### 6.11 Contracts between services
@@ -832,7 +833,8 @@ chaos_truth(session_id, at, mode)                                  -- accuracy m
 | `outbox_pending` | gauge | status |
 | `sse_connections` | gauge | |
 
-- **Logs:** structured JSON with `trace_id`, shipped by the collector.
+- **API metrics:** the API exports `sse_connections` (an up-down counter of open live streams) and `redis_publish_errors_total{channel}` over OTLP/HTTP every 60 s with `service.name=api`, when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; otherwise metrics are off.
+- **Logs:** structured JSON with `trace_id`, shipped by the collector. In the API, every line written while handling a request carries that request's `trace_id`: the trace id of a valid incoming `traceparent` header, else a new one. The API writes one `request` line per request (`method`, `path` without the query string, `status`, `ms`, `request_id`, `trace_id`); `/healthz` is not logged.
 - **Cardinality rule:** never use `monitor_id` as a metric label (it would blow the free tier's series limit). Per-monitor data lives in Timescale, not in metrics.
 
 ### 10.2 Backend for telemetry **[Proposal]**
@@ -875,7 +877,7 @@ A public demo that makes requests to user-supplied URLs is an attractive tool fo
 | Threat | Control |
 |---|---|
 | **SSRF** (reach internal networks / cloud metadata) | Validate in the API (existing `ssrf.ts`); **enforce at dial time in the probe** (Go `Dialer.Control` blocks private, loopback, link-local, CGNAT, metadata, reserved, IPv4-mapped IPv6). No redirects by default; when enabled, each hop re-validated. Probes run in VMs with no access to anything internal anyway |
-| **DDoS amplification** via many monitors on one victim | Global per-target-host rate cap per probe (1 req/s); per-account monitor caps; minimum intervals; a target-host denylist; guests limited further |
+| **DDoS amplification** via many monitors on one victim | Global per-target-host rate cap per probe (1 req/s); per-account monitor caps; minimum intervals; a target-host denylist (`KA_TARGET_DENYLIST`: comma-separated host suffixes; a monitor whose host is a listed suffix or one of its subdomains is refused with 400 `TARGET_DENIED` on create and update, checked before DNS resolution; monitors that already exist when a host is added are paused by the operator with one SQL `UPDATE`, D34); guests limited further |
 | **Guest abuse** | Guest creation rate limited per IP (e.g. 5 per hour) through Redis; Cloudflare Turnstile (free) on "Try it" if abuse appears; guest data expires after 24 h |
 | **Probe impersonation / misuse** | Probe function URLs accept only HMAC-signed batches (per-region secret, timestamp, 30 s replay window). Lambda reserved concurrency capped (e.g. 5) so a leaked URL can't run up a bill. Results only enter the system through the dispatcher's response, never by direct publishing |
 | **Secrets in monitor headers** (e.g. API keys) | Encrypted at rest (AES-256-GCM, key from env / a secrets file); never returned in full by the API; never logged |

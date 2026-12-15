@@ -1,5 +1,6 @@
 import type { Deps } from "../app.js";
 import { MonitorEvent_Op } from "../gen/keepalive/v1/events_pb.js";
+import { isDenied } from "../lib/denylist.js";
 import { HttpError } from "../lib/errors.js";
 import { AAD_MONITOR_HEADERS, encrypt } from "../lib/secrets.js";
 import { assertPublicMonitorUrl, UnsafeMonitorUrlError } from "../lib/ssrf.js";
@@ -18,6 +19,14 @@ const invalid = (message: string, path: string) =>
   new HttpError(400, "VALIDATION_FAILED", message, [{ path: [path], message }]);
 
 async function assertTarget(deps: Deps, target: string): Promise<void> {
+  // The denylist (D34) is checked before the DNS lookup. An unparsable URL falls through to the SSRF check.
+  let host: string | undefined;
+  try {
+    host = new URL(target).hostname;
+  } catch {}
+  if (host && isDenied(host, deps.config.targetDenylist)) {
+    throw new HttpError(400, "TARGET_DENIED", "This host has asked not to be monitored");
+  }
   try {
     await assertPublicMonitorUrl(target, deps.config.ssrfAllow);
   } catch (e) {
