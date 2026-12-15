@@ -171,6 +171,9 @@ Every check result records **phase timings** (DNS, TCP connect, TLS handshake, t
 | `KEYWORD_MISSING`, `KEYWORD_PRESENT` | Body rules |
 | `BLOCKED_UNSAFE_TARGET` | SSRF guard |
 | `PROBE_UNAVAILABLE`, `HEARTBEAT_MISSED`, `HEARTBEAT_FAILED` | Set by the scheduler, not a probe: the probe call failed (never a vote), no cron job ping before the deadline, or a `/fail` ping |
+| `UNKNOWN_ERROR` | Any other failure the probe cannot place in a class above. Every failed result carries a class |
+
+When redirects are followed, the phase timings and the resolved IP are those of the final hop.
 
 The probe decides whether a check is up from every rule of its monitor (status ranges, keyword, max latency, certificate window), so the evaluator only counts votes.
 

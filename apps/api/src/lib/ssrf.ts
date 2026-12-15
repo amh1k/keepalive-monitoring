@@ -16,55 +16,56 @@ export class UnsafeMonitorUrlError extends Error {
   }
 }
 
-function parseIpv4(address: string): number[] | null {
-  const parts = address.split(".");
-  if (parts.length !== 4 || parts.some((part) => !/^\d+$/.test(part))) {
-    return null;
-  }
+// The same ranges as pkg/checks/guard.go; both are tested against
+// pkg/checks/testdata/addresses.json. IPv4-mapped IPv6 addresses
+// (::ffff:0:0/96) are judged by their embedded IPv4 address.
+const BLOCKED_RANGES: Array<[string, number, "ipv4" | "ipv6"]> = [
+  ["0.0.0.0", 8, "ipv4"],
+  ["10.0.0.0", 8, "ipv4"],
+  ["100.64.0.0", 10, "ipv4"],
+  ["127.0.0.0", 8, "ipv4"],
+  ["169.254.0.0", 16, "ipv4"],
+  ["172.16.0.0", 12, "ipv4"],
+  ["192.0.0.0", 24, "ipv4"],
+  ["192.0.2.0", 24, "ipv4"],
+  ["192.168.0.0", 16, "ipv4"],
+  ["198.18.0.0", 15, "ipv4"],
+  ["198.51.100.0", 24, "ipv4"],
+  ["203.0.113.0", 24, "ipv4"],
+  ["224.0.0.0", 3, "ipv4"],
+  ["::", 96, "ipv6"],
+  ["64:ff9b::", 96, "ipv6"],
+  ["64:ff9b:1::", 48, "ipv6"],
+  ["100::", 64, "ipv6"],
+  ["2001::", 32, "ipv6"],
+  ["2001:db8::", 32, "ipv6"],
+  ["2002::", 16, "ipv6"],
+  ["fc00::", 7, "ipv6"],
+  ["fe80::", 10, "ipv6"],
+  ["ff00::", 8, "ipv6"],
+];
 
-  const octets = parts.map(Number);
-  return octets.every((octet) => octet >= 0 && octet <= 255) ? octets : null;
-}
-
-function isBlockedIpv4(address: string): boolean {
-  const octets = parseIpv4(address);
-  if (!octets) return true;
-
-  const [a, b, c] = octets;
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 0 && c === 0) ||
-    (a === 192 && b === 0 && c === 2) ||
-    (a === 192 && b === 168) ||
-    (a === 198 && b >= 18 && b <= 19) ||
-    (a === 198 && b === 51 && c === 100) ||
-    (a === 203 && b === 0 && c === 113) ||
-    a >= 224
-  );
+const blockedRanges = new net.BlockList();
+for (const [prefix, bits, family] of BLOCKED_RANGES) {
+  blockedRanges.addSubnet(prefix, bits, family);
 }
 
 function expandIpv6(address: string): number[] | null {
-  const normalized = address.toLowerCase();
-  const sections = normalized.split("::");
+  const sections = address.toLowerCase().split("::");
   if (sections.length > 2) return null;
 
-  const parseSection = (section: string): number[] => {
+  const parseSection = (section: string): number[] | null => {
     if (!section) return [];
     const values: number[] = [];
     for (const part of section.split(":")) {
       if (part.includes(".")) {
-        const octets = parseIpv4(part);
-        if (!octets) return [];
-        values.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+        if (net.isIPv4(part) === false) return null;
+        const o = part.split(".").map(Number);
+        values.push((o[0] << 8) | o[1], (o[2] << 8) | o[3]);
       } else if (/^[0-9a-f]{1,4}$/.test(part)) {
         values.push(Number.parseInt(part, 16));
       } else {
-        return [];
+        return null;
       }
     }
     return values;
@@ -72,58 +73,62 @@ function expandIpv6(address: string): number[] | null {
 
   const left = parseSection(sections[0]);
   const right = sections.length === 2 ? parseSection(sections[1]) : [];
-  if (left.length + right.length > 8) return null;
+  if (!left || !right || left.length + right.length > 8) return null;
   if (sections.length === 1 && left.length !== 8) return null;
-
-  return [
-    ...left,
-    ...Array(8 - left.length - right.length).fill(0),
-    ...right,
-  ];
+  return [...left, ...Array(8 - left.length - right.length).fill(0), ...right];
 }
 
-function isBlockedIpv6(address: string): boolean {
-  const groups = expandIpv6(address);
-  if (!groups) return true;
-
-  const first = groups[0];
-  const isIpv4Mapped = groups.slice(0, 5).every((group) => group === 0) &&
-    groups[5] === 0xffff;
-  if (isIpv4Mapped) {
-    const high = groups[6];
-    const low = groups[7];
-    return isBlockedIpv4([
-      high >> 8,
-      high & 0xff,
-      low >> 8,
-      low & 0xff,
-    ].join("."));
+/** Returns the address and family to judge it by, unwrapping IPv4-mapped IPv6. */
+function normalizeAddress(address: string): [string, "ipv4" | "ipv6"] | null {
+  const bare = address.replace(/%.*$/, "");
+  const family = net.isIP(bare);
+  if (family === 4) return [bare, "ipv4"];
+  if (family !== 6) return null;
+  const g = expandIpv6(bare);
+  if (!g) return null;
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) {
+    return [[g[6] >> 8, g[6] & 0xff, g[7] >> 8, g[7] & 0xff].join("."), "ipv4"];
   }
-
-  return (
-    groups.every((group) => group === 0) ||
-    (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) ||
-    (first & 0xfe00) === 0xfc00 ||
-    (first & 0xffc0) === 0xfe80 ||
-    (first & 0xff00) === 0xff00 ||
-    (groups[0] === 0x2001 && groups[1] === 0x0db8)
-  );
+  return [bare, "ipv6"];
 }
 
-export function isBlockedAddress(address: string): boolean {
-  const family = net.isIP(address);
-  return family === 4
-    ? isBlockedIpv4(address)
-    : family === 6
-      ? isBlockedIpv6(address)
-      : true;
+/** Builds a test-only allow list from CIDRs such as "172.30.0.0/16". */
+export function parseAllowList(cidrs: string[]): net.BlockList {
+  const list = new net.BlockList();
+  for (const raw of cidrs) {
+    const cidr = raw.trim();
+    if (!cidr) continue;
+    const slash = cidr.lastIndexOf("/");
+    const address = slash === -1 ? "" : cidr.slice(0, slash);
+    const bits = Number(cidr.slice(slash + 1));
+    const family = net.isIP(address);
+    if (!family || !/^\d+$/.test(cidr.slice(slash + 1)) || bits > (family === 4 ? 32 : 128)) {
+      throw new Error(`Invalid CIDR in allow list: ${cidr}`);
+    }
+    list.addSubnet(address, bits, family === 4 ? "ipv4" : "ipv6");
+  }
+  return list;
+}
+
+/** True when the address is not public and not inside the (test-only) allow list. */
+export function isBlockedAddress(address: string, allow?: net.BlockList): boolean {
+  const normalized = normalizeAddress(address);
+  if (!normalized) return true;
+  const [ip, family] = normalized;
+  if (allow) {
+    const bare = address.replace(/%.*$/, "");
+    if (allow.check(ip, family) || allow.check(bare, net.isIP(bare) === 4 ? "ipv4" : "ipv6")) {
+      return false;
+    }
+  }
+  return blockedRanges.check(ip, family);
 }
 
 function normalizeHostname(hostname: string): string {
   return hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
 }
 
-export function validateMonitorUrl(rawUrl: string): URL {
+export function validateMonitorUrl(rawUrl: string, allow?: net.BlockList): URL {
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -139,6 +144,12 @@ export function validateMonitorUrl(rawUrl: string): URL {
   }
 
   const hostname = normalizeHostname(url.hostname);
+  if (net.isIP(hostname)) {
+    if (isBlockedAddress(hostname, allow)) {
+      throw new UnsafeMonitorUrlError("Monitor URL must resolve to a public host");
+    }
+    return url;
+  }
   if (
     !hostname ||
     BLOCKED_HOSTNAMES.has(hostname) ||
@@ -146,21 +157,21 @@ export function validateMonitorUrl(rawUrl: string): URL {
   ) {
     throw new UnsafeMonitorUrlError("Monitor URL must use a public hostname");
   }
-  if (net.isIP(hostname) && isBlockedAddress(hostname)) {
-    throw new UnsafeMonitorUrlError("Monitor URL must resolve to a public host");
-  }
 
   return url;
 }
 
-export async function assertPublicMonitorUrl(rawUrl: string): Promise<URL> {
-  const url = validateMonitorUrl(rawUrl);
+export async function assertPublicMonitorUrl(
+  rawUrl: string,
+  allow?: net.BlockList,
+): Promise<URL> {
+  const url = validateMonitorUrl(rawUrl, allow);
   const hostname = normalizeHostname(url.hostname);
   const addresses = net.isIP(hostname)
     ? [{ address: hostname }]
     : await lookupAll(hostname, { all: true, verbatim: true });
 
-  if (!addresses.length || addresses.some(({ address }) => isBlockedAddress(address))) {
+  if (!addresses.length || addresses.some(({ address }) => isBlockedAddress(address, allow))) {
     throw new UnsafeMonitorUrlError();
   }
 
