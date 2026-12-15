@@ -553,3 +553,39 @@ func TestRedisOutagePausesAndResumes(t *testing.T) {
 		t.Fatalf("%d results", n)
 	}
 }
+
+// A vote whose entry names a different region set than the round's first entry (a
+// D8 re-send after the monitor's regions changed) is stored, and after a rebuild it is counted,
+// so closing the round violates rounds_counts on every attempt.
+func TestForeignRegionVoteDoesNotPoisonARebuild(t *testing.T) {
+	e := newEnv(t)
+	mon, _ := e.newMonitor(t, 2)
+	other, _ := e.newMonitor(t, 2)
+	early, at := sched(0), sched(1)
+
+	// Round "early" is still open (only fra voted), so round "at" is held behind it.
+	e.add(t, streamVote(mon, early, "fra", true))
+	// Round "at": the old leader's fra/iad/sin votes plus the new leader's re-send for syd.
+	syd := streamVote(mon, at, "syd", true)
+	syd.ExpectedRegions = []string{"fra", "iad", "syd"}
+	e.add(t, append(roundEntries(mon, at, true), syd)...)
+	stop, _ := lead(t, e.service(e.consumer("a")))
+	e.waitAcked(t)
+	stop() // evaluator failover
+
+	lead(t, e.service(e.consumer("b"))) // rebuild: round "at" comes back with 4 votes for 3 regions
+	// The next watermarks would close "early" (deadline passed) and then "at".
+	e.add(t, watermark(time.Now().UnixMilli()))
+	// An unrelated monitor's round that only a watermark can close.
+	e.add(t, streamVote(other, at, "fra", false), streamVote(other, at, "iad", false))
+	e.add(t, watermark(time.Now().UnixMilli()+1))
+	time.Sleep(8 * time.Second)
+
+	dead, _ := e.rdb.XLen(context.Background(), e.dead).Result()
+	_, _, _, earlyClosed := e.closedRound(t, mon, early)
+	_, _, _, otherClosed := e.closedRound(t, other, at)
+	t.Logf("dead-lettered=%d earlyClosed=%v otherMonitorClosed=%v", dead, earlyClosed, otherClosed)
+	if dead > 0 || !earlyClosed || !otherClosed {
+		t.Fatalf("pipeline poisoned: %d entries dead-lettered, early round closed=%v, other monitor's round closed=%v", dead, earlyClosed, otherClosed)
+	}
+}

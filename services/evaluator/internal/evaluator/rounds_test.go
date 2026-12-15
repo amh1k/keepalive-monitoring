@@ -282,3 +282,29 @@ func TestBacklogGivesTheSameVerdictsAsLiveProcessing(t *testing.T) {
 		t.Fatal("sequence has no DEADLINE closes")
 	}
 }
+
+// A stored row for a region the round never expected (a D8 re-send after the monitor's regions
+// changed) must not count after a rebuild: reporting can never exceed the expected regions.
+func TestRestoreIgnoresRegionsTheRoundDidNotExpect(t *testing.T) {
+	a := NewAssembler()
+	r := &Round{
+		Key: RoundKey{"m", 1000}, ExpectedRegions: regions3, Quorum: 2, DeadlineMs: 41000,
+		Settled: map[string]Vote{
+			"fra": {Region: "fra", OK: true, Eligible: true},
+			"iad": {Region: "iad", OK: true, Eligible: true},
+			"sin": {Region: "sin", OK: true, Eligible: true},
+			"syd": {Region: "syd", OK: false, Eligible: true},
+		},
+	}
+	a.Restore(r)
+	got := a.TakeReady()
+	if len(got) != 1 {
+		t.Fatalf("TakeReady returned %d rounds, want 1", len(got))
+	}
+	if g := got[0]; g.Verdict != Up || g.Reporting != 3 || g.Failures != 0 {
+		t.Fatalf("got %s reporting %d failures %d, want UP 3 0", g.Verdict, g.Reporting, g.Failures)
+	}
+	if _, ok := got[0].Settled["syd"]; ok {
+		t.Fatal("the unexpected region is still settled")
+	}
+}

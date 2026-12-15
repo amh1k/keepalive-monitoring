@@ -33,10 +33,14 @@ type Round struct {
 
 func (r *Round) decided() bool { return r.Reason != "" }
 
+// decide counts only the expected regions, so reporting never exceeds len(ExpectedRegions) (the
+// rounds_counts CHECK) even if a stray region slipped into Settled.
 func (r *Round) decide(reason string) {
-	votes := make([]Vote, 0, len(r.Settled))
-	for _, v := range r.Settled {
-		votes = append(votes, v)
+	votes := make([]Vote, 0, len(r.ExpectedRegions))
+	for _, reg := range r.ExpectedRegions {
+		if v, ok := r.Settled[reg]; ok {
+			votes = append(votes, v)
+		}
 	}
 	r.Verdict, r.Reporting, r.Failures = Decide(len(r.ExpectedRegions), r.Quorum, votes)
 	r.Reason = reason
@@ -87,6 +91,13 @@ func (a *Assembler) insert(r *Round) {
 func (a *Assembler) Restore(r *Round) {
 	if _, ok := a.rounds[r.Key]; ok {
 		return
+	}
+	// Postgres stores every result, including one for a region the round never expected (a D8
+	// re-send after the monitor's regions changed). Add ignores those; so must a rebuild.
+	for reg := range r.Settled {
+		if !slices.Contains(r.ExpectedRegions, reg) {
+			delete(r.Settled, reg)
+		}
 	}
 	a.insert(r)
 	if !r.decided() && r.allSettled() {
