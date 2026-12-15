@@ -246,6 +246,8 @@ The probe decides whether a check is up from every rule of its monitor (status r
 | Status pages | 0 | 2 |
 | History retention (raw) | 24 h | 30 days raw, 1 year of hourly roll-ups |
 
+- **Launch capacity (M3 D46):** a global cap of `KA_MAX_MONITORS_TOTAL=300` monitors. At the 30 s minimum interval that is at most ~200 checks per 20 s tick per region: 4 probe calls, within the 5 in flight (section 6.7). The cap is raised only together with the Lambdas' reserved concurrency and `KA_PROBE_CONCURRENCY`.
+
 ### 4.11 Live dashboard
 - Monitor list with live status, region chips, sparkline of the last 60 checks, uptime %.
 - Monitor detail: live latency chart per region (updates as results arrive, no refresh), phase breakdown, anomaly dots, regression bands, deploy markers, incident list, a region map.
@@ -484,6 +486,7 @@ Evaluator state (`monitor_state`: verdict, counters, EWMA and CUSUM values) is s
 - **Cold starts of the probe itself:** a Go Lambda cold start is typically well under a second, but it would inflate the first check's timings. The probe measures each check from its own start time (cold start time is excluded) and reports `probeColdStart=true` in the batch response so it shows up in metrics.
 - **Self-health:** the probe adds 2 "canary" targets (large stable sites, from its own configuration) to every batch it runs; the scheduler doesn't send them. If all canaries fail, the probe's results for that batch are marked `probeHealth=UNHEALTHY` and the evaluator excludes them from the vote (section 8.1). This stops a broken AWS region network from looking like a target outage.
 - **Politeness:** de-duplicate identical target hosts within a batch and cap requests per host per batch (anti-abuse, section 11).
+- **Launch capacity (M3 D46):** reserved concurrency 5 per region, and the scheduler keeps at most `KA_PROBE_CONCURRENCY` (5) calls in flight per region. If the AWS account's concurrency quota is too low to reserve 5 (new accounts can have 10; AWS refuses a reservation that leaves fewer than 100 unreserved), `KA_PROBE_RESERVED_CONCURRENCY=-1` deploys unreserved functions. With the 300-monitor cap (section 4.10) a tick needs at most 4 calls per region.
 - **Why Lambda (cost):** AWS's always-free Lambda allowance is reportedly **1M requests and 400,000 GB-seconds per month**, not tied to the 12-month trial (verify on the AWS free tier page). One batch per region every 10 s = 3 × 259,200 ≈ **780k invocations/month**: within 1M, but close. **[Proposal]** default to **one batch per region every 20 s** (≈ 390k/month) and a 60 s minimum monitor interval; with the fast lane's 100k/month cap (section 6.5.1) the total stays under ~490k, leaving plenty of headroom. Compute: 128 MB × ~3 s × 390k ≈ 150k GB-s (under 400k).
 - **Upgrade path:** keep the check logic in a shared Go package (`pkg/checks`) with a small Lambda `main()`. If budget appears later, a second `main()` can run it as an always-on container in other regions, removing the batching delay (section 7.4 covers how it would connect).
 
@@ -570,7 +573,8 @@ Footprint figures come from vendor docs and community reports; measure them your
 - `maxmemory 768mb`, `maxmemory-policy noeviction`: Redis never evicts anything silently. With an LRU policy, a growing stream would push out rate-limit counters and guest sessions first, quietly resetting abuse limits and logging guests out.
 - **Stream budget enforced by the scheduler:** the scheduler is the stream's only producer (cron job pings included, section 6.10), so one check bounds the whole stream. Before appending, the scheduler checks the stream length (cached `XLEN`, refreshed every second) and stops appending at **800k entries (~400 MB)**, buffering and then dropping as when Redis is unreachable. The stream can therefore never use more than ~400 MB, which leaves ~350 MB of headroom for sessions, rate-limit counters and chaos modes (a few MB in practice).
 - **Backlog capacity:** the stream is bounded by memory, not by entry count (section 6.6). At ~500 bytes per entry, ~400 MB of the budget holds ~800k entries: about **9 hours** of backlog at the free-tier scale (~500 monitors × 3 regions = ~1,500 entries per minute), or about **27 minutes** at the 10,000-monitor load-test scale (~30,000 entries per minute; raise `maxmemory` for that test). **Two limits, whichever comes first:** 800k entries, or **12 hours** since the oldest entry still in the stream (entry IDs are timestamps, and only acknowledged entries are trimmed, so the first entry is the oldest unprocessed one). The time limit makes the supported backlog 12 hours at any scale; the database's refresh windows and failover recovery are sized for it (docs/DATABASE.md). An operator alert fires at 50% of either limit. Once a limit is reached the scheduler stops appending, buffers results, then drops the oldest and counts them; a dropped result is a missing vote, never a failure. If Redis memory is exhausted anyway, writes fail with an error (visible, alerting) instead of evicting other keys.
-- Bound to the Docker network only; password set; port not published.
+- Bound to the Docker network only; password set (`--requirepass`); port not published.
+- **Host and healthcheck (M3 D45):** the VM bootstrap sets `vm.overcommit_memory=1` (`/etc/sysctl.d/90-keepalive.conf`); without it Redis warns and can fail its background AOF rewrite under memory pressure. The compose healthcheck authenticates through `REDISCLI_AUTH`.
 - Separate connections per role: a subscriber connection (subscribe mode can't run other commands), a blocking connection for `XREADGROUP ... BLOCK`, and a normal connection for everything else.
 
 **Streams, channels and keys**
@@ -923,13 +927,15 @@ A public demo that makes requests to user-supplied URLs is an attractive tool fo
 
 All images must be built for **arm64** (multi-arch builds in CI).
 
+**As built (M3):** `infra/compose/docker-compose.prod.yml`, compose project `keepalive`: `db` (`shared_buffers=2GB`, `effective_cache_size=6GB`), `redis`, `api`, `scheduler-a/b`, `evaluator-a/b`, `otel-collector` and `caddy`, plus the one-shot `migrate` and `db-roles` (profile `tools`). Every container logs to json-file (10 MB × 3), which the collector tails and ships to Grafana Cloud.
+
 ### 12.3 Making a free core reliable enough for a public demo
 
 The Oracle free tier is the biggest risk in this plan. Known issues from the research: Oracle **halved** the Always Free Arm allowance in mid-2026 (instances over the new limit were reportedly disabled, then deleted); long-standing reports of **idle free instances being reclaimed**; and free Arm capacity **sometimes unavailable** in some regions. Mitigations:
 
 1. **Stay inside the limits:** one VM at exactly 2 OCPU / 12 GB or less. Never exceed the documented allowance.
 2. **Idle reclamation:** a monitoring system is busy around the clock, which helps. Many users also **upgrade the account to Pay-As-You-Go**, which reportedly keeps Always Free resources free and exempts them from idle reclamation. **Verify on Oracle's docs before relying on it**, and set an Oracle budget alert at $1 if you do.
-3. **Rebuild in 30 minutes:** everything lives in code (Docker Compose, Caddyfile, a `bootstrap.sh` that installs Docker and starts the stack). Rebuilding is: new VM → run script → restore backup.
+3. **Rebuild in 30 minutes:** everything lives in code (Docker Compose, Caddyfile, `infra/bootstrap/bootstrap.sh`). Rebuilding is: new VM → `DEPLOY_PUBKEY=… bash bootstrap.sh` as root (Docker, user `deploy`, key-only sshd, ufw, `/opt/keepalive`) → copy `.env` and the Origin CA certificate → deploy → restore backup.
 4. **Nightly backups** of Postgres to R2 (`pg_dump`, compressed), keeping 14 days; a **monthly restore test** (automated in CI against a throwaway container).
 5. **Static landing page on Cloudflare Pages:** if the core is down, the landing page still loads and shows "live demo temporarily unavailable" with the GIF and the architecture write-up, never a blank error (anti-goal A4).
 6. **External uptime check** of the core, so you hear about an outage before a recruiter does.
@@ -944,7 +950,11 @@ The Oracle free tier is the biggest risk in this plan. Known issues from the res
 - **Capacity at this setup:** with 20 s batches, each region can comfortably run several hundred checks per minute. That's enough for the demo plus a few dozen real users; the global monitor cap protects the free tier.
 
 ### 12.5 Deployment mechanics
-- **Core:** Docker Compose with **Caddy** (automatic TLS), behind Cloudflare. The Oracle VCN firewall (security list) allows only 80/443 and SSH by key. Postgres and Redis are internal (no published ports).
+- **Core:** Docker Compose with **Caddy**, behind Cloudflare. Postgres and Redis are internal (no published ports). **Network edge (M3 D38):**
+  - Caddy runs with `network_mode: host` and serves `api-v2.<domain>` with a Cloudflare **Origin CA** certificate (`/opt/keepalive/certs`), SSL mode Full (strict).
+  - ufw allows 80/443 only from Cloudflare's published IP ranges, plus SSH (key only, no root). Docker-published ports bypass ufw, so only Caddy faces the internet; the API publishes only `127.0.0.1:3000`.
+  - Caddy trusts every peer as a proxy (ufw admits only Cloudflare), takes the client IP from `CF-Connecting-IP` and sends it as `X-Forwarded-For`; the API sets `KA_TRUST_PROXY=1`.
+  - Oracle's Ubuntu images ship iptables REJECT rules that would block 80/443 whatever ufw says; bootstrap removes them and only ufw is used. The Oracle VCN security list allows 22, 80 and 443.
 - **Probes:** a small IaC setup for the 3 Lambdas. **[Proposal]** AWS SAM or OpenTofu: one template, applied per region with the region as a variable. Function URL, `AWS_IAM`-less auth (HMAC is checked in code), reserved concurrency, log retention 3 days (CloudWatch Logs free allowance is small).
 - **CI/CD (GitHub Actions, D39):** CI (lint, tests, `promtool` and `actionlint`) runs on every PR and push. After CI succeeds for a **push** to `v2`, `.github/workflows/deploy.yml` runs (also by hand via `workflow_dispatch`), one deploy at a time and never cancelled:
   1. **Images:** `keepalive-{api,go,backup}` are built natively on amd64 and arm64 runners, pushed to GHCR by digest, then merged into one manifest tagged `sha-<12>` and `v2` (never `latest`).
@@ -952,6 +962,8 @@ The Oracle free tier is the biggest risk in this plan. Known issues from the res
   3. **VM:** the release files are rsynced to `/opt/keepalive/releases/<sha>/` and `deploy.sh` runs over SSH (pull, start db and redis, migrate, apply roles, then the rest); a `curl` of `https://api-v2.<domain>/healthz` is the smoke test. Rollback is `deploy.sh` with an older release.
   4. **Alerts:** `mimirtool rules sync` pushes the alert rules to Grafana Cloud.
   - A nightly workflow runs the Playwright browser tests against production (section 5.3). Cloudflare Pages builds the frontend from the repo automatically.
+- **Deploy trigger and releases (M3 D39):** the deploy runs after CI succeeds for a push to `v2`; images are built natively on amd64 and arm64 runners and tagged `sha-<12 hex>` (production never uses `latest`). Each release lives in `/opt/keepalive/releases/<sha>`, laid out like the repo, with a `current` symlink; the 5 newest are kept.
+- **`deploy.sh <release-dir> <image-tag>`** writes `KA_IMAGE_TAG` to `/opt/keepalive/release.env`, then: `pull` → `up -d --wait db redis` → `run --rm migrate` → `run --rm db-roles` → `up -d --wait --remove-orphans` → `image prune`. A failed migration stops the deploy before the API restarts. Rollback is `deploy.sh` with an older release and its tag.
 - **Migrations:** a one-off container run before the new API version starts.
 - **Status pages and stale-if-error:** Cloudflare caches status-page HTML for 30 s; a cache rule serves stale content when the origin errors, so the page survives a core outage.
 

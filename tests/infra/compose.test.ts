@@ -1,0 +1,105 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { composeConfig, dbUser, type ComposeConfig } from "./helpers";
+
+const ONE_SHOT = ["migrate", "db-roles", "backup"];
+let cfg: ComposeConfig;
+
+beforeAll(async () => {
+  cfg = await composeConfig();
+});
+
+describe("production compose", () => {
+  it("redis keeps its data and never evicts", () => {
+    const redis = cfg.services.redis;
+    const cmd = (redis.command ?? []).join(" ");
+    for (const flag of ["--appendonly yes", "--appendfsync everysec", "--maxmemory 768mb", "--maxmemory-policy noeviction"]) {
+      expect(cmd).toContain(flag);
+    }
+    expect(redis.command).toContain("--requirepass");
+    const data = (redis.volumes ?? []).find((v) => v.target === "/data");
+    expect(data?.type).toBe("volume");
+    expect(redis.ports ?? []).toEqual([]);
+  });
+
+  it("only caddy faces the internet", () => {
+    expect(cfg.services.caddy.network_mode).toBe("host");
+    const ports = cfg.services.api.ports ?? [];
+    expect(ports).toHaveLength(1);
+    expect(ports[0].host_ip).toBe("127.0.0.1");
+    expect(ports[0].target).toBe(3000);
+    expect(String(ports[0].published)).toBe("3000");
+    for (const [name, svc] of Object.entries(cfg.services)) {
+      if (name === "api" || name === "caddy") continue;
+      expect(svc.ports ?? [], name).toEqual([]);
+    }
+  });
+
+  it("images are pinned", () => {
+    for (const name of ["api", "scheduler-a", "scheduler-b", "evaluator-a", "evaluator-b", "backup"]) {
+      const svc = cfg.services[name];
+      if (!svc) continue; // backup arrives with Task 9
+      expect(svc.image, name).toMatch(/:sha-test$/);
+    }
+    for (const [name, svc] of Object.entries(cfg.services)) {
+      const image = svc.image ?? "";
+      const tag = image.includes("@") ? "digest" : image.slice(image.lastIndexOf("/") + 1).split(":")[1];
+      expect(tag, `${name} (${image}) has an explicit tag`).toBeTruthy();
+      expect(tag, name).not.toBe("latest");
+    }
+  });
+
+  it("each service uses its own login", () => {
+    const users: Record<string, string> = {};
+    for (const [name, svc] of Object.entries(cfg.services)) {
+      const url = svc.environment?.DATABASE_URL;
+      if (url) users[name] = dbUser(url);
+      if (svc.environment?.PGUSER) users[name] = svc.environment.PGUSER;
+    }
+    expect(users.api).toBe("ka_api_svc");
+    expect(users["scheduler-a"]).toBe("ka_scheduler_svc");
+    expect(users["scheduler-b"]).toBe("ka_scheduler_svc");
+    expect(users["evaluator-a"]).toBe("ka_evaluator_svc");
+    expect(users["evaluator-b"]).toBe("ka_evaluator_svc");
+    for (const [name, user] of Object.entries(users)) {
+      if (user === "postgres") expect(ONE_SHOT, name).toContain(name);
+    }
+  });
+
+  it("the API trusts one proxy and only the v2 origin", () => {
+    const env = cfg.services.api.environment ?? {};
+    expect(env.KA_TRUST_PROXY).toBe("1");
+    expect(env.KA_WEB_ORIGIN).toBe("https://v2.example.org");
+    for (const [name, svc] of Object.entries(cfg.services)) {
+      expect(svc.environment ?? {}, name).not.toHaveProperty("KA_SSRF_ALLOW_CIDRS");
+      expect(svc.environment ?? {}, name).not.toHaveProperty("KA_PROBE_ALLOW_CIDRS");
+    }
+  });
+
+  it("two replicas of each Go service", () => {
+    const apps = ["scheduler-a", "scheduler-b", "evaluator-a", "evaluator-b"].map((name) => {
+      const url = cfg.services[name]?.environment?.DATABASE_URL;
+      expect(url, name).toBeTruthy();
+      return new URL(url!).searchParams.get("application_name");
+    });
+    expect(new Set(apps).size).toBe(4);
+    expect(apps.every(Boolean)).toBe(true);
+  });
+
+  it("logs rotate and carry the service label", () => {
+    for (const [name, svc] of Object.entries(cfg.services)) {
+      expect(svc.logging?.driver, name).toBe("json-file");
+      expect(svc.logging?.options, name).toMatchObject({
+        "max-size": "10m",
+        "max-file": "3",
+        labels: "com.docker.compose.service",
+      });
+    }
+  });
+
+  it("long-running services restart", () => {
+    for (const [name, svc] of Object.entries(cfg.services)) {
+      if (ONE_SHOT.includes(name)) continue;
+      expect(svc.restart, name).toBe("unless-stopped");
+    }
+  });
+});
