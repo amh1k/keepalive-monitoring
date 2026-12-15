@@ -51,6 +51,25 @@ describe("monitor form", () => {
     });
   });
 
+  it("a URL alone is enough: the name defaults to its host", async () => {
+    stub(guest);
+    let body: unknown;
+    server.use(
+      http.post(url("/api/v2/monitors"), async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ monitor: detail() }, { status: 201 });
+      }),
+      http.get(url(`/api/v2/monitors/${MID}`), () => HttpResponse.json({ monitor: detail() })),
+      http.get(url(`/api/v2/monitors/${MID}/*`), () => HttpResponse.json({ checks: [], rounds: [] })),
+    );
+    const { router } = renderApp("/app/monitors/new");
+    await userEvent.type(await screen.findByLabelText("URL"), "https://shop.example.com/health");
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: /Frankfurt/ })).toBeChecked());
+    await submit();
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/app/monitors/${MID}`));
+    expect(body).toMatchObject({ name: "shop.example.com", target: "https://shop.example.com/health" });
+  });
+
   it("create form maps API errors to fields", async () => {
     stub(member);
     const answers = [

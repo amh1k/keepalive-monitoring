@@ -152,7 +152,7 @@ function MonitorFields(props: FieldsProps) {
 
     const input: CreateMonitorInput = {
       type: v.type,
-      name: v.name.trim(),
+      name: v.name.trim() || defaultName(v.target),
       target: v.target.trim(),
       method: v.method,
       body: v.method === "POST" && v.body !== "" ? v.body : null,
@@ -230,7 +230,7 @@ function MonitorFields(props: FieldsProps) {
 
         <div className={styles.field}>
           <label htmlFor={`${uid}-name`}>Name</label>
-          <input id={`${uid}-name`} {...described("name")} {...register("name", { required: "Give the monitor a name", maxLength: { value: 100, message: "At most 100 characters" } })} />
+          <input id={`${uid}-name`} {...described("name")} placeholder="Defaults to the URL's host" {...register("name", { maxLength: { value: 100, message: "At most 100 characters" } })} />
           {err("name")}
         </div>
 
@@ -384,3 +384,12 @@ function MonitorFields(props: FieldsProps) {
 }
 
 export default MonitorForm;
+
+// "Try it" asks only for a URL (spec 5.3), so an empty name falls back to the target's host.
+function defaultName(target: string): string {
+  try {
+    return new URL(target.trim()).hostname || target.trim().slice(0, 100);
+  } catch {
+    return target.trim().slice(0, 100);
+  }
+}
