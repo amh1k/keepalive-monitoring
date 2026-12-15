@@ -100,3 +100,25 @@ export type LatencyPoint = { bucket: string; region: string; p50: number; p95: n
 export type User = { id: string; email: string | null; isGuest: boolean; guestExpiresAt: string | null };
 
 export type Region = { code: string; displayName: string; latitude: number; longitude: number };
+
+/** The body of createMonitorSchema (apps/api/src/monitors/schemas.ts); optional fields take the API's defaults. */
+export type CreateMonitorInput = {
+  type: MonitorType;
+  name: string;
+  target: string;
+  method?: "GET" | "HEAD" | "POST";
+  body?: string | null;
+  headers?: Record<string, string>;
+  expectStatus?: StatusRange[];
+  keyword?: string | null;
+  keywordMode?: "CONTAINS" | "NOT_CONTAINS" | null;
+  timeoutMs?: number;
+  intervalS?: number;
+  regions?: string[];
+  quorum?: number | null;
+  failureThreshold?: number;
+  recoveryThreshold?: number;
+  followRedirects?: boolean;
+  maxLatencyMs?: number | null;
+  tags?: string[];
+};
