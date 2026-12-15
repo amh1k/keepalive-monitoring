@@ -1,0 +1,135 @@
+import { describe, expect, it } from "vitest";
+import { createMonitorSchema, roundsQuery, latencyQuery, checksQuery, updateMonitorSchema } from "../../../src/monitors/schemas.js";
+
+const base = { type: "HTTP", name: "Site", target: "https://example.com/health" };
+const ok = (extra: object) => createMonitorSchema.safeParse({ ...base, ...extra }).success;
+
+describe("createMonitorSchema", () => {
+  it("applies defaults", () => {
+    const m = createMonitorSchema.parse(base);
+    expect(m).toMatchObject({
+      method: "GET", body: null, headers: {}, expectStatus: [[200, 399]], keyword: null, keywordMode: null,
+      timeoutMs: 10000, intervalS: 60, quorum: null, failureThreshold: 2, recoveryThreshold: 2,
+      followRedirects: false, maxLatencyMs: null, tags: [],
+    });
+    expect(m.regions).toBeUndefined();
+  });
+
+  it("type", () => {
+    expect(ok({ type: "KEYWORD", keyword: "x", keywordMode: "CONTAINS" })).toBe(true);
+    expect(ok({ type: "HEARTBEAT" })).toBe(false);
+    expect(ok({ type: "TCP" })).toBe(false);
+  });
+
+  it("name is 1-100 characters", () => {
+    expect(ok({ name: "a".repeat(100) })).toBe(true);
+    expect(ok({ name: "" })).toBe(false);
+    expect(ok({ name: "a".repeat(101) })).toBe(false);
+  });
+
+  it("target", () => {
+    expect(ok({ target: `https://example.com/${"a".repeat(2000)}` })).toBe(true);
+    expect(ok({ target: `https://example.com/${"a".repeat(2048)}` })).toBe(false);
+    for (const t of ["file:///etc/passwd", "https://u:p@example.com", "http://localhost", "not a url"]) {
+      expect(ok({ target: t }), t).toBe(false);
+    }
+  });
+
+  it("method and body", () => {
+    expect(ok({ method: "HEAD" })).toBe(true);
+    expect(ok({ method: "PUT" })).toBe(false);
+    expect(ok({ method: "POST", body: "x".repeat(16384) })).toBe(true);
+    expect(ok({ method: "POST", body: "x".repeat(16385) })).toBe(false);
+    expect(ok({ method: "GET", body: "x" })).toBe(false);
+    expect(ok({ body: "x" })).toBe(false); // method defaults to GET
+  });
+
+  it("headers", () => {
+    expect(ok({ headers: { Authorization: "Bearer x", "X-Api_Key.1": "v" } })).toBe(true);
+    const many = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`h${i}`, "v"]));
+    expect(ok({ headers: many })).toBe(false);
+    expect(ok({ headers: { "bad name": "v" } })).toBe(false);
+    expect(ok({ headers: { ["a".repeat(65)]: "v" } })).toBe(false);
+    for (const n of ["Host", "content-length", "Transfer-Encoding", "connection", "User-Agent", "X-Keepalive-Region"]) {
+      expect(ok({ headers: { [n]: "v" } }), n).toBe(false);
+    }
+    expect(ok({ headers: { a: "x".repeat(1024) } })).toBe(true);
+    expect(ok({ headers: { a: "x".repeat(1025) } })).toBe(false);
+    expect(ok({ headers: { a: "x\r\ny: z" } })).toBe(false);
+    expect(ok({ headers: { a: "x\n" } })).toBe(false);
+    expect(ok({ headers: { a: "1", A: "2" } })).toBe(false);
+  });
+
+  it("expectStatus", () => {
+    expect(ok({ expectStatus: [[200, 200], [301, 302]] })).toBe(true);
+    expect(ok({ expectStatus: [] })).toBe(false);
+    expect(ok({ expectStatus: Array(11).fill([200, 299]) })).toBe(false);
+    expect(ok({ expectStatus: [[99, 200]] })).toBe(false);
+    expect(ok({ expectStatus: [[200, 600]] })).toBe(false);
+    expect(ok({ expectStatus: [[300, 200]] })).toBe(false);
+  });
+
+  it("keyword and keywordMode", () => {
+    expect(ok({ type: "KEYWORD", keyword: "k".repeat(256), keywordMode: "NOT_CONTAINS" })).toBe(true);
+    expect(ok({ type: "KEYWORD", keyword: "k".repeat(257), keywordMode: "CONTAINS" })).toBe(false);
+    expect(ok({ type: "KEYWORD" })).toBe(false);
+    expect(ok({ type: "KEYWORD", keyword: "x" })).toBe(false);
+    expect(ok({ type: "KEYWORD", keyword: "x", keywordMode: "MAYBE" })).toBe(false);
+    expect(ok({ keyword: "x", keywordMode: "CONTAINS" })).toBe(false);
+  });
+
+  it("timeoutMs, intervalS, thresholds", () => {
+    expect(ok({ timeoutMs: 1000 }) && ok({ timeoutMs: 30000 })).toBe(true);
+    expect(ok({ timeoutMs: 999 }) || ok({ timeoutMs: 30001 })).toBe(false);
+    expect(ok({ intervalS: 30 }) && ok({ intervalS: 3600 })).toBe(true);
+    expect(ok({ intervalS: 29 }) || ok({ intervalS: 3601 })).toBe(false);
+    for (const k of ["failureThreshold", "recoveryThreshold"]) {
+      expect(ok({ [k]: 1 }) && ok({ [k]: 10 })).toBe(true);
+      expect(ok({ [k]: 0 }) || ok({ [k]: 11 })).toBe(false);
+    }
+  });
+
+  it("regions and quorum", () => {
+    expect(ok({ regions: ["fra", "iad"], quorum: 2 })).toBe(true);
+    expect(ok({ regions: [] })).toBe(false);
+    expect(ok({ regions: ["fra", "fra"] })).toBe(false);
+    expect(ok({ regions: ["FRA"] })).toBe(false);
+    expect(ok({ regions: ["fra"], quorum: 2 })).toBe(false);
+    expect(ok({ quorum: 0 })).toBe(false);
+    expect(ok({ quorum: null })).toBe(true);
+  });
+
+  it("followRedirects, maxLatencyMs, tags", () => {
+    expect(ok({ followRedirects: true, maxLatencyMs: 1 })).toBe(true);
+    expect(ok({ followRedirects: "yes" })).toBe(false);
+    expect(ok({ maxLatencyMs: 0 })).toBe(false);
+    expect(ok({ tags: Array(20).fill("t") })).toBe(true);
+    expect(ok({ tags: Array(21).fill("t") })).toBe(false);
+    expect(ok({ tags: [""] })).toBe(false);
+    expect(ok({ tags: ["t".repeat(33)] })).toBe(false);
+  });
+
+  it("refuses unknown fields", () => {
+    expect(ok({ isDemo: true })).toBe(false);
+  });
+});
+
+describe("updateMonitorSchema", () => {
+  it("is partial and can't change type", () => {
+    expect(updateMonitorSchema.parse({})).toEqual({});
+    expect(updateMonitorSchema.safeParse({ name: "x" }).success).toBe(true);
+    expect(updateMonitorSchema.safeParse({ type: "KEYWORD" }).success).toBe(false);
+    expect(updateMonitorSchema.safeParse({ intervalS: 10 }).success).toBe(false);
+  });
+});
+
+describe("query params", () => {
+  it("bounds", () => {
+    expect(roundsQuery.parse({})).toEqual({ limit: 60 });
+    expect(roundsQuery.safeParse({ limit: "501" }).success).toBe(false);
+    expect(latencyQuery.parse({ hours: "48" })).toEqual({ hours: 48 });
+    expect(latencyQuery.safeParse({ hours: "0" }).success).toBe(false);
+    expect(checksQuery.parse({})).toEqual({ minutes: 60 });
+    expect(checksQuery.safeParse({ minutes: "181" }).success).toBe(false);
+  });
+});

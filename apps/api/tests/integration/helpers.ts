@@ -76,6 +76,8 @@ export function client(app: TestApp["app"], ip = randomIp()) {
     ip,
     get: (path: string) => wrap(agent.get(path)),
     post: (path: string) => wrap(agent.post(path)),
+    patch: (path: string) => wrap(agent.patch(path)),
+    delete: (path: string) => wrap(agent.delete(path)),
   };
 }
 

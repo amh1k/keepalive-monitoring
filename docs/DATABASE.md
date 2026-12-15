@@ -1387,10 +1387,11 @@ Uses `outbox_due_idx`. `SKIP LOCKED` lets several notifier instances run without
 
 ```sql
 -- Current state on page load and on every SSE reconnect
-SELECT m.id, m.name, s.verdict, s.verdict_since, s.region_status
+SELECT m.id, m.name, m.type, m.target, m.paused_at, s.verdict, s.verdict_since, s.region_status
 FROM monitors m
 LEFT JOIN monitor_state s ON s.monitor_id = m.id
-WHERE m.user_id = $1 AND m.deleted_at IS NULL;                      -- monitors_user_idx
+WHERE m.user_id = $1 AND m.deleted_at IS NULL                       -- monitors_user_idx
+ORDER BY m.created_at, m.id;
 
 -- 24-hour latency chart, per region
 SELECT bucket, region, approx_percentile(0.5, latency) AS p50, approx_percentile(0.95, latency) AS p95

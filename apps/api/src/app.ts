@@ -11,6 +11,8 @@ import type { PrismaClient } from "./lib/db.js";
 import { errorHandler, HttpError, notFoundHandler } from "./lib/errors.js";
 import type { Logger } from "./lib/log.js";
 import type { Redis } from "./lib/redis.js";
+import { monitorsRouter } from "./monitors/routes.js";
+import { regionsRouter } from "./regions/routes.js";
 
 export type Deps = { config: Config; prisma: PrismaClient; redis: Redis; subscriber: Redis; log: Logger };
 
@@ -89,6 +91,9 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
       guest: limiter(deps, "guest", 60 * MIN, 5),
     }),
   );
+
+  app.use("/api/v2/regions", regionsRouter(deps));
+  app.use("/api/v2/monitors", monitorsRouter(deps));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
