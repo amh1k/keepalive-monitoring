@@ -20,7 +20,7 @@ const (
 // CallReport describes one finished probe call.
 type CallReport struct {
 	Region, ProbeID, Version, BatchID, Detail string
-	Outcome                                   string // OutcomeOK | OutcomeUnavailable
+	Outcome                                   string // OutcomeOK | OutcomeUnavailable | OutcomeSkipped
 	Health                                    kapb.ProbeHealth
 	ColdStart                                 bool
 	Checks                                    int
@@ -36,6 +36,8 @@ type Metrics struct {
 	batch      metric.Float64Histogram
 	check      metric.Float64Histogram
 	dropped    metric.Int64Counter
+	skipped    metric.Int64Counter
+	meter      metric.Meter
 }
 
 // NewMetrics creates the scheduler's instruments on m.
@@ -63,6 +65,11 @@ func NewMetrics(m metric.Meter) (*Metrics, error) {
 		metric.WithDescription("results dropped because the publisher's buffer was full")); err != nil {
 		return nil, err
 	}
+	if out.skipped, err = m.Int64Counter("politeness_skipped_total",
+		metric.WithDescription("checks not sent because of the per-host or per-region limits")); err != nil {
+		return nil, err
+	}
+	out.meter = m
 	return &out, nil
 }
 
@@ -78,8 +85,8 @@ func (m *Metrics) Drift(d time.Duration) {
 
 // Call records checks_dispatched_total, probe_batch_duration_ms and probe_check_duration_ms.
 func (m *Metrics) Call(r CallReport) {
-	if m == nil {
-		return
+	if m == nil || r.Outcome == OutcomeSkipped {
+		return // a skipped call was never sent; Skipped counts it
 	}
 	ctx := context.Background()
 	region := attribute.String("region", r.Region)
@@ -104,4 +111,53 @@ func (m *Metrics) Dropped(n int) {
 		return
 	}
 	m.dropped.Add(context.Background(), int64(n))
+}
+
+// Skipped records politeness_skipped_total.
+func (m *Metrics) Skipped(region, reason string, n int) {
+	if m == nil || n <= 0 {
+		return
+	}
+	m.skipped.Add(context.Background(), int64(n),
+		metric.WithAttributes(attribute.String("region", region), attribute.String("reason", reason)))
+}
+
+// RegisterGauges registers probe_inflight{region}, probe_health{region} (1 healthy, 0 unhealthy;
+// only for regions whose health is known) and schedule_size.
+func (m *Metrics) RegisterGauges(regions []string, inflight func(string) int,
+	health func(string) (healthy, known bool), scheduleSize func() int) error {
+	if m == nil {
+		return nil
+	}
+	gIn, err := m.meter.Int64ObservableGauge("probe_inflight",
+		metric.WithDescription("probe calls in flight per region"))
+	if err != nil {
+		return err
+	}
+	gHealth, err := m.meter.Int64ObservableGauge("probe_health",
+		metric.WithDescription("1 if the region's probe reported healthy in its last batch, else 0"))
+	if err != nil {
+		return err
+	}
+	gSize, err := m.meter.Int64ObservableGauge("schedule_size",
+		metric.WithDescription("monitors in the leader's schedule"))
+	if err != nil {
+		return err
+	}
+	_, err = m.meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		for _, r := range regions {
+			attrs := metric.WithAttributes(attribute.String("region", r))
+			o.ObserveInt64(gIn, int64(inflight(r)), attrs)
+			if healthy, known := health(r); known {
+				v := int64(0)
+				if healthy {
+					v = 1
+				}
+				o.ObserveInt64(gHealth, v, attrs)
+			}
+		}
+		o.ObserveInt64(gSize, int64(scheduleSize()))
+		return nil
+	}, gIn, gHealth, gSize)
+	return err
 }

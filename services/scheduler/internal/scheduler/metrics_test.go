@@ -112,7 +112,7 @@ func TestCallMetrics(t *testing.T) {
 		histCount(t, rm, "probe_check_duration_ms", fra, attribute.String("outcome", "fail")); ok != 2 || fail != 1 {
 		t.Fatalf("probe_check_duration_ms counts ok %d fail %d", ok, fail)
 	}
-	allowed := map[attribute.Key]bool{"region": true, "outcome": true, "verdict": true, "channel": true}
+	allowed := map[attribute.Key]bool{"region": true, "outcome": true, "reason": true, "verdict": true, "channel": true}
 	for k := range attributeKeys(rm) {
 		if !allowed[k] {
 			t.Errorf("attribute %q on a data point", k)
@@ -125,6 +125,10 @@ func TestMetricsAreNilSafe(t *testing.T) {
 	m.Drift(time.Second)
 	m.Call(CallReport{Checks: 1})
 	m.Dropped(1)
+	m.Skipped("fra", "host_rate", 1)
+	if err := m.RegisterGauges(nil, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestDriftIsTickLateness(t *testing.T) {
@@ -172,5 +176,73 @@ func TestDroppedResultsAreCounted(t *testing.T) {
 	}
 	if n := sumValue(t, collect(), "results_dropped_total"); n != 3 {
 		t.Fatalf("results_dropped_total = %d", n)
+	}
+}
+
+// gaugeValue is an int64 gauge's value with these attributes; ok is false if there is no point.
+func gaugeValue(t *testing.T, rm metricdata.ResourceMetrics, name string, attrs ...attribute.KeyValue) (int64, bool) {
+	t.Helper()
+	m, found := telemetrytest.Find(rm, name)
+	if !found {
+		return 0, false
+	}
+	want := attribute.NewSet(attrs...)
+	for _, p := range m.Data.(metricdata.Gauge[int64]).DataPoints {
+		if p.Attributes.Equals(&want) {
+			return p.Value, true
+		}
+	}
+	return 0, false
+}
+
+func TestFleetGauges(t *testing.T) {
+	met, collect := newTestMetrics(t)
+	fleet := NewFleet(&fakeFleetStore{}, nil)
+	var inflight, size atomic.Int64
+	if err := met.RegisterGauges([]string{"fra", "iad"}, func(r string) int {
+		if r == "fra" {
+			return int(inflight.Load())
+		}
+		return 0
+	}, fleet.Health, func() int { return int(size.Load()) }); err != nil {
+		t.Fatal(err)
+	}
+	inflight.Store(3)
+	size.Store(42)
+	fleet.Record(CallReport{Region: "fra", ProbeID: "aws:eu-central-1", Outcome: OutcomeOK, Health: kapb.ProbeHealth_PROBE_HEALTH_UNHEALTHY, At: time.Now()})
+	rm := collect()
+	fra, iad := attribute.String("region", "fra"), attribute.String("region", "iad")
+	if v, ok := gaugeValue(t, rm, "probe_inflight", fra); !ok || v != 3 {
+		t.Fatalf("probe_inflight{fra} = %d, %v", v, ok)
+	}
+	if v, ok := gaugeValue(t, rm, "probe_inflight", iad); !ok || v != 0 {
+		t.Fatalf("probe_inflight{iad} = %d, %v", v, ok)
+	}
+	if v, ok := gaugeValue(t, rm, "schedule_size"); !ok || v != 42 {
+		t.Fatalf("schedule_size = %d, %v", v, ok)
+	}
+	if v, ok := gaugeValue(t, rm, "probe_health", fra); !ok || v != 0 {
+		t.Fatalf("probe_health{fra} = %d, %v", v, ok)
+	}
+	if _, ok := gaugeValue(t, rm, "probe_health", iad); ok {
+		t.Fatal("probe_health{iad} reported for a region never seen")
+	}
+}
+
+func TestSkippedMetric(t *testing.T) {
+	met, collect := newTestMetrics(t)
+	met.Skipped("fra", "host_rate", 3)
+	met.Skipped("fra", "concurrency", 50)
+	met.Call(CallReport{Region: "fra", Outcome: OutcomeSkipped, Checks: 50, Detail: DetailConcurrency})
+	rm := collect()
+	fra := attribute.String("region", "fra")
+	if n := sumValue(t, rm, "politeness_skipped_total", fra, attribute.String("reason", "host_rate")); n != 3 {
+		t.Fatalf("host_rate = %d", n)
+	}
+	if n := sumValue(t, rm, "politeness_skipped_total", fra, attribute.String("reason", "concurrency")); n != 50 {
+		t.Fatalf("concurrency = %d", n)
+	}
+	if _, ok := telemetrytest.Find(rm, "checks_dispatched_total"); ok {
+		t.Fatal("a skipped call counted as dispatched")
 	}
 }

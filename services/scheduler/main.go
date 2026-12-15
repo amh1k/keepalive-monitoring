@@ -6,8 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,6 +79,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	concurrency := scheduler.DefaultConcurrency
+	if v := os.Getenv("KA_PROBE_CONCURRENCY"); v != "" {
+		if concurrency, err = strconv.Atoi(v); err != nil || concurrency < 1 {
+			return fmt.Errorf("KA_PROBE_CONCURRENCY: %q is not a positive integer", v)
+		}
+	}
 	keys, err := secrets.ParseKeyRing(os.Getenv("KA_ENC_KEYS"))
 	if err != nil {
 		return fmt.Errorf("KA_ENC_KEYS: %w", err)
@@ -117,10 +126,15 @@ func run() error {
 	rdb := redis.NewClient(ropts)
 	defer rdb.Close()
 
-	s := scheduler.NewService(scheduler.Config{Tick: tick, Probes: ps, Keys: keys, Metrics: metrics},
+	s := scheduler.NewService(scheduler.Config{Tick: tick, Probes: ps, Keys: keys, Metrics: metrics,
+		Concurrency: concurrency},
 		&scheduler.Store{Pool: pool}, rdb, &http.Client{}, log)
 	elector := leader.New(dbURL, leader.SchedulerLockKey, leader.Options{Logger: log})
 	if err := telemetry.RegisterLeader(meter, elector.IsLeader); err != nil {
+		return fmt.Errorf("metrics: %w", err)
+	}
+	regions := slices.Sorted(maps.Keys(ps))
+	if err := metrics.RegisterGauges(regions, s.InFlight, s.Health, s.ScheduleSize); err != nil {
 		return fmt.Errorf("metrics: %w", err)
 	}
 	err = elector.Run(ctx, s.Lead)
