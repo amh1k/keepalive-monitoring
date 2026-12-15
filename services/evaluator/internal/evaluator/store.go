@@ -28,6 +28,7 @@ type StoredResult struct {
 type Applied struct {
 	Round  *Round
 	State  MonitorState
+	From   Verdict // the verdict before this round; set for Known monitors
 	Effect Effect
 	Config MonitorConfig
 	Known  bool

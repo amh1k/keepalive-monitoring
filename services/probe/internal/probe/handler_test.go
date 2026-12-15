@@ -1,12 +1,16 @@
 package probe
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +18,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
+	"github.com/amh1k/keepalive-monitoring/pkg/pipeline"
 	"github.com/amh1k/keepalive-monitoring/pkg/probeauth"
 )
 
@@ -207,5 +212,47 @@ func TestColdStartOnlyOnFirstBatch(t *testing.T) {
 	_, second := call(t, h, makeBatch("fra", time.Now().UnixMilli(), srv.URL))
 	if !first.ProbeColdStart || second.ProbeColdStart {
 		t.Fatalf("cold start: first %v, second %v", first.ProbeColdStart, second.ProbeColdStart)
+	}
+}
+
+func TestBatchLogLine(t *testing.T) {
+	srv, _ := countingServer(t, 0, 200)
+	var buf bytes.Buffer
+	cfg := testConfig()
+	cfg.Log = slog.New(slog.NewJSONHandler(&buf, nil))
+	h := NewHandler(cfg)
+	now := time.Now().UnixMilli()
+	b := makeBatch("fra", now, srv.URL, srv.URL)
+	body, _ := proto.Marshal(b)
+	tp := pipeline.NewTraceparent()
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	req.Header.Set(probeauth.HeaderTimestamp, strconv.FormatInt(now, 10))
+	req.Header.Set(probeauth.HeaderSignature, probeauth.Sign(testSecret, now, body))
+	req.Header.Set("traceparent", tp)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	var lines []map[string]any
+	for _, raw := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["msg"] == "batch" {
+			lines = append(lines, m)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("%d batch lines: %s", len(lines), buf.String())
+	}
+	l := lines[0]
+	if l["batch_id"] != "b1" || l["region"] != "fra" || l["checks"] != float64(2) || l["health"] != "PROBE_HEALTH_HEALTHY" ||
+		l["cold_start"] != true || l["trace_id"] != pipeline.TraceID(tp) {
+		t.Fatalf("batch line %v", l)
+	}
+	if _, ok := l["ms"].(float64); !ok {
+		t.Fatalf("no ms in %v", l)
 	}
 }

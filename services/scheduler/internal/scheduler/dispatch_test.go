@@ -3,8 +3,10 @@ package scheduler
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
+	"github.com/amh1k/keepalive-monitoring/pkg/pipeline"
 	"github.com/amh1k/keepalive-monitoring/pkg/probeauth"
 )
 
@@ -319,4 +322,63 @@ func TestDeadlines(t *testing.T) {
 	if TickDeadline(now).Sub(now) != 40*time.Second || FastLaneDeadline(now, 7*time.Second).Sub(now) != 17*time.Second {
 		t.Fatal("deadlines")
 	}
+}
+
+func TestCallLogCarriesTraceID(t *testing.T) {
+	p := &fakeProbe{region: "fra"}
+	d, _ := setup(t, p)
+	var buf syncBuffer
+	d.Log = slog.New(slog.NewJSONHandler(&buf, nil))
+	var reports []CallReport
+	var mu sync.Mutex
+	d.Report = func(r CallReport) { mu.Lock(); reports = append(reports, r); mu.Unlock() }
+	rs := rounds(2, "fra")
+	rs[0].Traceparent, rs[1].Traceparent = pipeline.NewTraceparent(), pipeline.NewTraceparent()
+	now := time.Now()
+	d.Dispatch(context.Background(), rs, now, TickDeadline(now))
+
+	var lines []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["msg"] == "probe call" {
+			lines = append(lines, m)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("%d probe call lines: %s", len(lines), buf.String())
+	}
+	l := lines[0]
+	if l["region"] != "fra" || l["batch_id"] != p.batches[0].GetBatchId() || l["checks"] != float64(2) || l["outcome"] != OutcomeOK {
+		t.Fatalf("probe call line %v", l)
+	}
+	if _, ok := l["ms"].(float64); !ok {
+		t.Fatalf("no ms in %v", l)
+	}
+	if l["trace_id"] != pipeline.TraceID(rs[0].Traceparent) {
+		t.Fatalf("trace_id %v, want %s", l["trace_id"], pipeline.TraceID(rs[0].Traceparent))
+	}
+	if len(reports) != 1 || reports[0].BatchID != l["batch_id"] || reports[0].Outcome != OutcomeOK || reports[0].Checks != 2 ||
+		reports[0].ProbeID != "aws:fra" || len(reports[0].Results) != 2 || reports[0].Health != kapb.ProbeHealth_PROBE_HEALTH_HEALTHY {
+		t.Fatalf("reports %+v", reports)
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

@@ -810,26 +810,37 @@ chaos_truth(session_id, at, mode)                                  -- accuracy m
 - **Traces:** one trace per round: `scheduler.dispatch` → `probe.check` (with child spans per phase: dns, connect, tls, ttfb) → `scheduler.xadd` → `evaluator.process` → `evaluator.verdict` → `notifier.send`. Trace context travels in the HTTPS request headers to the probes, in the `tp` field of stream entries, in a `traceparent` field of pub/sub payloads, and in a column of each outbox row.
 - **Metrics** (via the OTel Collector, exported as Prometheus-compatible):
 
-| Metric | Type | Labels |
-|---|---|---|
-| `schedule_drift_ms` | histogram | |
-| `checks_dispatched_total` | counter | region |
-| `probe_check_duration_ms` | histogram | region, outcome |
-| `probe_inflight` | gauge | region |
-| `results_processed_total` | counter | |
-| `result_to_verdict_ms` | histogram | |
-| `round_verdicts_total` | counter | verdict |
-| `results_stream_lag` | gauge | (entries not yet read by the group) |
-| `results_stream_pending` | gauge | (read but not yet acknowledged) |
-| `results_dropped_total` | counter | |
-| `probe_batch_duration_ms` | histogram | region, outcome |
-| `redis_publish_errors_total` | counter | channel |
-| `alert_delivery_ms` | histogram | channel_type, outcome |
-| `outbox_pending` | gauge | status |
-| `sse_connections` | gauge | |
+| Metric | Type | Labels | Definition |
+|---|---|---|---|
+| `schedule_drift_ms` | histogram | | Scheduler: the dispatch start minus the tick's nominal time |
+| `checks_dispatched_total` | counter | region | Scheduler: checks sent to a region's probe |
+| `probe_check_duration_ms` | histogram | region, outcome | Scheduler: each check's `total_ms` as the probe reported it; `outcome` is `ok` or `fail` |
+| `probe_inflight` | gauge | region | Probe calls in flight |
+| `results_processed_total` | counter | | Evaluator: results committed to Postgres |
+| `result_to_verdict_ms` | histogram | | Evaluator: only rounds closed `ALL_REPORTED`; the commit time minus the round's newest `received_at` |
+| `round_verdicts_total` | counter | verdict | Evaluator: rounds closed, by verdict |
+| `results_stream_entries` | gauge | | Every evaluator replica: entries in `ka:results` |
+| `results_stream_oldest_age_seconds` | gauge | | Every evaluator replica: age of the oldest entry |
+| `results_stream_lag` | gauge | | Every evaluator replica: entries not yet read by the group, from `XINFO GROUPS`; absent while Redis reports no lag |
+| `results_stream_lag_seconds` | gauge | | Every evaluator replica: the newest entry's time minus the oldest pending entry's time (or the last delivered ID's time when nothing is pending) |
+| `results_stream_pending` | gauge | | Every evaluator replica: entries read but not yet acknowledged |
+| `results_dropped_total` | counter | | Scheduler: results dropped because the publisher's buffer was full |
+| `probe_batch_duration_ms` | histogram | region, outcome | Scheduler: one probe call, retry included; `outcome` is `ok` or `unavailable` |
+| `redis_publish_errors_total` | counter | channel | Failed `PUBLISH` calls (`ka:live` for the evaluator) |
+| `dead_letter_total` | counter | | Evaluator: entries moved to `ka:results:dead` |
+| `leader_status` | gauge | | Scheduler and evaluator: 1 while this replica holds its leader lock, else 0 |
+| `probe_health` | gauge | region | Scheduler: the region's last reported probe health |
+| `politeness_skipped_total` | counter | region, reason | Scheduler: checks not sent because of the per-host or concurrency limits |
+| `schedule_size` | gauge | | Scheduler: monitors in the schedule |
+| `backup_last_success_timestamp_seconds` | gauge | | Backup job: Unix time of the last successful backup |
+| `alert_delivery_ms` | histogram | channel_type, outcome | |
+| `outbox_pending` | gauge | status | |
+| `sse_connections` | gauge | | |
 
+- **Export:** metrics only, OTLP/HTTP to `OTEL_EXPORTER_OTLP_ENDPOINT` every 60 s; when it is unset, metrics are no-ops. `service.name` is `api`, `scheduler`, `evaluator` or `backup`. Instruments carry no unit, so the names above survive the OTLP-to-Prometheus translation unchanged. Millisecond histograms use the buckets 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000 and 30000. Span export comes later; until then, logs carry the correlation.
+- **Log correlation:** every log line about a request, round or probe call carries `trace_id`, the 32 lowercase hex of the W3C `traceparent`. One id follows API request → `MonitorEvent.traceparent` → fast-lane round → probe call (`probe call` in the scheduler, `batch` in the probe) → stream entry → `verdict changed` in the evaluator → LiveUpdate.
 - **Logs:** structured JSON with `trace_id`, shipped by the collector.
-- **Cardinality rule:** never use `monitor_id` as a metric label (it would blow the free tier's series limit). Per-monitor data lives in Timescale, not in metrics.
+- **Cardinality rule:** never use `monitor_id`, a user id or a URL as a metric label (it would blow the free tier's series limit). Per-monitor data lives in Timescale, not in metrics.
 
 ### 10.2 Backend for telemetry **[Proposal]**
 **Grafana Cloud free tier** at the start: reportedly 10k active metric series, 50 GB of logs/traces ingest, 14-day retention. That's ample if the cardinality rule above is followed (**verify current limits on grafana.com**). It costs nothing in RAM on the VM. Fallback if limits change: self-hosted Prometheus + Loki + Tempo + Grafana on a second small VM (about €6/month).

@@ -25,6 +25,7 @@ func LambdaHandler(h *Handler) func(context.Context, events.LambdaFunctionURLReq
 		if len(body) > MaxBodyBytes {
 			return events.LambdaFunctionURLResponse{StatusCode: http.StatusRequestEntityTooLarge}, nil
 		}
+		ctx = WithTraceparent(ctx, header(req.Headers, "traceparent"))
 		status, out := h.Handle(ctx, header(req.Headers, probeauth.HeaderTimestamp), header(req.Headers, probeauth.HeaderSignature), body)
 		resp := events.LambdaFunctionURLResponse{StatusCode: status}
 		if status == http.StatusOK {

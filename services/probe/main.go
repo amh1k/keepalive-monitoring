@@ -81,6 +81,7 @@ func run(args []string) error {
 		Secret:   []byte(secret),
 		Allow:    allow,
 		Canaries: canaries,
+		Log:      log,
 	})
 
 	if lambdaMode {

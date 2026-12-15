@@ -9,13 +9,16 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel"
 
 	"github.com/amh1k/keepalive-monitoring/pkg/leader"
 	"github.com/amh1k/keepalive-monitoring/pkg/secrets"
 	"github.com/amh1k/keepalive-monitoring/pkg/svc"
+	"github.com/amh1k/keepalive-monitoring/pkg/telemetry"
 	"github.com/amh1k/keepalive-monitoring/services/scheduler/internal/scheduler"
 )
 
@@ -90,6 +93,21 @@ func run() error {
 	ctx, cancel := svc.SignalContext()
 	defer cancel()
 
+	shutdown, err := telemetry.Setup(ctx, "scheduler")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdown(sctx)
+	}()
+	meter := otel.Meter("scheduler")
+	metrics, err := scheduler.NewMetrics(meter)
+	if err != nil {
+		return fmt.Errorf("metrics: %w", err)
+	}
+
 	dbURL := os.Getenv("DATABASE_URL")
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
@@ -99,9 +117,13 @@ func run() error {
 	rdb := redis.NewClient(ropts)
 	defer rdb.Close()
 
-	s := scheduler.NewService(scheduler.Config{Tick: tick, Probes: ps, Keys: keys},
+	s := scheduler.NewService(scheduler.Config{Tick: tick, Probes: ps, Keys: keys, Metrics: metrics},
 		&scheduler.Store{Pool: pool}, rdb, &http.Client{}, log)
-	err = leader.New(dbURL, leader.SchedulerLockKey, leader.Options{Logger: log}).Run(ctx, s.Lead)
+	elector := leader.New(dbURL, leader.SchedulerLockKey, leader.Options{Logger: log})
+	if err := telemetry.RegisterLeader(meter, elector.IsLeader); err != nil {
+		return fmt.Errorf("metrics: %w", err)
+	}
+	err = elector.Run(ctx, s.Lead)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}

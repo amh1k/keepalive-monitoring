@@ -28,6 +28,8 @@ type Config struct {
 	Refresh       time.Duration // full monitor config reload, default 5 min
 	MaxDeliveries int64         // an entry delivered more often goes to the dead letter, default 5
 	Events        string        // monitor events channel, default pipeline.MonitorEvents
+	Metrics       *Metrics      // nil = no metrics
+	Now           func() time.Time
 }
 
 const (
@@ -72,6 +74,9 @@ func NewService(cfg Config, store *Store, stream Stream, rdb redis.UniversalClie
 	}
 	if log == nil {
 		log = slog.Default()
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
 	}
 	return &Service{cfg: cfg, store: store, stream: stream, rdb: rdb, log: log,
 		configs: map[string]MonitorConfig{}, asm: NewAssembler(), states: map[string]MonitorState{}}
@@ -212,9 +217,11 @@ func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 func (s *Service) deadLetter(ctx context.Context, m redis.XMessage, reason string) {
 	s.log.Error("entry dead-lettered", "id", m.ID, "reason", reason)
-	retry(ctx, s.log, "dead letter", func(ctx context.Context) (struct{}, error) {
+	if _, ok := retry(ctx, s.log, "dead letter", func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, s.stream.DeadLetter(ctx, m, reason)
-	})
+	}); ok {
+		s.cfg.Metrics.DeadLettered()
+	}
 }
 
 // rebuild reloads configs, states and open rounds from Postgres and sets the watermark. It retries
@@ -425,9 +432,9 @@ func (s *Service) process(ctx context.Context, msgs []redis.XMessage) {
 	var bo backoff
 	failures := 0
 	for {
-		fresh, err := s.attempt(ctx, items)
+		b, fresh, err := s.attempt(ctx, items)
 		if err == nil {
-			s.finish(ctx, items, fresh)
+			s.afterCommit(ctx, items, b, fresh)
 			return
 		}
 		if ctx.Err() != nil {
@@ -456,9 +463,9 @@ func (s *Service) oneByOne(ctx context.Context, items []item) {
 		saved := s.asm.Watermark()
 		var bo backoff
 		for {
-			fresh, err := s.attempt(ctx, []item{it})
+			b, fresh, err := s.attempt(ctx, []item{it})
 			if err == nil {
-				s.finish(ctx, []item{it}, fresh)
+				s.afterCommit(ctx, []item{it}, b, fresh)
 				break
 			}
 			if ctx.Err() != nil || !s.rebuild(ctx, saved) {
@@ -502,7 +509,7 @@ func keyOf(e Entry) RoundKey { return RoundKey{e.Result.GetMonitorId(), e.Result
 
 // attempt assembles the batch in memory and commits it. On error the in-memory state is stale and
 // the caller rebuilds it.
-func (s *Service) attempt(ctx context.Context, items []item) ([]StoredResult, error) {
+func (s *Service) attempt(ctx context.Context, items []item) (*Batch, []StoredResult, error) {
 	var keys []RoundKey
 	asked := map[RoundKey]bool{}
 	for _, it := range items {
@@ -516,7 +523,7 @@ func (s *Service) attempt(ctx context.Context, items []item) ([]StoredResult, er
 	}
 	closed, err := s.store.ClosedRounds(ctx, keys) // D7
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	b := &Batch{}
 	for _, it := range items {
@@ -540,7 +547,7 @@ func (s *Service) attempt(ctx context.Context, items []item) ([]StoredResult, er
 		mon := r.Key.MonitorID
 		cfg, known, err := s.config(ctx, mon, missing)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		a := Applied{Round: r, Config: cfg, Known: known}
 		if known {
@@ -548,7 +555,7 @@ func (s *Service) attempt(ctx context.Context, items []item) ([]StoredResult, er
 			if !ok {
 				st = MonitorState{Verdict: Unknown, VerdictSince: time.UnixMilli(r.Key.ScheduledAtMs)}
 			}
-			a.State = st
+			a.State, a.From = st, st.Verdict
 			if next, eff, applied := Apply(st, cfg, r); applied {
 				s.states[mon] = next
 				a.State, a.Effect = next, eff
@@ -557,9 +564,29 @@ func (s *Service) attempt(ctx context.Context, items []item) ([]StoredResult, er
 		b.Applied = append(b.Applied, a)
 	}
 	if b.empty() {
-		return nil, nil
+		return b, nil, nil
 	}
-	return s.store.Commit(ctx, b)
+	fresh, err := s.store.Commit(ctx, b)
+	return b, fresh, err
+}
+
+// afterCommit records the committed batch, logs verdict changes, then acknowledges and publishes.
+func (s *Service) afterCommit(ctx context.Context, items []item, b *Batch, fresh []StoredResult) {
+	s.cfg.Metrics.Committed(s.cfg.Now(), len(b.Results), b.Applied)
+	newest := map[string]string{} // monitor → traceparent of its newest entry in the batch
+	for _, it := range items {
+		if it.entry.Source != kapb.ResultEntry_SOURCE_WATERMARK {
+			newest[it.entry.Result.GetMonitorId()] = it.entry.Traceparent
+		}
+	}
+	for _, a := range b.Applied {
+		if a.Known && a.From != a.State.Verdict {
+			mon := a.Round.Key.MonitorID
+			s.log.Info("verdict changed", "monitor_id", mon, "from", string(a.From), "to", string(a.State.Verdict),
+				"scheduled_at_ms", a.Round.Key.ScheduledAtMs, "trace_id", pipeline.TraceID(newest[mon]))
+		}
+	}
+	s.finish(ctx, items, fresh)
 }
 
 // finish acknowledges the entries, trims the stream and publishes live updates.
@@ -622,6 +649,7 @@ func (s *Service) publish(ctx context.Context, fresh []StoredResult) {
 			continue
 		}
 		if err := s.rdb.Publish(ctx, pipeline.LiveChannel(mon), b).Err(); err != nil && ctx.Err() == nil {
+			s.cfg.Metrics.PublishFailed()
 			s.log.Warn("publish live update", "monitor_id", mon, "err", err)
 		}
 	}
