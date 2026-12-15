@@ -20,11 +20,25 @@ export function sseWriter(res: Pick<Response, "write" | "end" | "writableLength"
   };
 }
 
+type LiveConn = { closed: boolean; cleanup?: () => void };
+
 const idsSchema = z.array(z.uuid()).min(1).max(MAX_MONITORS);
 
 export function liveRouter(deps: Deps, hub: LiveHub, heartbeatMs = 15_000): Router {
   const router = Router();
-  router.get("/", requireUser(deps), async (req, res) => {
+  // Listen for close before any await, including requireUser's. A client that leaves while we
+  // wait on Postgres would otherwise fire "close" before anyone listens, and its subscription and
+  // timer would leak.
+  router.get("/", (_req, res, next) => {
+    const conn: LiveConn = { closed: false };
+    res.locals.live = conn;
+    res.on("close", () => {
+      conn.closed = true;
+      conn.cleanup?.();
+    });
+    next();
+  }, requireUser(deps), async (req, res) => {
+    const conn = res.locals.live as LiveConn;
     const raw = typeof req.query.monitors === "string" ? req.query.monitors : "";
     const ids = [...new Set(raw.split(",").map((s) => s.trim()).filter(Boolean))];
     const parsed = idsSchema.safeParse(ids);
@@ -35,6 +49,8 @@ export function liveRouter(deps: Deps, hub: LiveHub, heartbeatMs = 15_000): Rout
       where: { id: { in: parsed.data }, user_id: req.user!.id, deleted_at: null },
     });
     if (owned !== parsed.data.length) throw new HttpError(404, "NOT_FOUND", "Monitor not found");
+    // The client may have left during requireUser's or our own query: set nothing up for it.
+    if (conn.closed || res.destroyed || req.socket.destroyed) return;
 
     res.status(200).set({
       "Content-Type": "text/event-stream",
@@ -49,10 +65,10 @@ export function liveRouter(deps: Deps, hub: LiveHub, heartbeatMs = 15_000): Rout
     };
     const remove = hub.add(parsed.data, (json) => write(`event: live\ndata: ${json}\n\n`), end);
     const ping = setInterval(() => write(": ping\n\n"), heartbeatMs);
-    res.on("close", () => {
+    conn.cleanup = () => {
       clearInterval(ping);
       remove();
-    });
+    };
   });
   return router;
 }
