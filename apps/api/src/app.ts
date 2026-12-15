@@ -11,6 +11,8 @@ import type { PrismaClient } from "./lib/db.js";
 import { errorHandler, HttpError, notFoundHandler } from "./lib/errors.js";
 import type { Logger } from "./lib/log.js";
 import type { Redis } from "./lib/redis.js";
+import { LiveHub } from "./live/hub.js";
+import { liveRouter } from "./live/routes.js";
 
 export type Deps = { config: Config; prisma: PrismaClient; redis: Redis; subscriber: Redis; log: Logger };
 
@@ -42,7 +44,6 @@ function limiter(deps: Deps, name: string, windowMs: number, limit: number): Req
 }
 
 export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): express.Express {
-  void opts; // heartbeatMs is used by the live router (Task 10)
   const { config } = deps;
   const app = express();
   app.disable("x-powered-by");
@@ -89,6 +90,8 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
       guest: limiter(deps, "guest", 60 * MIN, 5),
     }),
   );
+
+  app.use("/api/v2/live", liveRouter(deps, new LiveHub(deps.subscriber, deps.log), opts.heartbeatMs));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
