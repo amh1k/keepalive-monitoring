@@ -145,7 +145,8 @@ Each feature lists: **what the user sees**, **behaviour rules**, and **the engin
 
 **Behaviour rules**
 - Redirects are **not** followed by default (keeps the SSRF guarantee). An option "follow up to 3 redirects" re-validates each hop against the SSRF rules.
-- Each probe request sends `User-Agent: KeepaliveBot/2 (+https://<domain>/bot)` and `X-Keepalive-Region: <region>`, so users can recognise or allowlist our traffic.
+- Each probe request sends `User-Agent: KeepaliveBot/2 (+https://v2.<domain>/bot)` and `X-Keepalive-Region: <region>`, so users can recognise or allowlist our traffic.
+- **Bot page (D30):** `KA_BOT_URL` is `https://v2.<domain>/bot`, a static page of the web app. It says what the bot is, that it runs from `fra`, `iad` and `sin`, how often it calls, and how a site owner asks for exclusion: the host is added to the target denylist (D34), so new monitors for it are refused and existing ones are paused.
 - Response bodies are never stored, only the keyword verdict and the first 512 bytes of error bodies (truncated, for diagnosis).
 
 ### 4.2 Multi-region checks with quorum
@@ -309,6 +310,7 @@ Each button triggers an **immediate round** on the session's demo monitor throug
 ### 5.3 Demo reliability requirements
 - Demo target and core infra are monitored by **an external free uptime service** as well. (Dogfooding alone isn't enough: if we're down we can't tell ourselves.)
 - The landing page is static (Cloudflare Pages), so it loads even if the backend is down. In that case it shows "the live demo is temporarily unavailable" plus the GIF and the architecture write-up, never a blank error (anti-goal A4).
+- **Availability check (D29):** the landing page renders at once, then calls `GET /api/v2/regions` (public, cheap) with a 3 s timeout. A network error, a timeout or a 5xx shows "The live demo is temporarily unavailable." and disables "Try it". "Try it" calls `GET /auth/me` first (refreshing an expired access token once) and reuses any session, guest or full; only without one does it call `POST /auth/guest`. Reloads then never burn the 5-per-hour guest limit.
 - A nightly synthetic test runs the 2-minute path end to end (Playwright in GitHub Actions) and alerts you if it breaks.
 
 ---

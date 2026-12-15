@@ -1,0 +1,81 @@
+import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useCallback, type ReactNode } from "react";
+import { Navigate, useLocation } from "react-router";
+import { api, ApiError, refreshSession } from "../api/client";
+import { keys } from "../api/queries";
+import type { User } from "../api/types";
+
+export { UpgradeForm } from "./UpgradeForm";
+
+const isUnauthenticated = (e: unknown) => e instanceof ApiError && e.status === 401;
+
+/**
+ * The signed-in user, or null. An expired access token is refreshed once first, so a reload
+ * after 15 minutes keeps the session.
+ */
+export async function fetchMe(): Promise<User | null> {
+  const get = async () => (await api<{ user: User }>("/api/v2/auth/me")).user;
+  try {
+    return await get();
+  } catch (e) {
+    if (!isUnauthenticated(e)) throw e;
+  }
+  if ((await refreshSession()) === "signed-out") return null;
+  try {
+    return await get();
+  } catch (e) {
+    if (isUnauthenticated(e)) return null;
+    throw e;
+  }
+}
+
+export function useMe(): UseQueryResult<User | null> {
+  return useQuery({ queryKey: keys.me, queryFn: fetchMe, retry: false, staleTime: 60_000 });
+}
+
+/** "Try it": reuse any session, and only then create a guest (D29). */
+export function useStartGuest(): () => Promise<User> {
+  const qc = useQueryClient();
+  return useCallback(async () => {
+    let user = await fetchMe();
+    user ??= (await api<{ user: User }>("/api/v2/auth/guest", { method: "POST" })).user;
+    qc.setQueryData(keys.me, user);
+    return user;
+  }, [qc]);
+}
+
+/** Signs out: ends the refresh token family and clears every cached query. */
+export function useSignOut(): () => Promise<void> {
+  const qc = useQueryClient();
+  return useCallback(async () => {
+    try {
+      await api("/api/v2/auth/logout", { method: "POST" });
+    } finally {
+      qc.clear();
+      qc.setQueryData(keys.me, null);
+    }
+  }, [qc]);
+}
+
+/** A path inside the app that is safe to send the user to after sign-in. */
+export function safeNext(next: string | null): string {
+  return next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/app";
+}
+
+export function RequireUser({ children }: { children: ReactNode }): ReactNode {
+  const me = useMe();
+  const location = useLocation();
+  if (me.isPending) return <p role="status">Loading…</p>;
+  if (me.isError) {
+    return (
+      <p role="alert">
+        The server could not be reached. <button type="button" onClick={() => void me.refetch()}>Try again</button>
+      </p>
+    );
+  }
+  if (!me.data) {
+    const next = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?next=${next}`} replace />;
+  }
+  return children;
+}

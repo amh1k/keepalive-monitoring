@@ -1,0 +1,100 @@
+.page {
+  display: grid;
+  gap: 2.5rem;
+}
+
+.hero {
+  display: grid;
+  gap: 1rem;
+  padding-top: 1.5rem;
+}
+
+.hero h1 {
+  margin: 0;
+  font-size: clamp(1.75rem, 5vw, 2.75rem);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  max-width: 22ch;
+}
+
+.lede {
+  margin: 0;
+  font-size: 1.125rem;
+  color: var(--muted);
+  max-width: 60ch;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+}
+
+.cta {
+  font: inherit;
+  font-size: 1.125rem;
+  font-weight: 600;
+  padding: 0.625rem 1.5rem;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  cursor: pointer;
+}
+
+.cta:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.hint {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.notice,
+.error {
+  margin: 0;
+  padding: 0.625rem 0.875rem;
+  border-radius: 8px;
+  max-width: 60ch;
+}
+
+.notice {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.error {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.features {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+}
+
+.features article {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1rem;
+  background: var(--surface);
+}
+
+.features h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.0625rem;
+}
+
+.features p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.footnote {
+  margin: 0;
+  color: var(--muted);
+}
