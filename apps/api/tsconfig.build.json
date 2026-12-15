@@ -3,15 +3,8 @@
   "compilerOptions": {
     "outDir": "./dist",
     "rootDir": ".",
-    "noEmit": false,
-    "skipLibCheck": true
+    "noEmit": false
   },
   "include": ["src/**/*.ts", "generated/**/*.ts"],
-  "exclude": [
-    "src/**/*.test.ts",
-    "tests/**",
-    "monitoring-frontend/**",
-    "dist/**",
-    "node_modules/**"
-  ]
+  "exclude": ["src/**/*.test.ts", "tests/**", "dist/**", "node_modules/**"]
 }

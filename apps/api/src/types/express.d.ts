@@ -1,10 +1,16 @@
-import { UserModel } from "../../generated/prisma/models/User"; // or your user type
+import type { Logger } from "../lib/log.js";
 
-export {};
 declare global {
   namespace Express {
     interface Request {
-      user?: UserModel;
+      /** Set by requireUser. */
+      user?: { id: string; isGuest: boolean };
+      /** Request id, also sent back as X-Request-Id. */
+      id?: string;
+      /** Logger carrying the request id. */
+      log?: Logger;
     }
   }
 }
+
+export {};

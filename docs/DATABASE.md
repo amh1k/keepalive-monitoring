@@ -595,12 +595,14 @@ CREATE INDEX api_tokens_user_idx ON api_tokens (user_id);
 
 **Notes**
 - Email uniqueness is on `lower(email)`, so `Bob@x.io` and `bob@x.io` are the same account.
+- **Emails are stored trimmed and lowercased** by the API and looked up by exact match (`lower(email) = $1`, which the unique index serves). Never use Prisma's `mode: "insensitive"`: it becomes `ILIKE`, where `_` and `%` are wildcards.
 - **Sign-in lookup:** password sign-in finds the user by `lower(email)`; Google and GitHub sign-in find them by `(provider, provider_subject)`, never by email, because a provider email can change or be reused.
 - **Every member can still sign in:** a member needs a password **or** at least one `user_identities` row. A `CHECK` can't look at another table, so the API enforces this: unlinking the last identity of an account without a password is refused.
 - **Linking** happens only for an already signed-in user (from settings). An unknown `(provider, subject)` whose email matches an existing account is **not** merged into it, because matching emails is a known account-takeover path. The user signs in to that account first and links from there.
 - Google and GitHub access tokens are used once during sign-in and never stored; the OAuth `state`, PKCE verifier and OIDC nonce live in Redis for 10 minutes (`ka:oauth:<state>`).
 - A guest becomes a member with one `UPDATE` (set the email, plus a password or a new `user_identities` row in the same transaction; `is_guest = false`, `guest_expires_at = NULL`); the constraints check that the result is a valid member, and the guest's monitors stay attached.
 - Refresh-token **reuse detection**: rotating a token sets `used_at` and issues a new one in the same family. If a token with `used_at` set is presented again, it was stolen, so every token in its family is revoked.
+- **Two tabs racing:** a token presented again **within 10 s** of its rotation is treated as two tabs refreshing at once, not theft: the API answers 401 `REFRESH_RACE` and revokes nothing (the other request already set the new cookie). Only reuse after that window revokes the family (`TOKEN_REUSED`).
 
 ### 4.3 Monitor configuration
 

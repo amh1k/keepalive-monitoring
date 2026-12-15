@@ -1,80 +1,96 @@
-import express from "express";
-import cors from "cors";
-import monitorRouter from "./routes/monitor.routes.js";
-import userRouter from "./routes/user.routes.js";
+import { randomUUID } from "node:crypto";
 import cookieParser from "cookie-parser";
-import notificationRouter from "./routes/notification.route.js";
-import statsRouter from "./routes/stats.route.js";
-import { redis } from "./lib/redis.js";
-import rateLimit from "express-rate-limit";
-import RedisStore from "rate-limit-redis";
+import cors from "cors";
+import express from "express";
+import type { RequestHandler } from "express";
+import { rateLimit } from "express-rate-limit";
+import { RedisStore, type RedisReply } from "rate-limit-redis";
+import { authRouter } from "./auth/routes.js";
+import type { Config } from "./config.js";
+import type { PrismaClient } from "./lib/db.js";
+import { errorHandler, HttpError, notFoundHandler } from "./lib/errors.js";
+import type { Logger } from "./lib/log.js";
+import type { Redis } from "./lib/redis.js";
 
-const app = express();
+export type Deps = { config: Config; prisma: PrismaClient; redis: Redis; subscriber: Redis; log: Logger };
 
-app.use(express.json());
-app.use(cookieParser());
-app.use(
-  cors({
-    origin: process.env.FRONTEND_URL || "http://localhost:3000",
-    credentials: true,
-  }),
-);
+const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const MIN = 60_000;
 
-// ─── Rate Limiter ─────────────────────────────────────────────────────────────
-// Single limiter — one counter per request, double count impossible
-// req.path inside app.use("/api/") is relative e.g. "/v1/user/login"
-
-const SKIP_ROUTES = ["/v1/user/me", "/v1/user/refresh-token"];
-
-const AUTH_ROUTES = ["/v1/user/login", "/v1/user/register"];
-
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: (req) => {
-    if (AUTH_ROUTES.includes(req.path)) return 20;
-    return 100;
-  },
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    status: 429,
-    message: "Too many requests, please try again later.",
-  },
-  skip: (req) => {
-    if (process.env.NODE_ENV === "test") return true;
-    return SKIP_ROUTES.includes(req.path);
-  },
-  store: new RedisStore({
-    // @ts-expect-error - ioredis and rate-limit-redis type mismatch
-    sendCommand: (...args: string[]) => redis.call(...args),
-  }),
-});
-
-app.use("/api/", limiter);
-
-// ─── Routes ───────────────────────────────────────────────────────────────────
-
-app.use("/api/v1/monitor", monitorRouter);
-app.use("/api/v1/user", userRouter);
-app.use("/api/v1/notifications", notificationRouter);
-app.use("/api/v1/stats", statsRouter);
-
-// ─── Health Check ─────────────────────────────────────────────────────────────
-
-app.get("/health", async (_req, res) => {
-  try {
-    await redis.ping();
-    res.status(200).json({
-      status: "UP",
-      timestamp: new Date().toISOString(),
-      services: { redis: "CONNECTED" },
-    });
-  } catch (err) {
-    res.status(503).json({
-      status: "DOWN",
-      services: { redis: "DISCONNECTED" },
-    });
+/** A Redis-backed limiter that fails open while Redis is down (Review Focus 4). */
+function limiter(deps: Deps, name: string, windowMs: number, limit: number): RequestHandler {
+  const store = new RedisStore({
+    prefix: `ka:rl:${name}:`,
+    sendCommand: (command: string, ...args: string[]) =>
+      deps.redis.call(command, ...args) as Promise<RedisReply>,
+  });
+  // The store loads its Lua scripts at construction; while Redis is down those promises reject
+  // before anyone awaits them. It reloads them on the next request, so this rejection is harmless.
+  for (const k of ["incrementScriptSha", "getScriptSha"] as const) {
+    (store as unknown as Record<string, Promise<unknown>>)[k]?.catch(() => {});
   }
-});
+  return rateLimit({
+    windowMs,
+    limit,
+    store,
+    passOnStoreError: true,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    handler: (_req, _res, next) =>
+      next(new HttpError(429, "RATE_LIMITED", "Too many requests, try again later")),
+  });
+}
 
-export default app;
+export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): express.Express {
+  void opts; // heartbeatMs is used by the live router (Task 10)
+  const { config } = deps;
+  const app = express();
+  app.disable("x-powered-by");
+  app.set("trust proxy", config.trustProxy);
+
+  app.use((req, res, next) => {
+    req.id = randomUUID();
+    res.setHeader("X-Request-Id", req.id);
+    const id = req.id;
+    req.log = {
+      info: (m, f) => deps.log.info(m, { requestId: id, ...f }),
+      warn: (m, f) => deps.log.warn(m, { requestId: id, ...f }),
+      error: (m, f) => deps.log.error(m, { requestId: id, ...f }),
+    };
+    next();
+  });
+
+  app.get("/healthz", async (_req, res) => {
+    const [db, redis] = await Promise.all([
+      deps.prisma.$queryRaw`SELECT 1`.then(() => "ok", () => "error"),
+      deps.redis.ping().then(() => "ok", () => "error"),
+    ]);
+    res.status(db === "ok" && redis === "ok" ? 200 : 503).json({ db, redis });
+  });
+
+  app.use("/api", cors({ origin: config.webOrigins, credentials: true }));
+  app.use("/api", (req, _res, next) => {
+    if (STATE_CHANGING.has(req.method)) {
+      const origin = req.get("origin");
+      if (!origin || !config.webOrigins.includes(origin)) {
+        throw new HttpError(403, "BAD_ORIGIN", "Requests must come from the Keepalive web app");
+      }
+    }
+    next();
+  });
+  app.use("/api", limiter(deps, "api", 15 * MIN, 300));
+  app.use(express.json({ limit: "64kb" }));
+  app.use(cookieParser());
+
+  app.use(
+    "/api/v2/auth",
+    authRouter(deps, {
+      auth: limiter(deps, "auth", 15 * MIN, 20),
+      guest: limiter(deps, "guest", 60 * MIN, 5),
+    }),
+  );
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+  return app;
+}

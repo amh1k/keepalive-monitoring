@@ -1,7 +1,32 @@
-import app from "./app.js";
-import "../src/workers/monitor.worker.js";
-import "../src/workers/notification.worker.js";
-const port = process.env.PORT || 3000;
-app.listen(port, () => {
-  console.log(`Keep alive api running on port ${port}`);
+import "dotenv/config";
+import { createApp } from "./app.js";
+import { loadConfig } from "./config.js";
+import { createPrisma } from "./lib/db.js";
+import { createLogger } from "./lib/log.js";
+import { createRedis, createSubscriber } from "./lib/redis.js";
+
+const log = createLogger({ service: "api" });
+const config = loadConfig(process.env);
+const prisma = createPrisma(config.databaseUrl);
+const redis = createRedis(config.redisUrl);
+const subscriber = createSubscriber(config.redisUrl);
+for (const [name, conn] of [["redis", redis], ["subscriber", subscriber]] as const) {
+  conn.on("error", (err) => log.warn("redis connection error", { conn: name, err: err.message }));
+}
+
+const server = createApp({ config, prisma, redis, subscriber, log }).listen(config.port, () => {
+  log.info("api listening", { port: config.port });
 });
+
+let closing = false;
+async function shutdown(signal: string) {
+  if (closing) return;
+  closing = true;
+  log.info("shutting down", { signal });
+  server.close();
+  server.closeAllConnections();
+  await Promise.allSettled([prisma.$disconnect(), redis.quit(), subscriber.quit()]);
+  process.exit(0);
+}
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));

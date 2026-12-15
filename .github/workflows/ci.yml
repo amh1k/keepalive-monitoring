@@ -19,6 +19,32 @@ jobs:
   node:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      db:
+        image: timescale/timescaledb-ha:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: keepalive
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d keepalive"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 60
+          --health-start-period 20s
+      redis:
+        image: redis:7.4-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      KA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5433/keepalive?sslmode=disable
+      KA_TEST_API_DATABASE_URL: postgres://ka_api_svc:ci_api@localhost:5433/keepalive?sslmode=disable
+      KA_TEST_REDIS_URL: redis://localhost:6379/0
+      KA_REQUIRE_DB: "1" # a database test that would skip fails instead
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -26,14 +52,34 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - uses: ./.github/actions/setup-db
+        with:
+          database-url: ${{ env.KA_TEST_DATABASE_URL }}
+      - name: Prisma schema matches the database
+        # `prisma db pull` output fails Prisma's own validation (two one-to-one back-relations on
+        # monitors), so schema.prisma carries one fix: those two fields are lists. The check applies
+        # the same fix to a fresh pull and compares.
+        working-directory: apps/api
+        env:
+          DATABASE_URL: ${{ env.KA_TEST_DATABASE_URL }}
+        run: |
+          npx prisma db pull --print \
+            | sed -E 's/^(  heartbeats +)heartbeats\?$/\1heartbeats[]/; s/^(  incidents +)incidents\?$/\1incidents[]/' \
+            > /tmp/pulled.prisma
+          if ! diff -B /tmp/pulled.prisma prisma/schema.prisma; then
+            echo "::error::apps/api/prisma/schema.prisma differs from the database: re-run prisma db pull (see the comment in this step)"
+            exit 1
+          fi
       - name: Generate the Prisma client
         run: npm exec -w @keepalive/api -- prisma generate
         env:
           DATABASE_URL: postgres://ci@localhost/ci # generate never connects
-      - name: API unit tests
-        run: npm exec -w @keepalive/api -- vitest run tests/unit
       - name: API type check
         run: npm exec -w @keepalive/api -- tsc --noEmit -p tsconfig.build.json
+      - name: API unit tests
+        run: npm run test:unit -w @keepalive/api
+      - name: API integration tests
+        run: npm run test:integration -w @keepalive/api
       - name: Web build
         run: npm run build -w @keepalive/web
       # No web lint yet: the existing frontend has 16 lint errors (unchanged since the monorepo move).
@@ -73,18 +119,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Apply the migrations
-        run: >-
-          docker run --rm --network host -v "$PWD/migrations:/migrations:ro"
-          ghcr.io/amacneil/dbmate:2 --url "$KA_TEST_DATABASE_URL" --migrations-dir /migrations
-          --no-dump-schema --wait up
-      - name: Create the service logins
-        # psql from the database image (already pulled for the service), as in the dev stack.
-        run: >-
-          docker run --rm --network host -v "$PWD/infra/db:/infra:ro" --entrypoint psql
-          timescale/timescaledb-ha:pg16 "$KA_TEST_DATABASE_URL" -v ON_ERROR_STOP=1
-          -v api_pw=ci_api -v scheduler_pw=ci_scheduler -v evaluator_pw=ci_evaluator
-          -v notifier_pw=ci_notifier -f /infra/roles.sql
+      - uses: ./.github/actions/setup-db
+        with:
+          database-url: ${{ env.KA_TEST_DATABASE_URL }}
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
