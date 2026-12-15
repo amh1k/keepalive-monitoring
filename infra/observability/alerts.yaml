@@ -1,0 +1,63 @@
+# Operator alerts (spec 10.3, D43). Prometheus rule format: promtool checks and tests them in CI
+# (alerts.test.yaml), and the deploy workflow syncs them to Grafana Cloud's Mimir ruler with
+# mimirtool, adding `namespace: keepalive` at sync time (promtool rejects that key).
+# Metrics are exported every 60 s (D40), so "no leader" means no leader for 1 min.
+groups:
+  - name: keepalive
+    rules:
+      - alert: LeaderMissing
+        expr: sum by (job) (leader_status{job=~"scheduler|evaluator"}) < 1 or absent(leader_status{job="scheduler"}) or absent(leader_status{job="evaluator"})
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "No {{ $labels.job }} leader for 1 min"
+      - alert: ResultsStreamLag
+        expr: max(results_stream_lag_seconds) > 60
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "The evaluator is over 60 s behind the results stream"
+      - alert: StreamBudgetHalf
+        expr: max(results_stream_entries) > 400000 or max(results_stream_oldest_age_seconds) > 21600
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "The results stream has used half its length or age budget"
+      - alert: ProbeRegionUnavailable
+        expr: sum by (region) (rate(probe_batch_duration_ms_count{outcome="unavailable"}[5m])) / sum by (region) (rate(probe_batch_duration_ms_count[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "More than half the probe calls to {{ $labels.region }} are unavailable"
+      - alert: AllProbesUnhealthy
+        expr: max(probe_health) == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Every probe region is unhealthy"
+      - alert: ResultsDropped
+        expr: increase(results_dropped_total[10m]) > 0
+        for: 0m
+        labels:
+          severity: page
+        annotations:
+          summary: "Probe results were dropped"
+      - alert: DiskAlmostFull
+        expr: max(system_filesystem_utilization_ratio{mountpoint="/"}) > 0.8
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "The VM's root filesystem is over 80 % full"
+      - alert: BackupFailed
+        expr: time() - max_over_time(backup_last_success_timestamp_seconds[3d]) > 26 * 3600 or absent_over_time(backup_last_success_timestamp_seconds[3d])
+        for: 0m
+        labels:
+          severity: page
+        annotations:
+          summary: "No successful backup for over 26 h"

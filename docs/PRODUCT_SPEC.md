@@ -847,7 +847,20 @@ Public dashboard: a Grafana **public dashboard / snapshot** link, plus the custo
 | Detection time on ground-truth outages p95 | < interval × threshold + 30 s | accuracy meter |
 | API availability (external checker) | 99.5% | external uptime service |
 
-Plus operator alerts (to you): results stream lag growing, no scheduler or evaluator leader for > 30 s, probe region unavailable, outbox backlog or `FAILED` rows, disk > 80%, backup failed.
+Plus operator alerts (to you). They live in `infra/observability/alerts.yaml` as Prometheus rules, are tested with `promtool test rules` in CI, and are synced to Grafana Cloud's Mimir ruler on deploy with the namespace `keepalive` (D43). All are labelled `severity: page`. Metrics are exported every 60 s (D40), so "no leader" means no leader for 1 min.
+
+| Alert | Fires when |
+|---|---|
+| `LeaderMissing` | No scheduler or evaluator leader (or no `leader_status` series) for 1 min |
+| `ResultsStreamLag` | Results stream lag > 60 s for 5 min |
+| `StreamBudgetHalf` | The results stream holds > 400,000 entries or its oldest entry is > 6 h old, for 5 min |
+| `ProbeRegionUnavailable` | More than half of a region's probe calls are unavailable, for 5 min |
+| `AllProbesUnhealthy` | Every probe region is unhealthy for 2 min |
+| `ResultsDropped` | Any result was dropped in the last 10 min |
+| `DiskAlmostFull` | The VM's root filesystem is > 80 % full for 10 min |
+| `BackupFailed` | No successful backup for 26 h, or none recorded in 3 days |
+
+Outbox backlog and `FAILED` rows are not alerted yet.
 
 ---
 
@@ -933,7 +946,12 @@ The Oracle free tier is the biggest risk in this plan. Known issues from the res
 ### 12.5 Deployment mechanics
 - **Core:** Docker Compose with **Caddy** (automatic TLS), behind Cloudflare. The Oracle VCN firewall (security list) allows only 80/443 and SSH by key. Postgres and Redis are internal (no published ports).
 - **Probes:** a small IaC setup for the 3 Lambdas. **[Proposal]** AWS SAM or OpenTofu: one template, applied per region with the region as a variable. Function URL, `AWS_IAM`-less auth (HMAC is checked in code), reserved concurrency, log retention 3 days (CloudWatch Logs free allowance is small).
-- **CI/CD (GitHub Actions):** lint + tests → build arm64 images → push to GHCR → deploy core via SSH (`docker compose pull && docker compose up -d`) → deploy Lambdas (`sam deploy` or `tofu apply` per region) → Cloudflare Pages builds the frontend from the repo automatically.
+- **CI/CD (GitHub Actions, D39):** CI (lint, tests, `promtool` and `actionlint`) runs on every PR and push. After CI succeeds for a **push** to `v2`, `.github/workflows/deploy.yml` runs (also by hand via `workflow_dispatch`), one deploy at a time and never cancelled:
+  1. **Images:** `keepalive-{api,go,backup}` are built natively on amd64 and arm64 runners, pushed to GHCR by digest, then merged into one manifest tagged `sha-<12>` and `v2` (never `latest`).
+  2. **Probes:** `build-probe.sh`, then `tofu apply` of `infra/aws/probes` with an OIDC-assumed AWS role (no stored AWS keys); it prints `ka_probes`.
+  3. **VM:** the release files are rsynced to `/opt/keepalive/releases/<sha>/` and `deploy.sh` runs over SSH (pull, start db and redis, migrate, apply roles, then the rest); a `curl` of `https://api-v2.<domain>/healthz` is the smoke test. Rollback is `deploy.sh` with an older release.
+  4. **Alerts:** `mimirtool rules sync` pushes the alert rules to Grafana Cloud.
+  - A nightly workflow runs the Playwright browser tests against production (section 5.3). Cloudflare Pages builds the frontend from the repo automatically.
 - **Migrations:** a one-off container run before the new API version starts.
 - **Status pages and stale-if-error:** Cloudflare caches status-page HTML for 30 s; a cache rule serves stale content when the origin errors, so the page survives a core outage.
 

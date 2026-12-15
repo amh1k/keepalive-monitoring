@@ -1,0 +1,209 @@
+# Production deploy (M3 plan, Task 10; spec 12.5, D39). Runs after CI succeeds for a push to v2,
+# or by hand. Builds multi-arch images natively, deploys the probe Lambdas with OpenTofu over
+# OIDC, ships the release to the VM over SSH and syncs the alert rules to Grafana Cloud.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [v2]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  REGISTRY: ghcr.io/amh1k
+
+jobs:
+  images:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    strategy:
+      fail-fast: true
+      matrix:
+        image: [api, go, backup]
+        platform:
+          - { runner: ubuntu-24.04, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: infra/docker/${{ matrix.image }}.Dockerfile
+          platforms: linux/${{ matrix.platform.arch }}
+          build-args: VERSION=${{ env.SHA }}
+          outputs: type=image,name=${{ env.REGISTRY }}/keepalive-${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
+      - name: Save the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: digests-${{ matrix.image }}-${{ matrix.platform.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  manifest:
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        image: [api, go, backup]
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: digests-${{ matrix.image }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create the multi-arch manifest
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          NAME: ${{ env.REGISTRY }}/keepalive-${{ matrix.image }}
+        run: |
+          refs=()
+          for d in *; do refs+=("$NAME@sha256:$d"); done
+          docker buildx imagetools create -t "$NAME:sha-${SHA:0:12}" -t "$NAME:v2" "${refs[@]}"
+          docker buildx imagetools inspect "$NAME:sha-${SHA:0:12}"
+
+  probes:
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build the probe
+        run: infra/aws/build-probe.sh "$SHA"
+      - uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: eu-central-1
+      - uses: opentofu/setup-opentofu@v2.0.2
+        with:
+          tofu_version: 1.13.11
+          tofu_wrapper: false
+      - name: tofu init
+        working-directory: infra/aws/probes
+        env:
+          STATE_BUCKET: ${{ vars.KA_TF_STATE_BUCKET }}
+        run: tofu init -input=false -backend-config="bucket=$STATE_BUCKET"
+      - name: tofu apply
+        working-directory: infra/aws/probes
+        env:
+          FRA: ${{ secrets.KA_PROBE_SECRET_FRA }}
+          IAD: ${{ secrets.KA_PROBE_SECRET_IAD }}
+          SIN: ${{ secrets.KA_PROBE_SECRET_SIN }}
+          KA_DOMAIN: ${{ vars.KA_DOMAIN }}
+          TF_VAR_reserved_concurrency: ${{ vars.KA_PROBE_RESERVED_CONCURRENCY }}
+        run: |
+          TF_VAR_probe_secrets=$(jq -cn --arg fra "$FRA" --arg iad "$IAD" --arg sin "$SIN" \
+            '{fra: $fra, iad: $iad, sin: $sin}')
+          export TF_VAR_probe_secrets
+          export TF_VAR_bot_url="https://v2.${KA_DOMAIN}/bot"
+          tofu apply -input=false -auto-approve
+      - name: Print ka_probes
+        working-directory: infra/aws/probes
+        run: tofu output -raw ka_probes
+
+  vm:
+    needs: [manifest, probes]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production
+    permissions:
+      contents: read
+    env:
+      HOST: ${{ secrets.KA_DEPLOY_HOST }}
+      KA_DOMAIN: ${{ vars.KA_DOMAIN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+      - name: Write the SSH key and known hosts
+        env:
+          SSH_KEY: ${{ secrets.KA_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.KA_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Copy the release
+        run: |
+          rsync -az --relative -e "ssh -o StrictHostKeyChecking=yes" \
+            infra/compose/ infra/observability/otelcol.yaml infra/bootstrap/ infra/db/roles.sql migrations/ \
+            "deploy@$HOST:/opt/keepalive/releases/$SHA/"
+      - name: Deploy
+        run: |
+          ssh -o StrictHostKeyChecking=yes "deploy@$HOST" \
+            "/opt/keepalive/releases/$SHA/infra/bootstrap/deploy.sh /opt/keepalive/releases/$SHA sha-${SHA:0:12}"
+      - name: Smoke test
+        run: curl -fsS --retry 10 --retry-delay 3 "https://api-v2.${KA_DOMAIN}/healthz"
+
+  alerts:
+    needs: vm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+      - name: Sync the alert rules
+        env:
+          GRAFANA_RULES_URL: ${{ secrets.GRAFANA_RULES_URL }}
+          GRAFANA_RULES_USER: ${{ secrets.GRAFANA_RULES_USER }}
+          GRAFANA_RULES_TOKEN: ${{ secrets.GRAFANA_RULES_TOKEN }}
+        run: |
+          # promtool rejects the namespace key, so it is added only here (D43).
+          mkdir -p "$RUNNER_TEMP/rules"
+          { echo 'namespace: keepalive'; cat infra/observability/alerts.yaml; } > "$RUNNER_TEMP/rules/alerts.yaml"
+          docker run --rm -v "$RUNNER_TEMP/rules:/rules:ro" \
+            -e GRAFANA_RULES_URL -e GRAFANA_RULES_USER -e GRAFANA_RULES_TOKEN \
+            --entrypoint sh grafana/mimirtool:3.2.7 -c \
+            'mimirtool rules sync --rule-files=/rules/alerts.yaml --address="$GRAFANA_RULES_URL" --id="$GRAFANA_RULES_USER" --key="$GRAFANA_RULES_TOKEN"'
