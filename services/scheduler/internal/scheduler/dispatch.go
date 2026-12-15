@@ -124,11 +124,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, rounds []Round, dispatchedAt,
 		for _, span := range splitCalls(c.checks) {
 			start, end := span[0], span[1]
 			part := &call{region: region, checks: c.checks[start:end], rounds: c.rounds[start:end]}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				d.run(ctx, part, dispatchedAt, deadline)
-			}()
+			wg.Go(func() { d.run(ctx, part, dispatchedAt, deadline) })
 		}
 	}
 	done := make(chan struct{})

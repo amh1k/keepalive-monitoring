@@ -81,9 +81,7 @@ func (h *Handler) Handle(ctx context.Context, timestamp, signature string, body 
 	results := make([]*kapb.CheckResult, len(batch.GetChecks()))
 	var wg sync.WaitGroup
 	for i, req := range batch.GetChecks() {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			select {
 			case h.sem <- struct{}{}:
 			case <-ctx.Done():
@@ -92,7 +90,7 @@ func (h *Handler) Handle(ctx context.Context, timestamp, signature string, body 
 			}
 			defer func() { <-h.sem }()
 			results[i] = h.run(ctx, req)
-		}()
+		})
 	}
 	wg.Wait()
 
