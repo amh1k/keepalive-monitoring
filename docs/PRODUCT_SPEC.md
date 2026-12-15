@@ -597,6 +597,7 @@ Footprint figures come from vendor docs and community reports; measure them your
 - Round deadline = `dispatchedAt + maxTimeout + transit + grace`: **one value per round, the same in every region**. For rounds sent on a normal tick, `maxTimeout` is the largest timeout any monitor may have (30 s), so the deadline covers every call of that tick in every region, however the checks were grouped into calls; a fast check never becomes late because a slow neighbour shares its call. A fast-lane round is sent in calls of its own, so there `maxTimeout` is that monitor's own timeout. transit = 5 s (the dispatcher's allowance for the Lambda call), grace defaults to 5 s. Each check still has its own timeout inside the probe. The scheduler writes the deadline into every entry as `deadlineMs`; because all regions carry the same value, the evaluator can't close a round early on a shorter regional deadline.
 - A result's arrival time is `receivedAt`: when the scheduler got the probe's response. It is written into the entry, so a backlog in the stream never makes a result late either.
 - A region's result is **eligible** if `receivedAt <= deadline` **and** its entry's probe health is not `UNHEALTHY` (canary check, section 6.7).
+- A region is **settled** by its first entry in the round; later entries for that region are stored but ignored. A `PROBE_UNAVAILABLE` entry (the probe call failed) settles its region **without voting**, so the round closes as soon as every region is settled instead of waiting for the deadline.
 - **Closing rounds without the wall clock:** a round whose results haven't all arrived closes once `watermark > deadline`. The evaluator's watermark is `T` from the **latest `WATERMARK` entry (section 6.5.2) such that every entry before it in the stream has been committed and acknowledged, or moved to the dead-letter stream**. The scheduler appends every result it received before `T`, including results buffered during a Redis outage, before that marker; so once everything before the marker is processed, no on-time vote can still be missing. A pending entry (read but not yet committed, e.g. its transaction failed and it awaits the sweep) holds the watermark at the last marker **before** it, whatever its own timestamp, even if it was appended late after an outage. Because the rule uses the stream's markers rather than the wall clock, a backlog is judged exactly as live processing would have judged it.
 
 **When the round closes** (all eligible results in, or the deadline passed):
@@ -614,7 +615,9 @@ else:                                     verdict = UP
 
 **State machine on top of verdicts**
 - `consecutiveDown` / `consecutiveUp` counters per monitor.
-- UNKNOWN changes neither counter (no flapping when our own probes are sick).
+- UP and DEGRADED add one to `consecutiveUp` and reset `consecutiveDown`: DEGRADED means up for most users, so it counts toward recovery.
+- DOWN adds one to `consecutiveDown` and resets `consecutiveUp`.
+- UNKNOWN changes neither counter, nor the displayed verdict (no flapping when our own probes are sick).
 - Open an incident when `consecutiveDown >= failureThreshold` (default 2 rounds).
 - Resolve when `consecutiveUp >= recoveryThreshold` (default 2 rounds).
 - DEGRADED is shown on the UI and, if the user enables it, sent as a low-priority notification after N consecutive DEGRADED rounds.
