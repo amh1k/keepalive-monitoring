@@ -5,3 +5,6 @@ dist/
 apps/api/generated/
 test-results/
 playwright-report/
+# OpenTofu
+.terraform/
+*.tfstate*
