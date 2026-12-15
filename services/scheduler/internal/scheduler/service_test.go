@@ -270,6 +270,26 @@ func TestTakeoverResendsRecentSlots(t *testing.T) {
 	}
 }
 
+// With the production 20 s tick, a slot 18 s before the takeover must go out at once. Waiting for
+// the first tick would let the monitor's next slot fall due too, and PopDue sends only the latest.
+func TestTakeoverSendsCatchUpSlotsImmediately(t *testing.T) {
+	f := newFixture(t)
+	start := time.Now().Add(300 * time.Millisecond)
+	id := idWithPastSlot(start, 30, 18*time.Second)
+	f.insertMonitor(id, 30)
+	iv := 30 * time.Second
+	slot := SlotAtOrBefore(start, iv, Jitter(id, iv))
+	time.Sleep(time.Until(start))
+	cfg := f.config()
+	cfg.Tick = 20 * time.Second
+	f.lead(cfg)
+	var es []*kapb.ResultEntry
+	eventually(t, 3*time.Second, "the catch-up slot", func() bool { es = f.entries(id); return len(es) >= 3 })
+	if at := time.UnixMilli(es[0].GetResult().GetScheduledAtMs()); !at.Equal(slot) {
+		t.Fatalf("first round scheduled_at %v, want the catch-up slot %v", at, slot)
+	}
+}
+
 // insertEverySecond inserts 30 monitors with a 30 s interval, one due in each second ahead.
 func (f *fixture) insertEverySecond() []string {
 	now := time.Now()

@@ -93,6 +93,9 @@ func (s *Service) Lead(ctx context.Context) {
 	if !r.loadAll() {
 		return
 	}
+	// Send the takeover catch-up slots (D8) now. Waiting for the first tick could let a monitor's
+	// next slot fall due as well, and PopDue sends only the latest, dropping the catch-up slot.
+	r.dispatchDue(time.Now())
 	resync := time.NewTicker(s.cfg.Resync)
 	defer resync.Stop()
 	tick := time.NewTimer(time.Until(nextTick(time.Now(), s.cfg.Tick)))
