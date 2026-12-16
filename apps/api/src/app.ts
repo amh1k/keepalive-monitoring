@@ -6,6 +6,7 @@ import type { RequestHandler } from "express";
 import { rateLimit } from "express-rate-limit";
 import { RedisStore, type RedisReply } from "rate-limit-redis";
 import { alertsRouter } from "./alerts/routes.js";
+import { ackRouter } from "./ack/routes.js";
 import { authRouter } from "./auth/routes.js";
 import { channelsRouter } from "./channels/routes.js";
 import type { Config } from "./config.js";
@@ -14,6 +15,7 @@ import { errorHandler, HttpError, notFoundHandler } from "./lib/errors.js";
 import type { Logger } from "./lib/log.js";
 import { requestContext, traceMiddleware } from "./lib/trace.js";
 import type { Redis } from "./lib/redis.js";
+import { incidentsRouter } from "./incidents/routes.js";
 import { LiveHub } from "./live/hub.js";
 import { liveRouter } from "./live/routes.js";
 import { monitorsRouter } from "./monitors/routes.js";
@@ -134,6 +136,8 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
   // Test sends: 5 per 10 min per user (the route runs after requireUser).
   app.use("/api/v2/channels", channelsRouter(deps, { test: limiter(deps, "test", 10 * MIN, 5, (req) => req.user!.id) }));
   app.use("/api/v2/alerts", alertsRouter(deps));
+  app.use("/api/v2/incidents", incidentsRouter(deps));
+  app.use("/api/v2/ack", ackRouter(deps, limiter(deps, "ack", 15 * MIN, 20)));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

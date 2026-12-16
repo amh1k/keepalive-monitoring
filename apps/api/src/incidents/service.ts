@@ -1,0 +1,116 @@
+import { Prisma } from "../../generated/prisma/client.js";
+import type { Deps } from "../app.js";
+import { HttpError } from "../lib/errors.js";
+import { verifyLink } from "../lib/links.js";
+import {
+  type IncidentAlert, type IncidentDetail, type IncidentRow, incidentView, type IncidentView, type TimelineEvent,
+} from "./views.js";
+
+type User = { id: string; isGuest: boolean };
+
+const notFound = () => new HttpError(404, "NOT_FOUND", "Incident not found");
+
+const SELECT = Prisma.sql`
+  SELECT i.id, i.monitor_id, m.name AS monitor_name, i.status::text AS status, i.first_failure_at, i.opened_at,
+         i.acknowledged_at, i.resolved_at, i.error_class, i.failing_regions, i.summary
+  FROM incidents i JOIN monitors m ON m.id = i.monitor_id`;
+
+async function loadOne(deps: Deps, id: string, userId?: string): Promise<IncidentRow | undefined> {
+  const owner = userId ? Prisma.sql`AND i.user_id = ${userId}::uuid` : Prisma.empty;
+  const rows = await deps.prisma.$queryRaw<IncidentRow[]>`${SELECT} WHERE i.id = ${id}::uuid ${owner}`;
+  return rows[0];
+}
+
+export async function listIncidents(
+  deps: Deps, userId: string, q: { status: "open" | "all"; monitorId?: string; limit: number },
+): Promise<IncidentView[]> {
+  const open = q.status === "open" ? Prisma.sql`AND i.status <> 'RESOLVED'` : Prisma.empty;
+  const mon = q.monitorId ? Prisma.sql`AND i.monitor_id = ${q.monitorId}::uuid` : Prisma.empty;
+  const rows = await deps.prisma.$queryRaw<IncidentRow[]>`
+    ${SELECT} WHERE i.user_id = ${userId}::uuid ${open} ${mon}
+    ORDER BY i.opened_at DESC, i.id DESC LIMIT ${q.limit}`;
+  return rows.map(incidentView);
+}
+
+export async function getIncident(deps: Deps, userId: string, id: string): Promise<IncidentDetail> {
+  const row = await loadOne(deps, id, userId);
+  if (!row) throw notFound();
+  const [events, alerts] = await Promise.all([
+    deps.prisma.$queryRaw<{ id: bigint; at: Date; kind: string; actor_user_id: string | null; data: Record<string, unknown> }[]>`
+      SELECT id, at, kind::text AS kind, actor_user_id, data FROM incident_events
+      WHERE incident_id = ${id}::uuid ORDER BY at, id`,
+    deps.prisma.$queryRaw<Record<string, unknown>[]>`
+      SELECT o.id, o.channel_id, c.name AS channel_name, c.type::text AS channel_type, o.event_type::text AS event,
+             o.status::text AS status, o.attempts::int AS attempts, o.last_error, o.delivered_at
+      FROM outbox o JOIN notification_channels c ON c.id = o.channel_id
+      WHERE o.incident_id = ${id}::uuid AND o.user_id = ${userId}::uuid
+      ORDER BY o.created_at, o.id`,
+  ]);
+  const timeline: TimelineEvent[] = events.map((e) => ({
+    id: String(e.id), at: e.at.toISOString(), kind: e.kind,
+    actor: e.actor_user_id ? "user" : e.data?.via === "link" ? "link" : "system",
+    data: e.data ?? {},
+  }));
+  return {
+    ...incidentView(row),
+    timeline,
+    alerts: alerts.map((a) => ({
+      id: a.id, channelId: a.channel_id, channelName: a.channel_name, channelType: a.channel_type, event: a.event,
+      status: a.status, attempts: a.attempts, lastError: a.last_error,
+      deliveredAt: (a.delivered_at as Date | null)?.toISOString() ?? null,
+    }) as IncidentAlert),
+  };
+}
+
+/**
+ * D63: a conditional write, so an ack racing a resolution is safe. Acknowledging an incident that is
+ * already acknowledged or resolved writes nothing and answers its current state.
+ */
+async function ack(deps: Deps, id: string, actor: string | null, userId?: string): Promise<IncidentRow> {
+  const owner = userId ? Prisma.sql`AND user_id = ${userId}::uuid` : Prisma.empty;
+  await deps.prisma.$transaction(async (tx) => {
+    const done = await tx.$queryRaw<{ id: string }[]>`
+      UPDATE incidents SET status = 'ACKNOWLEDGED', acknowledged_at = now(), acknowledged_by = ${actor}::uuid
+      WHERE id = ${id}::uuid ${owner} AND status = 'OPEN' RETURNING id`;
+    if (done.length) {
+      const data = actor ? {} : { via: "link" };
+      await tx.$executeRaw`
+        INSERT INTO incident_events (incident_id, kind, actor_user_id, data)
+        VALUES (${id}::uuid, 'ACKNOWLEDGED', ${actor}::uuid, ${JSON.stringify(data)}::jsonb)`;
+    }
+  });
+  const row = await loadOne(deps, id, userId);
+  if (!row) throw notFound();
+  return row;
+}
+
+export async function acknowledge(deps: Deps, user: User, id: string): Promise<IncidentView> {
+  if (!(await loadOne(deps, id, user.id))) throw notFound();
+  return incidentView(await ack(deps, id, user.id, user.id));
+}
+
+function linkSubject(deps: Deps, token: string): string {
+  const check = verifyLink(deps.config.linkSecret, "ack", token);
+  if (!check.ok) {
+    throw check.reason === "expired"
+      ? new HttpError(410, "LINK_EXPIRED", "This link has expired")
+      : new HttpError(400, "LINK_INVALID", "This link is not valid");
+  }
+  if (!/^[0-9a-f-]{36}$/i.test(check.subject)) throw new HttpError(400, "LINK_INVALID", "This link is not valid");
+  return check.subject;
+}
+
+/** GET /ack/:token: read-only, because chat apps prefetch links (D54). */
+export async function incidentForLink(deps: Deps, token: string) {
+  const row = await loadOne(deps, linkSubject(deps, token));
+  if (!row) throw notFound();
+  const v = incidentView(row);
+  return { id: v.id, monitorName: v.monitorName, status: v.status, openedAt: v.openedAt, summary: v.summary };
+}
+
+export async function acknowledgeByLink(deps: Deps, token: string) {
+  const id = linkSubject(deps, token);
+  if (!(await loadOne(deps, id))) throw notFound();
+  const v = incidentView(await ack(deps, id, null));
+  return { id: v.id, status: v.status, acknowledgedAt: v.acknowledgedAt };
+}

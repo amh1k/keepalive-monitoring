@@ -136,3 +136,27 @@ export async function signInGuest(app: TestApp["app"]): Promise<Session> {
   if (res.status !== 201) throw new Error(`guest: ${res.status} ${JSON.stringify(res.body)}`);
   return { cookie: sessionCookies(res), id: res.body.user.id, c };
 }
+
+/** Owner fixtures: a monitor and an incident on it (opened `openedAgoS` seconds ago, first failure 20 s earlier). */
+export async function seedIncident(
+  userId: string,
+  opts: { monitorId?: string; status?: "OPEN" | "ACKNOWLEDGED" | "RESOLVED"; openedAgoS?: number; name?: string } = {},
+): Promise<{ monitorId: string; incidentId: string }> {
+  const monitorId = opts.monitorId ?? (await ownerDb().query(
+    `INSERT INTO monitors (user_id, type, name, target) VALUES ($1, 'HTTP', $2, 'https://example.com') RETURNING id`,
+    [userId, opts.name ?? "Shop API"],
+  )).rows[0].id;
+  const status = opts.status ?? "OPEN";
+  const ago = opts.openedAgoS ?? 60;
+  const { rows } = await ownerDb().query(
+    `INSERT INTO incidents (monitor_id, user_id, status, first_failure_at, opened_at, acknowledged_at, resolved_at,
+                            error_class, failing_regions, summary)
+     VALUES ($1, $2, $3::incident_status, now() - make_interval(secs => $4 + 20), now() - make_interval(secs => $4),
+             CASE WHEN $3::incident_status = 'ACKNOWLEDGED' THEN now() END,
+             CASE WHEN $3::incident_status = 'RESOLVED' THEN now() END,
+             'HTTP_5XX', '{fra,iad,sin}', 'All regions get 5xx')
+     RETURNING id`,
+    [monitorId, userId, status, ago],
+  );
+  return { monitorId, incidentId: rows[0].id };
+}
