@@ -98,6 +98,7 @@ export function client(app: TestApp["app"], ip = randomIp()) {
     get: (path: string) => wrap(agent.get(path)),
     post: (path: string) => wrap(agent.post(path)),
     patch: (path: string) => wrap(agent.patch(path)),
+    put: (path: string) => wrap(agent.put(path)),
     delete: (path: string) => wrap(agent.delete(path)),
   };
 }
@@ -116,4 +117,22 @@ export function sessionCookies(res: request.Response): string {
     .filter(([, v]) => v)
     .map(([n, v]) => `${n}=${encodeURIComponent(v!)}`)
     .join("; ");
+}
+
+export type Session = { cookie: string; id: string; c: ReturnType<typeof client> };
+
+/** Registers a new member and returns its cookies and client. */
+export async function signUp(app: TestApp["app"], prefix = "user"): Promise<Session> {
+  const c = client(app);
+  const res = await c.post("/api/v2/auth/register").send({ email: uniqueEmail(prefix), password: "correct horse battery" });
+  if (res.status !== 201) throw new Error(`register: ${res.status} ${JSON.stringify(res.body)}`);
+  return { cookie: sessionCookies(res), id: res.body.user.id, c };
+}
+
+/** Starts a new guest session. */
+export async function signInGuest(app: TestApp["app"]): Promise<Session> {
+  const c = client(app);
+  const res = await c.post("/api/v2/auth/guest");
+  if (res.status !== 201) throw new Error(`guest: ${res.status} ${JSON.stringify(res.body)}`);
+  return { cookie: sessionCookies(res), id: res.body.user.id, c };
 }
