@@ -262,6 +262,22 @@ func TestRetriesOnceWhenItFitsTheDeadline(t *testing.T) {
 	}
 }
 
+func TestNoRetryAfterAClientTimeout(t *testing.T) {
+	p := &fakeProbe{region: "fra", delay: 300 * time.Millisecond}
+	d, s := setup(t, p)
+	d.Client = &http.Client{Timeout: 50 * time.Millisecond}
+	now := time.Now()
+	d.Dispatch(context.Background(), rounds(2, "fra"), now, TickDeadline(now))
+	if p.calls.Load() != 1 {
+		t.Fatalf("%d calls, want no retry", p.calls.Load())
+	}
+	for _, e := range s.all() {
+		if e.GetSource() != kapb.ResultEntry_SOURCE_PROBE_UNAVAILABLE {
+			t.Fatalf("source %v", e.GetSource())
+		}
+	}
+}
+
 func TestUnavailableWhenTheRetryCannotFinish(t *testing.T) {
 	p := &fakeProbe{region: "fra", fail: 1}
 	d, s := setup(t, p)
