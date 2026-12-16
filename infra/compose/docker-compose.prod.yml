@@ -197,6 +197,7 @@ services:
       KA_EMAIL_FROM: Keepalive <alerts@${KA_DOMAIN:?set KA_DOMAIN}>
       KA_EMAIL_DAILY_CAP: ${KA_EMAIL_DAILY_CAP:-90} # D64
       KA_DEMO_DISCORD_WEBHOOK_URL: ${KA_DEMO_DISCORD_WEBHOOK_URL:-} # D62
+      KA_DEMO_TARGET_URL: https://target.${KA_DOMAIN:?set KA_DOMAIN} # the demo feed names this host
       OTEL_EXPORTER_OTLP_ENDPOINT: *otel_endpoint
     depends_on:
       db: { condition: service_healthy }

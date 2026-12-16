@@ -95,6 +95,7 @@ describe("production compose", () => {
     expect(notifier.KA_EMAIL_DAILY_CAP).toBe("90");
     expect(notifier).toHaveProperty("KA_RESEND_API_KEY");
     expect(notifier).toHaveProperty("KA_DEMO_DISCORD_WEBHOOK_URL");
+    expect(notifier.KA_DEMO_TARGET_URL).toBe("https://target.example.org");
     expect(cfg.services.notifier.command).toEqual(["node", "apps/api/dist/src/notifier/main.js"]);
     expect(cfg.services["chaos-target"].entrypoint).toEqual(["/usr/local/bin/chaos-target"]);
     expect(cfg.services["chaos-target"].environment?.KA_CHAOS_TLS_HOSTS).toBe("expired.target.example.org");

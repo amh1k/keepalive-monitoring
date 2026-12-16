@@ -171,6 +171,7 @@ services:
       KA_LINK_SECRET: *link_secret
       KA_WEB_URL: http://localhost:5173
       KA_DEMO_DISCORD_WEBHOOK_URL: http://hooksink:8090/discord
+      KA_DEMO_TARGET_URL: http://chaos:8080 # the demo feed names this host
       KA_RESEND_API_URL: http://hooksink:8090/resend
       KA_RESEND_API_KEY: dev
       KA_EMAIL_FROM: Keepalive <alerts@localhost>
