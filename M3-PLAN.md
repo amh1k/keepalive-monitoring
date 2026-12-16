@@ -1077,10 +1077,10 @@ git commit -m "feat(infra): probe Lambdas in three regions with OpenTofu, OIDC d
     - Pipelines: metrics `[otlp, hostmetrics]` and logs `[filelog]`.
   - **`bootstrap.sh`** runs as root and is idempotent: `DEPLOY_PUBKEY="ssh-ed25519 …" bash bootstrap.sh`. Its steps:
     1. apt upgrade.
-    2. Docker Engine and the compose plugin from Docker's apt repo.
-    3. User `deploy`, in the docker group, with that key.
-    4. sshd drop-in: `PasswordAuthentication no`, `PermitRootLogin no`, checked with `sshd -t` before the reload.
-    5. Remove Oracle's iptables rules: `netfilter-persistent flush` and remove `/etc/iptables/rules.v{4,6}`.
+    2. Remove Oracle's iptables REJECT rules before Docker is installed: delete only `-j REJECT --reject-with icmp-host-prohibited` from INPUT and FORWARD (while `iptables -C` matches, in each of `iptables`, `iptables-legacy` and `iptables-nft` present), and drop those lines from `/etc/iptables/rules.v{4,6}`. Never flush tables or save live rules, so Docker's chains are neither deleted nor persisted. If anything changed, Docker is restarted at the end of the script.
+    3. Docker Engine and the compose plugin from Docker's apt repo.
+    4. User `deploy`, in the docker group, with that key.
+    5. sshd drop-in: `PasswordAuthentication no`, `PermitRootLogin no`, checked with `sshd -t` before the reload.
     6. ufw: default deny incoming, allow OpenSSH, and allow 80/443 from each range in `https://www.cloudflare.com/ips-v4` and `ips-v6`.
     7. `vm.overcommit_memory=1` in `/etc/sysctl.d/90-keepalive.conf`.
     8. Enable unattended-upgrades.

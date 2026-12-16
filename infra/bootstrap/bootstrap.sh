@@ -15,13 +15,40 @@ esac
 
 export DEBIAN_FRONTEND=noninteractive
 KA_ROOT=/opt/keepalive
+firewall_changed=0
+
+# Oracle's Ubuntu images ship "REJECT --reject-with icmp-host-prohibited" in INPUT and FORWARD,
+# persisted in /etc/iptables/rules.v4. Delete only those rules, in every iptables backend present,
+# and drop them from the saved files. Never flush: Docker owns chains and NAT rules (D38).
+remove_oracle_rejects() {
+  local ipt chain
+  for ipt in iptables iptables-legacy iptables-nft; do
+    command -v "$ipt" >/dev/null 2>&1 || continue
+    for chain in INPUT FORWARD; do
+      while "$ipt" -w -C "$chain" -j REJECT --reject-with icmp-host-prohibited 2>/dev/null; do
+        "$ipt" -w -D "$chain" -j REJECT --reject-with icmp-host-prohibited
+        firewall_changed=1
+      done
+    done
+  done
+  local f
+  for f in /etc/iptables/rules.v4 /etc/iptables/rules.v6; do
+    if [[ -f $f ]] && grep -q -- '-j REJECT --reject-with icmp-host-prohibited' "$f"; then
+      sed -i '/-j REJECT --reject-with icmp-host-prohibited/d' "$f"
+      firewall_changed=1
+    fi
+  done
+}
 
 echo "==> 1. apt upgrade"
 apt-get update
 apt-get -y upgrade
 apt-get -y install ca-certificates curl ufw unattended-upgrades
 
-echo "==> 2. Docker Engine and the compose plugin (Docker's apt repo)"
+echo "==> 2. Remove Oracle's image REJECT rules, before Docker adds its own (ufw only)"
+remove_oracle_rejects
+
+echo "==> 3. Docker Engine and the compose plugin (Docker's apt repo)"
 install -m 0755 -d /etc/apt/keyrings
 if [[ ! -s /etc/apt/keyrings/docker.asc ]]; then
   curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
@@ -35,7 +62,7 @@ apt-get update
 apt-get -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 systemctl enable --now docker
 
-echo "==> 3. User deploy"
+echo "==> 4. User deploy"
 if ! id deploy >/dev/null 2>&1; then
   useradd --create-home --shell /bin/bash deploy
 fi
@@ -47,19 +74,13 @@ grep -qxF "$DEPLOY_PUBKEY" "$auth" || echo "$DEPLOY_PUBKEY" >> "$auth"
 chown deploy:deploy "$auth"
 chmod 0600 "$auth"
 
-echo "==> 4. sshd: keys only, no root"
+echo "==> 5. sshd: keys only, no root"
 cat > /etc/ssh/sshd_config.d/90-keepalive.conf <<'CONF'
 PasswordAuthentication no
 PermitRootLogin no
 CONF
 sshd -t
 systemctl reload ssh
-
-echo "==> 5. Remove Oracle's image iptables rules (ufw only)"
-if command -v netfilter-persistent >/dev/null 2>&1; then
-  netfilter-persistent flush
-fi
-rm -f /etc/iptables/rules.v4 /etc/iptables/rules.v6
 
 echo "==> 6. ufw: SSH, and 80/443 from Cloudflare only"
 ufw default deny incoming
@@ -93,5 +114,10 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 install -m 0644 "$here/systemd/keepalive-backup.service" "$here/systemd/keepalive-backup.timer" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now keepalive-backup.timer
+
+if [[ $firewall_changed == 1 ]]; then
+  echo "==> Firewall changed: restart Docker so it re-creates its chains"
+  systemctl restart docker
+fi
 
 echo "Done. Next: put origin.pem/origin.key in $KA_ROOT/certs and write $KA_ROOT/.env (mode 600)."
