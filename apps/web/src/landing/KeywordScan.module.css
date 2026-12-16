@@ -1,0 +1,142 @@
+.page {
+  position: relative;
+  height: 196px;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  background: var(--night);
+}
+
+.bar {
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  font: 11px var(--mono);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.bar i {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  background: var(--line-2);
+}
+
+.view {
+  position: absolute;
+  inset: 28px 0 0 0;
+  padding: 14px;
+  transition: opacity 0.3s 0.3s;
+}
+
+.view.hide {
+  opacity: 0;
+  transition-delay: 0s;
+}
+
+.sk {
+  height: 7px;
+  background: var(--line-2);
+  margin-bottom: 8px;
+}
+
+.prod {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.img {
+  height: 76px;
+  background:
+    conic-gradient(var(--line-2) 25%, transparent 0 50%, var(--line-2) 0 75%, transparent 0) 0 0 / 12px 12px,
+    var(--cell-off);
+  border: 1px solid var(--line-2);
+}
+
+.btn {
+  position: relative;
+  display: inline-block;
+  margin-top: 10px;
+  padding: 6px 12px;
+  font-size: 12px;
+  background: var(--line);
+  color: var(--text);
+}
+
+.btn::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border: 2px solid var(--accent);
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.btn.found::after {
+  opacity: 1;
+}
+
+.maint {
+  font-family: var(--display);
+  font-weight: var(--display-weight);
+  letter-spacing: var(--display-track);
+  font-size: 24px;
+  line-height: 1.1;
+  margin: 10px 0 14px;
+  color: var(--muted);
+}
+
+.scan {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 28px;
+  height: 2px;
+  background: var(--accent);
+  opacity: 0;
+  z-index: 3;
+}
+
+.scan::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  height: 28px;
+  background: linear-gradient(transparent, color-mix(in srgb, var(--accent) 16%, transparent));
+}
+
+.scan.on {
+  opacity: 1;
+}
+
+.res {
+  margin: 14px 0 0;
+  font-size: 14px;
+  color: var(--muted);
+  min-height: 2.9em;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+
+.res.show {
+  opacity: 1;
+}
+
+.res.show.bad {
+  color: var(--text);
+}
+
+.res > i {
+  margin-top: 5px;
+}
