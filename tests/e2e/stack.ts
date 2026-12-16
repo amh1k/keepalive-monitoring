@@ -1,5 +1,7 @@
 // Helpers for the end-to-end test against the running local stack (npm run dev:stack).
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import pg from "pg";
 
@@ -69,10 +71,21 @@ export async function leader(kind: keyof typeof LOCK_KEYS): Promise<string | nul
   return rows[0]?.application_name ?? null;
 }
 
+/**
+ * The repo root: the nearest directory, from the cwd up, holding the compose file. Avoids
+ * import.meta, which Playwright cannot load (it compiles this file as CommonJS).
+ */
+function repoRoot(): string {
+  for (let dir = process.cwd(); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, COMPOSE_FILE))) return dir;
+    if (dirname(dir) === dir) throw new Error(`${COMPOSE_FILE} not found above ${process.cwd()}`);
+  }
+}
+
 /** Runs `docker compose -f infra/compose/docker-compose.dev.yml …` from the repo root. */
 export async function compose(...args: string[]): Promise<string> {
   const { stdout } = await promisify(execFile)("docker", ["compose", "-f", COMPOSE_FILE, ...args], {
-    cwd: new URL("../..", import.meta.url).pathname,
+    cwd: repoRoot(),
   });
   return stdout;
 }
