@@ -79,8 +79,12 @@ services:
       KA_WEB_ORIGIN: "http://localhost:5173,http://localhost:4173"
       KA_COOKIE_SECURE: "false"
       KA_SSRF_ALLOW_CIDRS: 10.213.99.0/24
-      KA_LINK_SECRET: dev-only-link-secret-0123456789abcdef0123
+      KA_LINK_SECRET: &link_secret dev-only-link-secret-0123456789abcdef0123
       KA_WEB_URL: http://localhost:5173
+      # The chaos target by its "targets"-only alias, so probes always reach it on the allowed subnet.
+      KA_DEMO_TARGET_URL: http://chaos:8080
+      KA_DEMO_EXPIRED_URL: https://chaos:8443
+      KA_DEMO_PUBLIC_URL: http://target/
     networks: [default, targets]
     ports: ["3000:3000"]
     healthcheck:
@@ -153,6 +157,58 @@ services:
     environment:
       KA_PROBE_SECRET: dev-probe-secret-sin-0123456789abcdef
       KA_PROBE_ALLOW_CIDRS: 10.213.99.0/24
+
+  # M4: sends alerts from the outbox (D48). Discord and Resend are the hooksink on "targets".
+  notifier:
+    profiles: [stack]
+    image: keepalive-api:dev
+    command: ["node", "apps/api/dist/src/notifier/main.js"]
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgres://ka_notifier_svc:dev_notifier@db:5432/keepalive?sslmode=disable&application_name=notifier
+      REDIS_URL: redis://redis:6379
+      KA_ENC_KEYS: *enc_keys
+      KA_LINK_SECRET: *link_secret
+      KA_WEB_URL: http://localhost:5173
+      KA_DEMO_DISCORD_WEBHOOK_URL: http://hooksink:8090/discord
+      KA_RESEND_API_URL: http://hooksink:8090/resend
+      KA_RESEND_API_KEY: dev
+      KA_EMAIL_FROM: Keepalive <alerts@localhost>
+      KA_SSRF_ALLOW_CIDRS: 10.213.99.0/24
+    networks: [default, targets]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      api: { condition: service_started } # builds keepalive-api:dev
+
+  # M4: the demo target (D56). On "default" for Redis; probes reach it as "chaos", an alias that
+  # exists only on "targets".
+  chaos-target:
+    profiles: [stack]
+    image: keepalive-go:dev
+    entrypoint: ["/usr/local/bin/chaos-target"]
+    environment:
+      REDIS_URL: redis://redis:6379
+      KA_CHAOS_TLS_HOSTS: chaos,chaos-target
+    networks:
+      default: {}
+      targets: { aliases: [chaos] }
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/chaos-target", "--healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      redis: { condition: service_healthy }
+      scheduler-a: { condition: service_started } # builds keepalive-go:dev
+
+  # M4: stands in for Discord, Resend and webhook receivers (D68); tests read it on :4599.
+  hooksink:
+    profiles: [stack]
+    build: { context: ../.., dockerfile: tests/hooksink/Dockerfile }
+    image: keepalive-hooksink:dev
+    networks: [targets]
+    ports: ["4599:8090"]
 
   # The check target. Only on "targets", the one subnet the allow lists open, so the probes still
   # can't reach db or redis.
