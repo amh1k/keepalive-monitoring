@@ -71,6 +71,21 @@ func probes(urlSpec, secretSpec string) (map[string]scheduler.Probe, error) {
 	return out, nil
 }
 
+// fastLaneEnv reads KA_FAST_LANE_MONTHLY_CAP (D60) and KA_POLITENESS_EXEMPT_HOSTS (D61).
+func fastLaneEnv() (limit int64, exempt []string, err error) {
+	if v := os.Getenv("KA_FAST_LANE_MONTHLY_CAP"); v != "" {
+		if limit, err = strconv.ParseInt(strings.TrimSpace(v), 10, 64); err != nil || limit < 1 {
+			return 0, nil, fmt.Errorf("KA_FAST_LANE_MONTHLY_CAP: %q is not a positive integer", v)
+		}
+	}
+	for _, h := range strings.Split(os.Getenv("KA_POLITENESS_EXEMPT_HOSTS"), ",") {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			exempt = append(exempt, h)
+		}
+	}
+	return limit, exempt, nil
+}
+
 func run() error {
 	if err := svc.Required("DATABASE_URL", "REDIS_URL", "KA_ENC_KEYS", "KA_PROBES", "KA_PROBE_SECRETS"); err != nil {
 		return err
@@ -84,6 +99,10 @@ func run() error {
 		if concurrency, err = strconv.Atoi(v); err != nil || concurrency < 1 {
 			return fmt.Errorf("KA_PROBE_CONCURRENCY: %q is not a positive integer", v)
 		}
+	}
+	fastLaneCap, exempt, err := fastLaneEnv()
+	if err != nil {
+		return err
 	}
 	keys, err := secrets.ParseKeyRing(os.Getenv("KA_ENC_KEYS"))
 	if err != nil {
@@ -127,7 +146,7 @@ func run() error {
 	defer rdb.Close()
 
 	s := scheduler.NewService(scheduler.Config{Tick: tick, Probes: ps, Keys: keys, Metrics: metrics,
-		Concurrency: concurrency},
+		Concurrency: concurrency, FastLaneCap: fastLaneCap, ExemptHosts: exempt},
 		&scheduler.Store{Pool: pool}, rdb, &http.Client{}, log)
 	elector := leader.New(dbURL, leader.SchedulerLockKey, leader.Options{Logger: log})
 	if err := telemetry.RegisterLeader(meter, elector.IsLeader); err != nil {

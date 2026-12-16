@@ -36,16 +36,27 @@ type HostLimiter struct {
 	burst     float64
 	buckets   map[[2]string]*bucket
 	lastSweep time.Time
+	exempt    map[string]bool
 }
 
 // NewHostLimiter allows perSecond requests per (region, host) on average, with bursts of burst.
-func NewHostLimiter(perSecond float64, burst int) *HostLimiter {
-	return &HostLimiter{rate: perSecond, burst: float64(max(burst, 1)), buckets: map[[2]string]*bucket{}}
+// Exempt hosts (our own demo targets, D61) are always allowed.
+func NewHostLimiter(perSecond float64, burst int, exempt ...string) *HostLimiter {
+	l := &HostLimiter{rate: perSecond, burst: float64(max(burst, 1)), buckets: map[[2]string]*bucket{}, exempt: map[string]bool{}}
+	for _, h := range exempt {
+		if h = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), "."); h != "" {
+			l.exempt[h] = true
+		}
+	}
+	return l
 }
 
 // Allow takes one token from (region, host)'s bucket if it has one. Buckets idle for 10 minutes are
 // dropped.
 func (l *HostLimiter) Allow(region, host string, now time.Time) bool {
+	if l.exempt[host] {
+		return true
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.lastSweep.IsZero() {

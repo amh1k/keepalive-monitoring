@@ -37,6 +37,7 @@ type Metrics struct {
 	check      metric.Float64Histogram
 	dropped    metric.Int64Counter
 	skipped    metric.Int64Counter
+	fastLane   metric.Int64Counter
 	meter      metric.Meter
 }
 
@@ -67,6 +68,10 @@ func NewMetrics(m metric.Meter) (*Metrics, error) {
 	}
 	if out.skipped, err = m.Int64Counter("politeness_skipped_total",
 		metric.WithDescription("checks not sent because of the per-host or per-region limits")); err != nil {
+		return nil, err
+	}
+	if out.fastLane, err = m.Int64Counter("fast_lane_rounds_total",
+		metric.WithDescription("fast-lane rounds, by kind and by whether they went out at once or with the next tick")); err != nil {
 		return nil, err
 	}
 	out.meter = m
@@ -111,6 +116,15 @@ func (m *Metrics) Dropped(n int) {
 		return
 	}
 	m.dropped.Add(context.Background(), int64(n))
+}
+
+// FastLane records fast_lane_rounds_total{kind="created"|"break_it", lane="fast"|"tick"} (D60).
+func (m *Metrics) FastLane(kind, lane string) {
+	if m == nil {
+		return
+	}
+	m.fastLane.Add(context.Background(), 1,
+		metric.WithAttributes(attribute.String("kind", kind), attribute.String("lane", lane)))
 }
 
 // Skipped records politeness_skipped_total.
