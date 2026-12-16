@@ -1,3 +1,4 @@
+import ex from "../landing/exhibit.module.css";
 import styles from "./Prose.module.css";
 
 const REGIONS = [
@@ -18,9 +19,11 @@ export function Bot() {
 
       <h2>How to recognise it</h2>
       <p>Every request carries these headers:</p>
-      <pre className={styles.code}>
-        User-Agent: KeepaliveBot/2 (+https://v2.&lt;domain&gt;/bot){"\n"}X-Keepalive-Region: &lt;region&gt;
-      </pre>
+      <div className={ex.ex}>
+        <pre className={styles.code}>
+          User-Agent: KeepaliveBot/2 (+https://v2.&lt;domain&gt;/bot){"\n"}X-Keepalive-Region: &lt;region&gt;
+        </pre>
+      </div>
       <p>
         Response bodies are never stored. Only the status, the timings and, for keyword checks, whether the text was
         found are kept.

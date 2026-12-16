@@ -1,29 +1,89 @@
+/* Text pages on the night background: KeepaliveBot, not found. */
 .prose {
-  max-width: 42rem;
+  width: min(720px, 100% - 48px);
+  margin: 0 auto;
+  padding: 72px 0 120px;
   overflow-wrap: anywhere;
+  font-size: 17px;
+}
+
+.prose h1,
+.prose h2 {
+  font-family: var(--display);
+  font-weight: var(--display-weight);
+  letter-spacing: var(--display-track);
+  line-height: var(--display-lh);
+  text-wrap: balance;
 }
 
 .prose h1 {
-  font-size: 1.75rem;
-  margin: 1rem 0;
+  font-size: clamp(40px, 5.6vw, 64px);
+  margin: 0 0 28px;
 }
 
 .prose h2 {
-  font-size: 1.125rem;
-  margin: 1.75rem 0 0.5rem;
+  font-size: clamp(24px, 3vw, 32px);
+  margin: 56px 0 14px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
 }
 
 .prose p,
 .prose li {
-  line-height: 1.6;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.prose p {
+  margin: 0 0 14px;
+}
+
+.prose ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+
+.prose li {
+  position: relative;
+  padding-left: 20px;
+}
+
+/* A small square bullet, like the cells on the landing page. */
+.prose li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.65em;
+  width: 8px;
+  height: 8px;
+  background: var(--day);
+}
+
+.prose code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  color: var(--text);
 }
 
 .code {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 0.75rem;
+  margin: 0;
+  padding: 18px;
   overflow-x: auto;
   white-space: pre-wrap;
-  font-size: 0.875rem;
+  font: 14px/1.75 var(--mono);
+  color: var(--text);
+}
+
+.prose > div {
+  margin: 18px 0 22px;
+}
+
+@media (max-width: 640px) {
+  .prose {
+    width: calc(100% - 32px);
+    padding: 48px 0 80px;
+  }
 }
