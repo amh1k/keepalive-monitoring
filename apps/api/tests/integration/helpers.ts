@@ -10,6 +10,7 @@ import { createRedis, createSubscriber } from "../../src/lib/redis.js";
 import { env } from "./setup.js";
 
 export const ORIGIN = "http://localhost:5173";
+export const TEST_LINK_SECRET = "test-link-secret-test-link-secret-0123";
 /** A TCP port nothing listens on. */
 export const CLOSED_PORT = 1;
 
@@ -25,6 +26,8 @@ export function testConfig(overrides: Record<string, string> = {}) {
     KA_WEB_ORIGIN: ORIGIN,
     KA_TRUST_PROXY: "1",
     KA_COOKIE_SECURE: "false",
+    KA_LINK_SECRET: TEST_LINK_SECRET,
+    KA_WEB_URL: ORIGIN,
     ...overrides,
   });
 }

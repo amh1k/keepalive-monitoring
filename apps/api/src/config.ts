@@ -17,7 +17,24 @@ export type Config = {
   maxMonitorsTotal: number;
   /** Host suffixes monitors may not target (KA_TARGET_DENYLIST, D34). */
   targetDenylist: string[];
+  /** KA_LINK_SECRET: signs ack and email-verification links (D54). At least 32 characters. */
+  linkSecret: string;
+  /** KA_WEB_URL: the web app's origin, for links in alerts and emails. No trailing slash. */
+  webUrl: string;
+  /** Guest demo sessions (D55). No targetUrl means no demo sessions. */
+  demo: { targetUrl: string | null; expiredUrl: string | null; publicUrl: string; maxSessions: number };
+  /** KA_FAST_LANE_MONTHLY_CAP: fast-lane invocations per UTC month (D60); the API only reports it. */
+  fastLaneMonthlyCap: number;
 };
+
+function httpUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 /** Reads the API's configuration. Throws one Error naming every missing or invalid variable. */
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
@@ -88,10 +105,31 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
 
   const maxMonitorsTotal = int("KA_MAX_MONITORS_TOTAL", 1000, 1);
 
+  const linkSecret = get("KA_LINK_SECRET");
+  if (linkSecret && linkSecret.length < 32) problems.push("KA_LINK_SECRET must be at least 32 characters");
+  const webUrl = get("KA_WEB_URL").replace(/\/+$/, "");
+  if (webUrl && !httpUrl(webUrl)) problems.push("KA_WEB_URL must be an http(s) URL");
+
+  const optionalUrl = (name: string, def: string | null): string | null => {
+    const v = env[name]?.trim().replace(/\/+$/, "");
+    if (!v) return def;
+    if (!httpUrl(v)) problems.push(`${name} must be an http(s) URL`);
+    return v;
+  };
+  const demo = {
+    targetUrl: optionalUrl("KA_DEMO_TARGET_URL", null),
+    expiredUrl: optionalUrl("KA_DEMO_EXPIRED_URL", null),
+    publicUrl: env.KA_DEMO_PUBLIC_URL?.trim() || "https://www.cloudflare.com/",
+    maxSessions: int("KA_MAX_DEMO_SESSIONS", 50, 0),
+  };
+  if (!httpUrl(demo.publicUrl)) problems.push("KA_DEMO_PUBLIC_URL must be an http(s) URL");
+  const fastLaneMonthlyCap = int("KA_FAST_LANE_MONTHLY_CAP", 100_000, 0);
+
   if (problems.length) throw new Error(`Invalid configuration: ${problems.join("; ")}`);
   return {
     nodeEnv, port, databaseUrl, redisUrl, jwtSecret, encKeys, webOrigins,
     trustProxy, cookieSecure, ssrfAllow, maxMonitorsTotal,
     targetDenylist: parseDenylist(env.KA_TARGET_DENYLIST),
+    linkSecret, webUrl, demo, fastLaneMonthlyCap,
   };
 }

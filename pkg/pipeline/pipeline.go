@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -22,7 +23,24 @@ const (
 	DeadLetterStream = "ka:results:dead"
 	// MonitorEvents is the channel monitor changes are published on.
 	MonitorEvents = "ka:events:monitor"
+	// OutboxEvents is the channel the evaluator and the API nudge the notifier on (an OutboxEvent).
+	OutboxEvents = "ka:events:outbox"
 )
+
+// Break-it fast lane (D59).
+const (
+	// MaxFollowUps caps the follow-up rounds one OP_FAST_LANE event asks for.
+	MaxFollowUps = 6
+	// FollowUpEvery is the gap between follow-up rounds.
+	FollowUpEvery = 10 * time.Second
+)
+
+// ChaosKey returns the Redis key holding a demo session's chaos mode (written by the API, read by
+// the chaos target).
+func ChaosKey(sessionID string) string { return "ka:chaos:" + sessionID }
+
+// FastLaneKey returns the Redis counter of fast-lane invocations in t's UTC month (D60).
+func FastLaneKey(t time.Time) string { return "ka:fastlane:" + t.UTC().Format("200601") }
 
 // Stream entry field names.
 const (

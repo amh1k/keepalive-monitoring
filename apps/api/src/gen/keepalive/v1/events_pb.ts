@@ -25,7 +25,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file keepalive/v1/events.proto.
  */
 export const file_keepalive_v1_events: GenFile = /*@__PURE__*/
-  fileDesc("ChlrZWVwYWxpdmUvdjEvZXZlbnRzLnByb3RvEgxrZWVwYWxpdmUudjEipgIKCkxpdmVVcGRhdGUSEgoKbW9uaXRvcl9pZBgBIAEoCRImCgd2ZXJkaWN0GAIgASgOMhUua2VlcGFsaXZlLnYxLlZlcmRpY3QSGAoQdmVyZGljdF9zaW5jZV9tcxgDIAEoAxI2CgdyZWdpb25zGAQgAygLMiUua2VlcGFsaXZlLnYxLkxpdmVVcGRhdGUuUmVnaW9uc0VudHJ5EikKB3Jlc3VsdHMYBSADKAsyGC5rZWVwYWxpdmUudjEuTGl2ZVJlc3VsdBITCgt0cmFjZXBhcmVudBgGIAEoCRpKCgxSZWdpb25zRW50cnkSCwoDa2V5GAEgASgJEikKBXZhbHVlGAIgASgLMhoua2VlcGFsaXZlLnYxLlJlZ2lvblN0YXR1czoCOAEiMgoMUmVnaW9uU3RhdHVzEgoKAm9rGAEgASgIEg8KAm1zGAIgASgFSACIAQFCBQoDX21zIlkKCkxpdmVSZXN1bHQSKQoGcmVzdWx0GAEgASgLMhkua2VlcGFsaXZlLnYxLkNoZWNrUmVzdWx0EgwKBGxhdGUYAiABKAgSEgoKaXNfYW5vbWFseRgDIAEoCCK7AQoMTW9uaXRvckV2ZW50EhIKCm1vbml0b3JfaWQYASABKAkSKQoCb3AYAiABKA4yHS5rZWVwYWxpdmUudjEuTW9uaXRvckV2ZW50Lk9wEhMKC3RyYWNlcGFyZW50GAMgASgJIlcKAk9wEhIKDk9QX1VOU1BFQ0lGSUVEEAASDgoKT1BfQ1JFQVRFRBABEg4KCk9QX1VQREFURUQQAhINCglPUF9QQVVTRUQQAxIOCgpPUF9ERUxFVEVEEAQiOQoOSGVhcnRiZWF0RXZlbnQSEgoKbW9uaXRvcl9pZBgBIAEoCRITCgt0cmFjZXBhcmVudBgCIAEoCSIiCgtPdXRib3hFdmVudBITCgt0cmFjZXBhcmVudBgBIAEoCSpvCgdWZXJkaWN0EhcKE1ZFUkRJQ1RfVU5TUEVDSUZJRUQQABIOCgpWRVJESUNUX1VQEAESFAoQVkVSRElDVF9ERUdSQURFRBACEhAKDFZFUkRJQ1RfRE9XThADEhMKD1ZFUkRJQ1RfVU5LTk9XThAEQjVaM2dpdGh1Yi5jb20vYW1oMWsva2VlcGFsaXZlLW1vbml0b3JpbmcvcGtnL2thcGI7a2FwYmIGcHJvdG8z", [file_keepalive_v1_checks]);
+  fileDesc("ChlrZWVwYWxpdmUvdjEvZXZlbnRzLnByb3RvEgxrZWVwYWxpdmUudjEipgIKCkxpdmVVcGRhdGUSEgoKbW9uaXRvcl9pZBgBIAEoCRImCgd2ZXJkaWN0GAIgASgOMhUua2VlcGFsaXZlLnYxLlZlcmRpY3QSGAoQdmVyZGljdF9zaW5jZV9tcxgDIAEoAxI2CgdyZWdpb25zGAQgAygLMiUua2VlcGFsaXZlLnYxLkxpdmVVcGRhdGUuUmVnaW9uc0VudHJ5EikKB3Jlc3VsdHMYBSADKAsyGC5rZWVwYWxpdmUudjEuTGl2ZVJlc3VsdBITCgt0cmFjZXBhcmVudBgGIAEoCRpKCgxSZWdpb25zRW50cnkSCwoDa2V5GAEgASgJEikKBXZhbHVlGAIgASgLMhoua2VlcGFsaXZlLnYxLlJlZ2lvblN0YXR1czoCOAEiMgoMUmVnaW9uU3RhdHVzEgoKAm9rGAEgASgIEg8KAm1zGAIgASgFSACIAQFCBQoDX21zIlkKCkxpdmVSZXN1bHQSKQoGcmVzdWx0GAEgASgLMhkua2VlcGFsaXZlLnYxLkNoZWNrUmVzdWx0EgwKBGxhdGUYAiABKAgSEgoKaXNfYW5vbWFseRgDIAEoCCLhAQoMTW9uaXRvckV2ZW50EhIKCm1vbml0b3JfaWQYASABKAkSKQoCb3AYAiABKA4yHS5rZWVwYWxpdmUudjEuTW9uaXRvckV2ZW50Lk9wEhMKC3RyYWNlcGFyZW50GAMgASgJEhIKCmZvbGxvd191cHMYBCABKA0iaQoCT3ASEgoOT1BfVU5TUEVDSUZJRUQQABIOCgpPUF9DUkVBVEVEEAESDgoKT1BfVVBEQVRFRBACEg0KCU9QX1BBVVNFRBADEg4KCk9QX0RFTEVURUQQBBIQCgxPUF9GQVNUX0xBTkUQBSI5Cg5IZWFydGJlYXRFdmVudBISCgptb25pdG9yX2lkGAEgASgJEhMKC3RyYWNlcGFyZW50GAIgASgJIiIKC091dGJveEV2ZW50EhMKC3RyYWNlcGFyZW50GAEgASgJKm8KB1ZlcmRpY3QSFwoTVkVSRElDVF9VTlNQRUNJRklFRBAAEg4KClZFUkRJQ1RfVVAQARIUChBWRVJESUNUX0RFR1JBREVEEAISEAoMVkVSRElDVF9ET1dOEAMSEwoPVkVSRElDVF9VTktOT1dOEARCNVozZ2l0aHViLmNvbS9hbWgxay9rZWVwYWxpdmUtbW9uaXRvcmluZy9wa2cva2FwYjtrYXBiYgZwcm90bzM", [file_keepalive_v1_checks]);
 
 /**
  * ka:live:<monitorId>, evaluator -> API, which forwards it to the monitor's SSE clients. Sent
@@ -155,6 +155,13 @@ export type MonitorEvent = Message<"keepalive.v1.MonitorEvent"> & {
    * @generated from field: string traceparent = 3;
    */
   traceparent: string;
+
+  /**
+   * OP_FAST_LANE only; the scheduler caps it at 6
+   *
+   * @generated from field: uint32 follow_ups = 4;
+   */
+  followUps: number;
 };
 
 /**
@@ -194,6 +201,13 @@ export enum MonitorEvent_Op {
    * @generated from enum value: OP_DELETED = 4;
    */
   DELETED = 4,
+
+  /**
+   * break-it: send a round now, then follow_ups more, every 10 s (D59)
+   *
+   * @generated from enum value: OP_FAST_LANE = 5;
+   */
+  FAST_LANE = 5,
 }
 
 /**

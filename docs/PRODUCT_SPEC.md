@@ -595,13 +595,17 @@ Footprint figures come from vendor docs and community reports; measure them your
 |---|---|---|---|
 | `ka:results` | **stream**, group `evaluators` | scheduler → evaluator (the only producer) | `d`: `ResultEntry` protobuf (result + round metadata); `tp`: traceparent |
 | `ka:live:<monitorId>` | pub/sub | evaluator → api | `LiveUpdate` JSON: latest result(s) + verdict + region chips |
-| `ka:events:monitor` | pub/sub | api → scheduler, evaluator | `MonitorEvent` JSON `{monitorId, op: OP_CREATED\|OP_UPDATED\|OP_PAUSED\|OP_DELETED}` |
-| `ka:events:outbox` | pub/sub | evaluator → notifier | `OutboxEvent` JSON (a wake-up nudge, only a traceparent) |
+| `ka:events:monitor` | pub/sub | api → scheduler, evaluator | `MonitorEvent` JSON `{monitorId, op: OP_CREATED\|OP_UPDATED\|OP_PAUSED\|OP_DELETED\|OP_FAST_LANE, followUps}` (`followUps` only with `OP_FAST_LANE`, D59) |
+| `ka:events:outbox` | pub/sub | evaluator, api → notifier | `OutboxEvent` JSON (a wake-up nudge, only a traceparent) |
 | `ka:events:heartbeat` | pub/sub | api → scheduler | `HeartbeatEvent` JSON `{monitorId}` (a cron job ping was recorded; publish it now) |
 | `ka:rl:*` | keys with TTL | api | rate-limit counters (rate-limit-redis) |
 | `ka:sess:*` | keys with TTL | api | guest sessions |
 | `ka:oauth:<state>` | keys with TTL (10 min) | api | sign-in in progress: PKCE verifier, OIDC nonce, return URL, and the hash of the browser-binding cookie; deleted on first use |
-| `ka:chaos:*` | keys with TTL | api → chaos-target | demo target mode per session |
+| `ka:chaos:<sessionId>` | key, TTL 48 h | api → chaos-target | demo target mode per session, e.g. `down_region:sin` (read on every request, no cache) |
+| `ka:fastlane:<YYYYMM>` | counter, TTL 40 d | scheduler → api | fast-lane Lambda invocations this UTC month (D60) |
+| `ka:rl:chaos:<sessionId>:gap` | key, PX 5000 | api | one break-it click per 5 s (D58) |
+| `ka:rl:chaos:<sessionId>:h:<unix hour>` | counter, TTL 3700 s | api | break-it clicks this hour (30 max) |
+| `ka:email:<YYYYMMDD>` | counter, TTL 2 d | notifier | emails sent this UTC day (`KA_EMAIL_DAILY_CAP`, D64) |
 
 ### 7.4 When to revisit
 | Trigger | Change |
@@ -1166,6 +1170,8 @@ Conventions:
 - **The probe decides `ok`**: `CheckSpec` carries every rule (status ranges, keyword, `follow_redirects`, `max_latency_ms`, `tls_warn_days`), and the result carries what the evaluator stores (timings, `resolved_ip`, `tls_not_after_ms`, `tls_issuer`).
 - **Pub/sub consumers ignore unknown JSON fields** (`kapb.UnmarshalJSON` in Go, `ignoreUnknownFields: true` in TypeScript).
 - **Fixtures** in `proto/testdata/` are read by both the Go and the TypeScript tests, so the two languages can't silently disagree.
+- **`MonitorEvent.OP_FAST_LANE = 5`** with **`follow_ups = 4`** (M4, D59): the break-it panel asks the scheduler for one round now and `follow_ups` more every 10 s (capped at 6).
+- **Alert payload v1** (D50) is JSON, not protobuf: `outbox.payload` = `{v, event, incidentId, monitor: {id, name, host}, errorClass, failingRegions, expectedRegions, summary, firstFailureAt, openedAt, resolvedAt}`. `host` is the target's host only, never the full URL (a path or query can hold secrets). The notifier can't read `monitors`, so the payload carries everything a message needs. The Go writer (evaluator) and the TypeScript reader (notifier) both test against `proto/testdata/alert_payload_{down,recovered}.json`.
 
 Note: decrypted monitor headers are sent to the probes inside the batch. They travel over HTTPS to the function URL, and the batch is HMAC-signed. The ADR should note this trade-off. The alternative (encrypt per probe with the probe's public key) is a stretch goal.
 

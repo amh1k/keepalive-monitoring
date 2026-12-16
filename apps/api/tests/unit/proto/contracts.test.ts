@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { fromBinary, fromJsonString, toBinary, toJsonString } from "@bufbuild/protobuf";
+import { create, fromBinary, fromJsonString, toBinary, toJsonString } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 import { ProbeHealth } from "../../../src/gen/keepalive/v1/checks_pb.js";
 import {
@@ -95,6 +95,14 @@ describe("pub/sub payloads (JSON)", () => {
   it("writes JSON that reads back the same", () => {
     const event = fromJsonString(MonitorEventSchema, testdata("monitor_event.json").toString(), json);
     expect(fromJsonString(MonitorEventSchema, toJsonString(MonitorEventSchema, event), json)).toEqual(event);
+  });
+
+  it("MonitorEvent round-trips OP_FAST_LANE", () => {
+    const event = create(MonitorEventSchema, { monitorId: "m-1", op: MonitorEvent_Op.FAST_LANE, followUps: 3 });
+    const text = toJsonString(MonitorEventSchema, event);
+    expect(text).toContain('"op":"OP_FAST_LANE"');
+    expect(text).toContain('"followUps":3');
+    expect(fromJsonString(MonitorEventSchema, text, json)).toEqual(event);
   });
 
   it("ignores fields added by a newer producer", () => {

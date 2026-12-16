@@ -3,6 +3,7 @@ package pipeline
 import (
 	"regexp"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -67,5 +68,19 @@ func TestTraceID(t *testing.T) {
 		if got := TraceID(bad); got != "" || ValidTraceparent(bad) {
 			t.Errorf("TraceID(%q) = %q, want \"\"", bad, got)
 		}
+	}
+}
+
+func TestChaosAndFastLaneKeys(t *testing.T) {
+	if got := ChaosKey("abc"); got != "ka:chaos:abc" {
+		t.Fatalf("ChaosKey = %q", got)
+	}
+	// 23:59 on Dec 31 UTC is already January in UTC+2: the key follows UTC.
+	at := time.Date(2026, 12, 31, 23, 59, 0, 0, time.UTC).In(time.FixedZone("UTC+2", 2*3600))
+	if got := FastLaneKey(at); got != "ka:fastlane:202612" {
+		t.Fatalf("FastLaneKey = %q", got)
+	}
+	if OutboxEvents != "ka:events:outbox" || MaxFollowUps != 6 || FollowUpEvery != 10*time.Second {
+		t.Fatal("constants changed")
 	}
 }

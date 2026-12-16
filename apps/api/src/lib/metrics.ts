@@ -31,10 +31,10 @@ export const apiMetrics: ApiMetrics = {
 };
 
 /** Exports metrics over OTLP/HTTP every 60 s; a no-op without OTEL_EXPORTER_OTLP_ENDPOINT. */
-export function setupMetrics(env: NodeJS.ProcessEnv): { shutdown(): Promise<void> } {
+export function setupMetrics(env: NodeJS.ProcessEnv, serviceName = "api"): { shutdown(): Promise<void> } {
   if (!env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim()) return { shutdown: async () => {} };
   const provider = new MeterProvider({
-    resource: resourceFromAttributes({ "service.name": "api" }),
+    resource: resourceFromAttributes({ "service.name": serviceName }),
     readers: [
       new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter(), exportIntervalMillis: 60_000 }),
     ],
