@@ -119,3 +119,32 @@ func TestLeaderGauge(t *testing.T) {
 		t.Fatalf("leader_status = %d while leading", v)
 	}
 }
+
+func TestResourceHasServiceAndInstance(t *testing.T) {
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "")
+	t.Setenv("OTEL_SERVICE_NAME", "")
+	res, err := telemetry.Resource(context.Background(), "scheduler")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := res.Set().Value("service.name"); !ok || v.AsString() != "scheduler" {
+		t.Fatalf("service.name = %q", v.AsString())
+	}
+	if v, ok := res.Set().Value("service.instance.id"); !ok || v.AsString() == "" {
+		t.Fatal("service.instance.id missing")
+	}
+}
+
+func TestResourceEnvOverridesInstance(t *testing.T) {
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "service.instance.id=scheduler-b")
+	res, err := telemetry.Resource(context.Background(), "scheduler")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := res.Set().Value("service.instance.id"); v.AsString() != "scheduler-b" {
+		t.Fatalf("service.instance.id = %q, want scheduler-b", v.AsString())
+	}
+	if v, _ := res.Set().Value("service.name"); v.AsString() != "scheduler" {
+		t.Fatalf("service.name = %q", v.AsString())
+	}
+}

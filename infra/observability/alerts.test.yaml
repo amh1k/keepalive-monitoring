@@ -15,6 +15,8 @@ tests:
         values: '0x3'
       - series: 'leader_status{job="evaluator",instance="a"}'
         values: '1x3'
+      - series: 'leader_status{job="evaluator",instance="b"}'
+        values: '0x3'
     alert_rule_test:
       - eval_time: 2m
         alertname: LeaderMissing
@@ -29,6 +31,8 @@ tests:
         values: '0x3'
       - series: 'leader_status{job="evaluator",instance="a"}'
         values: '1x3'
+      - series: 'leader_status{job="evaluator",instance="b"}'
+        values: '0x3'
     alert_rule_test:
       - eval_time: 2m
         alertname: LeaderMissing
@@ -39,6 +43,24 @@ tests:
     input_series:
       - series: 'leader_status{job="scheduler",instance="a"}'
         values: '1x3'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LeaderMissing
+        exp_alerts:
+          - exp_labels: { severity: page, job: evaluator }
+            exp_annotations: { summary: "No evaluator leader for 1 min" }
+
+  # LeaderMissing fires when both evaluators are standbys
+  - interval: 1m
+    input_series:
+      - series: 'leader_status{job="scheduler",instance="scheduler-a"}'
+        values: '0x3'
+      - series: 'leader_status{job="scheduler",instance="scheduler-b"}'
+        values: '1x3'
+      - series: 'leader_status{job="evaluator",instance="evaluator-a"}'
+        values: '0x3'
+      - series: 'leader_status{job="evaluator",instance="evaluator-b"}'
+        values: '0x3'
     alert_rule_test:
       - eval_time: 2m
         alertname: LeaderMissing
@@ -100,6 +122,31 @@ tests:
       - series: 'probe_batch_duration_ms_count{region="iad",outcome="ok"}'
         values: '0+9x10'
       - series: 'probe_batch_duration_ms_count{region="iad",outcome="unavailable"}'
+        values: '0+1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ProbeRegionUnavailable
+        exp_alerts:
+          - exp_labels: { severity: page, region: fra }
+            exp_annotations: { summary: "More than half the probe calls to fra are unavailable" }
+
+  # ProbeRegionUnavailable with two schedulers: the leader moved from a to b mid-window, so each
+  # instance has its own counters; the ratio is per region across both, and iad stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-a",region="fra",outcome="ok"}'
+        values: '0+2x10'
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-a",region="fra",outcome="unavailable"}'
+        values: '0+3x10'
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-b",region="fra",outcome="ok"}'
+        values: '0+2x10'
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-b",region="fra",outcome="unavailable"}'
+        values: '0+3x10'
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-a",region="iad",outcome="ok"}'
+        values: '0+5x10'
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-b",region="iad",outcome="ok"}'
+        values: '0+4x10'
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-b",region="iad",outcome="unavailable"}'
         values: '0+1x10'
     alert_rule_test:
       - eval_time: 10m

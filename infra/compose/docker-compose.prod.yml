@@ -132,6 +132,7 @@ services:
     entrypoint: ["/usr/local/bin/scheduler"]
     environment: &scheduler_env
       DATABASE_URL: postgres://ka_scheduler_svc:${KA_SCHEDULER_DB_PASSWORD:?set KA_SCHEDULER_DB_PASSWORD}@db:5432/keepalive?sslmode=disable&application_name=scheduler-a
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=scheduler-a # Mimir's instance label
       REDIS_URL: *redis_url
       KA_ENC_KEYS: ${KA_ENC_KEYS:?set KA_ENC_KEYS}
       KA_PROBES: ${KA_PROBES:?set KA_PROBES}
@@ -148,12 +149,14 @@ services:
     environment:
       <<: *scheduler_env
       DATABASE_URL: postgres://ka_scheduler_svc:${KA_SCHEDULER_DB_PASSWORD:?set KA_SCHEDULER_DB_PASSWORD}@db:5432/keepalive?sslmode=disable&application_name=scheduler-b
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=scheduler-b
 
   evaluator-a: &evaluator
     image: ghcr.io/amh1k/keepalive-go:${KA_IMAGE_TAG:?set KA_IMAGE_TAG}
     entrypoint: ["/usr/local/bin/evaluator"]
     environment: &evaluator_env
       DATABASE_URL: postgres://ka_evaluator_svc:${KA_EVALUATOR_DB_PASSWORD:?set KA_EVALUATOR_DB_PASSWORD}@db:5432/keepalive?sslmode=disable&application_name=evaluator-a
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=evaluator-a # Mimir's instance label
       REDIS_URL: *redis_url
       OTEL_EXPORTER_OTLP_ENDPOINT: *otel_endpoint
     depends_on:
@@ -166,6 +169,7 @@ services:
     environment:
       <<: *evaluator_env
       DATABASE_URL: postgres://ka_evaluator_svc:${KA_EVALUATOR_DB_PASSWORD:?set KA_EVALUATOR_DB_PASSWORD}@db:5432/keepalive?sslmode=disable&application_name=evaluator-b
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=evaluator-b
 
   # Receives the services' OTLP metrics, scrapes host metrics and tails every container's json-file
   # log, then exports to Grafana Cloud. Root only to read /var/lib/docker/containers.
