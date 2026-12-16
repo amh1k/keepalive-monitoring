@@ -107,7 +107,7 @@
 - New commands:
   - `npm test -w @keepalive/web`: Vitest with jsdom and MSW.
   - `npm run test:browser`: Playwright. It needs `dev:stack` and a web build.
-  - `npm run test:infra`: Vitest plus Docker. The backup test needs `infra:up` and `KA_TEST_DATABASE_URL`.
+  - `npm run test:infra`: Vitest plus Docker. The backup test needs `infra:up` and `KA_TEST_DATABASE_URL`; it joins network `KA_TEST_DOCKER_NETWORK`, else `${COMPOSE_PROJECT_NAME:-keepalive-dev}_default`.
   - `infra/aws/test.sh`: OpenTofu fmt, validate and test.
 - The web's Vitest stays on major 4 (`^4.1.12`), the repo's version, even though 5.1 exists.
 
@@ -1175,7 +1175,7 @@ git commit -m "feat(infra): production compose with Caddy behind Cloudflare, OTe
     1. Build `keepalive-backup:test`.
     2. Put 15 old files `keepalive-20250101T0000<nn>Z.dump` (`nn` = 00–14) in a temp `pg/` folder.
     3. Start a local HTTP server that captures `/v1/metrics`.
-    4. Run the image on network `keepalive-dev_default`: `PGHOST=db`, user and password `postgres`, `KA_BACKUP_REMOTE=/backups` (the temp dir mounted), `KA_METRICS_URL=http://host.docker.internal:<port>/v1/metrics` and `--add-host host.docker.internal:host-gateway`.
+    4. Run the image on network `KA_TEST_DOCKER_NETWORK`, else `${COMPOSE_PROJECT_NAME:-keepalive-dev}_default`: `PGHOST=db`, user and password `postgres`, `KA_BACKUP_REMOTE=/backups` (the temp dir mounted), `KA_METRICS_URL=http://host.docker.internal:<port>/v1/metrics` and `--add-host host.docker.internal:host-gateway`.
     5. Expect exit 0, and 14 files in `pg/`: the new one plus the 13 newest old ones.
     6. The captured OTLP JSON has `backup_last_success_timestamp_seconds` within 60 s of now.
   - **`restores what it backed up`:** `restore-check.sh` on the new dump prints counts equal to `SELECT count(*)` on the dev database for the same 5 tables.

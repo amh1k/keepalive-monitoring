@@ -1,4 +1,5 @@
 // Backup and restore check (M3-PLAN Task 9, D44). Needs Docker and the dev database (npm run infra:up).
+// The containers join network KA_TEST_DOCKER_NETWORK, else `${COMPOSE_PROJECT_NAME ?? "keepalive-dev"}_default`.
 import { createServer, type Server } from "node:http";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -12,7 +13,7 @@ const REQUIRE_DB = process.env.KA_REQUIRE_DB === "1";
 if (!DB_URL && REQUIRE_DB) throw new Error("KA_REQUIRE_DB=1 but KA_TEST_DATABASE_URL is not set");
 
 const IMAGE = "keepalive-backup:test";
-const NETWORK = "keepalive-dev_default";
+const NETWORK = process.env.KA_TEST_DOCKER_NETWORK || `${process.env.COMPOSE_PROJECT_NAME || "keepalive-dev"}_default`;
 const TABLES = ["users", "monitors", "rounds", "check_results", "monitor_state"];
 const OLD = Array.from({ length: 15 }, (_, i) => `keepalive-20250101T0000${String(i).padStart(2, "0")}Z.dump`);
 const BACKUP_NAME = /^keepalive-[0-9]{8}T[0-9]{6}Z\.dump$/;
