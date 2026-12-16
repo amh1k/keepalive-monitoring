@@ -497,21 +497,13 @@ Evaluator state (`monitor_state`: verdict, counters, EWMA and CUSUM values) is s
 - **Upgrade path:** keep the check logic in a shared Go package (`pkg/checks`) with a small Lambda `main()`. If budget appears later, a second `main()` can run it as an always-on container in other regions, removing the batching delay (section 7.4 covers how it would connect).
 
 ### 6.8 Notifier
-- A TypeScript service that reads the **outbox table directly**; there is no message broker between the evaluator and the notifier.
-- Loop: every 1 s (or immediately when woken, see below), claim work:
-  ```sql
-  UPDATE outbox SET status = 'SENDING', locked_until = now() + interval '60 seconds'
-  WHERE id IN (
-    SELECT id FROM outbox
-    WHERE (status = 'PENDING' AND next_attempt_at <= now())
-       OR (status = 'SENDING' AND locked_until < now())    -- reclaim work from a crashed notifier
-    ORDER BY created_at
-    LIMIT 20
-    FOR UPDATE SKIP LOCKED
-  )
-  RETURNING *;
-  ```
-  `SKIP LOCKED` lets several notifier copies share the table without taking the same row twice.
+- A second entrypoint of the API package (D48): `apps/api/src/notifier/main.ts`, built into the `keepalive-api` image and run as compose service `notifier` (`node apps/api/dist/src/notifier/main.js`) with its own database login `ka_notifier_svc`, using `pg` directly (no Prisma). It shares the key ring, SSRF guard, logger, metrics setup, channel rules and link signing with the API. It reads the **outbox table directly**; there is no message broker between the evaluator and the notifier.
+- Loop: every 1 s (or immediately when woken, see below), claim up to 20 due rows with the query in DATABASE 5.5: `PENDING` rows that are due and `SENDING` rows whose 60 s lease (`next_attempt_at`) has run out, `FOR UPDATE SKIP LOCKED`, `attempts + 1`, `claimed_by` = the instance. `SKIP LOCKED` lets several notifier copies share the table without taking the same row twice.
+- Rows of one channel are sent one after another in claim order; different channels in parallel, at most 5 sends in flight. Each send has a 10 s timeout, well inside the lease.
+- Before sending (D52): already delivered (a success in `alert_deliveries` for the key) → `DELIVERED` without a send; `attempts > 8` → `FAILED`; channel disabled, or an EMAIL channel not verified (except its own verification email) → `DELIVERED` with `last_error = 'skipped: …'`; a `DOWN` whose `RECOVERED` for the same incident and channel is already delivered → skipped.
+- Outcomes: 2xx → `DELIVERED` and an `ALERT_DELIVERED` timeline event; 408, 429, 5xx and network errors → `PENDING` with the backoff (429 waits at least its `Retry-After`); 3xx, other 4xx, an invalid config or a blocked address → `FAILED` at once with `ALERT_FAILED`. A rate-limited demo-feed row is *deferred*: released without using an attempt.
+- Every finishing write is conditional on the claim (`id`, `claimed_by`, `attempts`, `SENDING`), so a worker whose lease expired cannot overwrite a newer claim; its attempt is still logged in `alert_deliveries`.
+- On SIGTERM it claims nothing more and waits at most 15 s for sends in flight.
 - **Wake-up nudge:** after committing outbox rows, the evaluator publishes `ka:events:outbox` on Redis; the notifier wakes immediately instead of waiting up to 1 s. If the nudge is lost, the 1 s poll catches the row anyway.
 - Sending, retries, de-duplication and the dead-letter state are described in section 8.6.
 
@@ -728,13 +720,13 @@ Goal: an alert is sent **once** even if processes crash at any point.
 
 1. The evaluator writes the incident change **and** one `outbox` row per channel to notify (`id`, `idempotency_key = incidentId:eventType:occurrence:channelId`, `payload`, `status = PENDING`, `attempts = 0`, `next_attempt_at = now()`) in **one Postgres transaction**. Both happen or neither.
    - `occurrence` is 0 for the first notification of an event and increases by 1 for each **re-notification** (section 4.8). The evaluator stores it on the incident (`notify_count`, `last_notified_at`) and increments it in the same transaction that writes the new outbox rows, so every reminder gets a new key while retries of one notification keep the same key.
-2. The notifier claims rows with `FOR UPDATE SKIP LOCKED` (section 6.8), setting `status = SENDING` and a `locked_until` lease. A notifier that crashes mid-send loses its lease, and the row is reclaimed after it expires.
-3. Before sending, it checks `alert_deliveries` for that `idempotency_key` with status `DELIVERED`; if found, it marks the row `DELIVERED` and skips it.
-4. It sends, records the attempt in `alert_deliveries` (HTTP status, latency, error), and sets the outbox row to `DELIVERED`.
-5. On failure: `attempts += 1`, `next_attempt_at = now() + backoff(attempts)` with backoff `5s, 30s, 2m, 10m, 30m, 1h, 2h, 4h`, `status = PENDING`. After 8 attempts: `status = FAILED` (the dead-letter state), visible in the UI with a **"retry"** button that resets it to `PENDING`.
+2. The notifier claims rows with `FOR UPDATE SKIP LOCKED` (section 6.8), setting `status = SENDING`, `attempts + 1` and a 60 s lease in `next_attempt_at`. A notifier that crashes mid-send loses its lease, and the row is reclaimed after it expires.
+3. Before sending, it checks `alert_deliveries` for a success with that `idempotency_key` (the unique index `alert_deliveries_one_success`); if found, it marks the row `DELIVERED` and skips it. Disabled channels, unverified email channels and a `DOWN` whose `RECOVERED` already went out are skipped the same way.
+4. It sends, then in one transaction records the attempt in `alert_deliveries` (HTTP status, latency, error) and sets the outbox row to `DELIVERED`, conditional on still holding the claim (`id`, `claimed_by`, `attempts`).
+5. On a retryable failure (408, 429, 5xx, network): `next_attempt_at = now() + backoff(attempts)` with backoff `5s, 30s, 2m, 10m, 30m, 1h, 2h, 4h` (a 429's `Retry-After` wins when longer), `status = PENDING`. A permanent failure (3xx, other 4xx, invalid config, blocked address) fails at once. After 8 attempts: `status = FAILED` (the dead-letter state) and an `ALERT_FAILED` event, visible in the UI with a **"retry"** button that resets it to `PENDING` with `attempts = 0`.
 6. A cleanup job deletes `DELIVERED` outbox rows older than 7 days (the `alert_deliveries` log is kept for 90 days).
 
-*Honest note for the ADR:* the receiver (Discord, Slack) is not transactional, so a crash **after** a successful send but **before** step 4 is recorded can still double-send. This is "at least once delivery, effectively once in practice". The generic webhook includes the idempotency key in a header so receivers can de-dup.
+*Honest note for the ADR:* the receiver (Discord, Slack) is not transactional, so a crash **after** a successful send but **before** step 4 is recorded can still double-send. This is "at least once delivery, effectively once in practice": at most one duplicate, never a lost alert. Email (Resend `Idempotency-Key`) and the generic webhook (`X-Keepalive-Idempotency-Key`) carry the outbox key so receivers can de-dup. Ordering is kept per channel only: one channel's rows are sent one after another in claim order.
 
 ### 8.7 Accuracy meter (ground truth)
 The chaos target knows the true state at every moment (from its mode change log). A background job compares it with what Keepalive concluded for the demo monitors:
@@ -848,6 +840,8 @@ chaos_truth(session_id, at, mode)                                  -- accuracy m
 | `probe_batch_duration_ms` | histogram | region, outcome | Scheduler: one probe call, retry included; `outcome` is `ok` or `unavailable` |
 | `redis_publish_errors_total` | counter | channel | Failed `PUBLISH` calls (`ka:live` for the evaluator) |
 | `dead_letter_total` | counter | | Evaluator: entries moved to `ka:results:dead` |
+| `alert_delivery_ms` | histogram | channel_type, outcome | Notifier (`service.name = notifier`, D65): the row's finish time minus `outbox.created_at`, for `delivered` and final `failed` |
+| `outbox_pending` | gauge | status | Notifier: outbox rows that are `PENDING`, `SENDING` or `FAILED`, counted at collection (2 s timeout) |
 | `leader_status` | gauge | | Scheduler and evaluator: 1 while this replica holds its leader lock, else 0 |
 | `probe_health` | gauge | region | Scheduler: the region's last reported probe health |
 | `politeness_skipped_total` | counter | region, reason | Scheduler: checks not sent because of the per-host or concurrency limits |
@@ -1182,7 +1176,7 @@ Note: decrypted monitor headers are sent to the probes inside the batch. They tr
 ├── apps/
 │   ├── api/            # TypeScript Express API (from current src/)
 │   ├── web/            # React frontend (from monitoring-frontend/)
-│   └── notifier/       # TypeScript notifier
+│   └── notifier/       # (none: the notifier is apps/api/src/notifier, a second entrypoint of the API package, D48)
 ├── services/
 │   ├── scheduler/      # Go: timers + probe dispatcher
 │   ├── evaluator/      # Go: rounds, quorum, incidents, outbox writes

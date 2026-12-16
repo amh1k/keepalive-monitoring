@@ -6,13 +6,14 @@ export const env = {
   ownerUrl: process.env.KA_TEST_DATABASE_URL,
   apiUrl: process.env.KA_TEST_API_DATABASE_URL,
   redisUrl: process.env.KA_TEST_REDIS_URL,
+  notifierUrl: process.env.KA_TEST_NOTIFIER_DATABASE_URL,
 };
 
-export const haveDb = Boolean(env.ownerUrl && env.apiUrl && env.redisUrl);
+export const haveDb = Boolean(env.ownerUrl && env.apiUrl && env.redisUrl && env.notifierUrl);
 
 if (!haveDb && process.env.KA_REQUIRE_DB === "1") {
   throw new Error(
-    "KA_REQUIRE_DB=1 but KA_TEST_DATABASE_URL, KA_TEST_API_DATABASE_URL or KA_TEST_REDIS_URL is unset",
+    "KA_REQUIRE_DB=1 but KA_TEST_DATABASE_URL, KA_TEST_API_DATABASE_URL, KA_TEST_NOTIFIER_DATABASE_URL or KA_TEST_REDIS_URL is unset",
   );
 }
 

@@ -1389,6 +1389,13 @@ RETURNING o.*;
 ```
 Uses `outbox_due_idx`. `SKIP LOCKED` lets several notifier instances run without blocking each other or taking the same row. Rows with `attempts > 8` after the claim are set to `FAILED` without sending.
 
+Finishing a claim is one transaction: insert the attempt into `alert_deliveries` (`ON CONFLICT (idempotency_key) WHERE delivered DO NOTHING`), then update the row only if this claim still holds it:
+```sql
+UPDATE outbox SET status = 'DELIVERED', delivered_at = now()      -- or PENDING + backoff, or FAILED
+WHERE id = $1 AND claimed_by = $2 AND attempts = $3 AND status = 'SENDING';
+```
+Zero rows means the lease ran out and another notifier owns the row: the stale worker changes nothing but its own `alert_deliveries` entry. `ALERT_DELIVERED` / `ALERT_FAILED` events are written only when the update applied. Skipped rows (disabled channel, unverified email, already delivered, already recovered) become `DELIVERED` with `last_error = 'skipped: …'` and no delivery row. A **deferred** row (the demo webhook's rate limit, D62) is released without using an attempt: `status = 'PENDING', attempts = attempts - 1, next_attempt_at = now() + <wait>`.
+
 ### 5.6 API: dashboard and status pages
 
 ```sql
