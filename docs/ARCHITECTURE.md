@@ -102,7 +102,7 @@ Four layers:
 | `scheduler` | Go | Decides when checks are due (in-memory map + min-heap), batches them per region, calls the probes, appends results to the results stream | 2 containers: leader + standby |
 | `evaluator` | Go | Reads results, stores them, assembles rounds, quorum verdicts, incidents, anomaly and regression detection, correlation, writes alerts to the outbox | 2 containers: leader + standby |
 | `probe` | Go | Runs HTTP/TCP/TLS checks with per-phase timings and SSRF protection | AWS Lambda in 3 regions |
-| `notifier` | TypeScript | Sends alerts from the outbox (Discord, Slack, email, webhooks) with retries | 1 container (can scale; uses `SKIP LOCKED`) |
+| `notifier` | TypeScript | Sends alerts from the outbox (Discord, Slack, email, webhooks) with retries. A second entrypoint of the API package (`apps/api/src/notifier/main.ts`, same `keepalive-api` image, own login `ka_notifier_svc`) | 1 container (can scale; uses `SKIP LOCKED` and conditional finishing writes) |
 | `chaos-target` | Go | Fake website for the demo; failure modes per session and per region | 1 container |
 
 **Rule of thumb:** Go for the **data plane** (constant background work that must be fast, precise and lean); TypeScript for the **control plane** (what users touch).

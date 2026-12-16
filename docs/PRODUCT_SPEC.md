@@ -221,6 +221,15 @@ The probe decides whether a check is up from every rule of its monitor (status r
 - **Delivery log** per alert: attempts, HTTP status from the receiver, latency, final state. "Test this channel" button.
 - **Exactly-once *effect*:** every alert carries an idempotency key `incidentId:eventType:occurrence:channelId`, where `occurrence` counts re-notifications, so each reminder gets its own key while retries reuse it. The notifier records successful deliveries and skips duplicates (section 8.6).
 
+**Message content (M4, D53, D62):**
+- **DOWN:** title `DOWN · <name>`; the plain-English summary; regions failing (`fra, iad of fra, iad, sin`); since `<openedAt>` UTC; the host. Links "Open incident" and "Acknowledge" (a 7-day signed link to `/ack/<token>`; the page's button acknowledges, a GET never does).
+- **RECOVERED:** title `RECOVERED · <name>`; the recovered summary; "Open incident".
+- **TEST:** "Test from Keepalive: this channel works."; for an email channel, the verification email with its 24 h link.
+- **Discord:** one embed (colour `0xFF5D4D` DOWN, `0xF3DDAF` RECOVERED), `allowed_mentions: {parse: []}`, posted to `<webhook>?wait=true`. Markdown characters and `@` in user text are escaped (a zero-width space after `@`).
+- **Slack:** `text` fallback plus Block Kit (header, summary, context with regions and time, URL buttons "Open incident" and "Acknowledge"); `&`, `<`, `>` in user text become entities.
+- **Email (Resend):** `POST /emails` with `Idempotency-Key` = the outbox key, subject `[DOWN] <name>`, text and HTML-escaped HTML. At most `KA_EMAIL_DAILY_CAP` (90) per UTC day, counted in Redis (`ka:email:<YYYYMMDD>`); past it the row fails with `EMAIL_DAILY_CAP`. An email channel alerts only once verified.
+- **Generic webhook:** body `{id, idempotencyKey, event, occurredAt, payload}` with headers `X-Keepalive-Event`, `X-Keepalive-Idempotency-Key`, `X-Keepalive-Timestamp` (Unix seconds) and `X-Keepalive-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`, using the channel's own secret.
+
 ### 4.9 Public status pages
 - `https://<domain>/s/<slug>` or a custom domain **[stretch]**.
 - Shows chosen monitors (display names only, never URLs unless the user allows it), 90-day uptime bars per day, current status, active and past incidents with user-written updates.
@@ -291,6 +300,9 @@ Landing page  ──"Try it live (no signup)"──►  Guest dashboard (already
   3. `demo-target / sleepy`: a target that simulates cold starts.
 - A dismissible **guided tour** (4 tooltips): region chips → live chart → break-it panel → under the hood.
 - A visible **demo Discord feed** panel showing the alerts that land in a public demo Discord channel, so the recruiter sees the alert arrive without needing Discord. Alerts for guest monitors go *only* to this panel and the guest's own channels; never to anyone else.
+
+
+**Demo feed (D62):** alerts for the demo target go to one public Discord channel (`KA_DEMO_DISCORD_WEBHOOK_URL`) and to the in-app feed, never to a guest's own channels. The messages use fixed text: `DOWN · Demo target` / `RECOVERED · Demo target`, the target host from `KA_DEMO_TARGET_URL`, the diagnosis; never the payload's monitor name, and no ack link. The trusted env URL skips the official-host rule but not the dial-time guard. The notifier keeps that webhook under 25 messages per minute; a row over the limit is deferred without using an attempt.
 
 ### 5.2 "Break something" panel
 Controls a **per-session instance** of the chaos target (section 6.9), so two recruiters never interfere with each other.
@@ -497,21 +509,13 @@ Evaluator state (`monitor_state`: verdict, counters, EWMA and CUSUM values) is s
 - **Upgrade path:** keep the check logic in a shared Go package (`pkg/checks`) with a small Lambda `main()`. If budget appears later, a second `main()` can run it as an always-on container in other regions, removing the batching delay (section 7.4 covers how it would connect).
 
 ### 6.8 Notifier
-- A TypeScript service that reads the **outbox table directly**; there is no message broker between the evaluator and the notifier.
-- Loop: every 1 s (or immediately when woken, see below), claim work:
-  ```sql
-  UPDATE outbox SET status = 'SENDING', locked_until = now() + interval '60 seconds'
-  WHERE id IN (
-    SELECT id FROM outbox
-    WHERE (status = 'PENDING' AND next_attempt_at <= now())
-       OR (status = 'SENDING' AND locked_until < now())    -- reclaim work from a crashed notifier
-    ORDER BY created_at
-    LIMIT 20
-    FOR UPDATE SKIP LOCKED
-  )
-  RETURNING *;
-  ```
-  `SKIP LOCKED` lets several notifier copies share the table without taking the same row twice.
+- A second entrypoint of the API package (D48): `apps/api/src/notifier/main.ts`, built into the `keepalive-api` image and run as compose service `notifier` (`node apps/api/dist/src/notifier/main.js`) with its own database login `ka_notifier_svc`, using `pg` directly (no Prisma). It shares the key ring, SSRF guard, logger, metrics setup, channel rules and link signing with the API. It reads the **outbox table directly**; there is no message broker between the evaluator and the notifier.
+- Loop: every 1 s (or immediately when woken, see below), claim up to 20 due rows with the query in DATABASE 5.5: `PENDING` rows that are due and `SENDING` rows whose 60 s lease (`next_attempt_at`) has run out, `FOR UPDATE SKIP LOCKED`, `attempts + 1`, `claimed_by` = the instance. `SKIP LOCKED` lets several notifier copies share the table without taking the same row twice.
+- Rows of one channel are sent one after another in claim order; different channels in parallel, at most 5 sends in flight. Each send has a 10 s timeout, well inside the lease.
+- Before sending (D52): already delivered (a success in `alert_deliveries` for the key) → `DELIVERED` without a send; `attempts > 8` → `FAILED`; channel disabled, or an EMAIL channel not verified (except its own verification email) → `DELIVERED` with `last_error = 'skipped: …'`; a `DOWN` whose `RECOVERED` for the same incident and channel is already delivered → skipped.
+- Outcomes: 2xx → `DELIVERED` and an `ALERT_DELIVERED` timeline event; 408, 429, 5xx and network errors → `PENDING` with the backoff (429 waits at least its `Retry-After`); 3xx, other 4xx, an invalid config or a blocked address → `FAILED` at once with `ALERT_FAILED`. A rate-limited demo-feed row is *deferred*: released without using an attempt.
+- Every finishing write is conditional on the claim (`id`, `claimed_by`, `attempts`, `SENDING`), so a worker whose lease expired cannot overwrite a newer claim; its attempt is still logged in `alert_deliveries`.
+- On SIGTERM it claims nothing more and waits at most 15 s for sends in flight.
 - **Wake-up nudge:** after committing outbox rows, the evaluator publishes `ka:events:outbox` on Redis; the notifier wakes immediately instead of waiting up to 1 s. If the nudge is lost, the 1 s poll catches the row anyway.
 - Sending, retries, de-duplication and the dead-letter state are described in section 8.6.
 
@@ -732,13 +736,13 @@ Goal: an alert is sent **once** even if processes crash at any point.
 
 1. The evaluator writes the incident change **and** one `outbox` row per channel to notify (`id`, `idempotency_key = incidentId:eventType:occurrence:channelId`, `payload`, `status = PENDING`, `attempts = 0`, `next_attempt_at = now()`) in **one Postgres transaction**. Both happen or neither.
    - `occurrence` is 0 for the first notification of an event and increases by 1 for each **re-notification** (section 4.8). The evaluator stores it on the incident (`notify_count`, `last_notified_at`) and increments it in the same transaction that writes the new outbox rows, so every reminder gets a new key while retries of one notification keep the same key.
-2. The notifier claims rows with `FOR UPDATE SKIP LOCKED` (section 6.8), setting `status = SENDING` and a `locked_until` lease. A notifier that crashes mid-send loses its lease, and the row is reclaimed after it expires.
-3. Before sending, it checks `alert_deliveries` for that `idempotency_key` with status `DELIVERED`; if found, it marks the row `DELIVERED` and skips it.
-4. It sends, records the attempt in `alert_deliveries` (HTTP status, latency, error), and sets the outbox row to `DELIVERED`.
-5. On failure: `attempts += 1`, `next_attempt_at = now() + backoff(attempts)` with backoff `5s, 30s, 2m, 10m, 30m, 1h, 2h, 4h`, `status = PENDING`. After 8 attempts: `status = FAILED` (the dead-letter state), visible in the UI with a **"retry"** button that resets it to `PENDING`.
+2. The notifier claims rows with `FOR UPDATE SKIP LOCKED` (section 6.8), setting `status = SENDING`, `attempts + 1` and a 60 s lease in `next_attempt_at`. A notifier that crashes mid-send loses its lease, and the row is reclaimed after it expires.
+3. Before sending, it checks `alert_deliveries` for a success with that `idempotency_key` (the unique index `alert_deliveries_one_success`); if found, it marks the row `DELIVERED` and skips it. Disabled channels, unverified email channels and a `DOWN` whose `RECOVERED` already went out are skipped the same way.
+4. It sends, then in one transaction records the attempt in `alert_deliveries` (HTTP status, latency, error) and sets the outbox row to `DELIVERED`, conditional on still holding the claim (`id`, `claimed_by`, `attempts`).
+5. On a retryable failure (408, 429, 5xx, network): `next_attempt_at = now() + backoff(attempts)` with backoff `5s, 30s, 2m, 10m, 30m, 1h, 2h, 4h` (a 429's `Retry-After` wins when longer), `status = PENDING`. A permanent failure (3xx, other 4xx, invalid config, blocked address) fails at once. After 8 attempts: `status = FAILED` (the dead-letter state) and an `ALERT_FAILED` event, visible in the UI with a **"retry"** button that resets it to `PENDING` with `attempts = 0`.
 6. A cleanup job deletes `DELIVERED` outbox rows older than 7 days (the `alert_deliveries` log is kept for 90 days).
 
-*Honest note for the ADR:* the receiver (Discord, Slack) is not transactional, so a crash **after** a successful send but **before** step 4 is recorded can still double-send. This is "at least once delivery, effectively once in practice". The generic webhook includes the idempotency key in a header so receivers can de-dup.
+*Honest note for the ADR:* the receiver (Discord, Slack) is not transactional, so a crash **after** a successful send but **before** step 4 is recorded can still double-send. This is "at least once delivery, effectively once in practice": at most one duplicate, never a lost alert. Email (Resend `Idempotency-Key`) and the generic webhook (`X-Keepalive-Idempotency-Key`) carry the outbox key so receivers can de-dup. Ordering is kept per channel only: one channel's rows are sent one after another in claim order.
 
 ### 8.7 Accuracy meter (ground truth)
 The chaos target knows the true state at every moment (from its mode change log). A background job compares it with what Keepalive concluded for the demo monitors:
@@ -852,6 +856,8 @@ chaos_truth(session_id, at, mode)                                  -- accuracy m
 | `probe_batch_duration_ms` | histogram | region, outcome | Scheduler: one probe call, retry included; `outcome` is `ok` or `unavailable` |
 | `redis_publish_errors_total` | counter | channel | Failed `PUBLISH` calls (`ka:live` for the evaluator) |
 | `dead_letter_total` | counter | | Evaluator: entries moved to `ka:results:dead` |
+| `alert_delivery_ms` | histogram | channel_type, outcome | Notifier (`service.name = notifier`, D65): the row's finish time minus `outbox.created_at`, for `delivered` and final `failed` |
+| `outbox_pending` | gauge | status | Notifier: outbox rows that are `PENDING`, `SENDING` or `FAILED`, counted at collection (2 s timeout) |
 | `leader_status` | gauge | | Scheduler and evaluator: 1 while this replica holds its leader lock, else 0 |
 | `probe_health` | gauge | region | Scheduler: the region's last reported probe health |
 | `politeness_skipped_total` | counter | region, reason | Scheduler: checks not sent because of the per-host or concurrency limits |
@@ -914,7 +920,8 @@ A public demo that makes requests to user-supplied URLs is an attractive tool fo
 | **Probe impersonation / misuse** | Probe function URLs accept only HMAC-signed batches (per-region secret, timestamp, 30 s replay window). Lambda reserved concurrency capped (e.g. 5) so a leaked URL can't run up a bill. Results only enter the system through the dispatcher's response, never by direct publishing |
 | **Secrets in monitor headers** (e.g. API keys) | Encrypted at rest (AES-256-GCM, key from env / a secrets file); never returned in full by the API; never logged |
 | **Webhook receivers spoofing** | Outgoing webhooks signed with HMAC-SHA256 per channel secret |
-| **SSRF through notification webhooks** (a webhook URL pointing at an internal service) | Generic webhook URLs are checked when saved **and** at connection time by the notifier, with the same rules as the probe: private, loopback, link-local, CGNAT, metadata and reserved ranges are blocked after DNS resolution. HTTPS only, redirects not followed. Discord and Slack channels only accept their official webhook hosts |
+| **Message injection** (a monitor named `@everyone` or `<https://evil\|click>`) | User text is escaped per channel: Discord markdown and mentions (`allowed_mentions` empty), Slack `&`, `<`, `>`, HTML in email |
+| **SSRF through notification webhooks** (a webhook URL pointing at an internal service) | Generic webhook URLs are checked when saved **and** at connection time by the notifier, with the same rules as the probe: private, loopback, link-local, CGNAT, metadata and reserved ranges are blocked after DNS resolution (D53: `node:https` with a checking `lookup`, private IP literals refused before connecting, since Node skips `lookup` for literals). HTTPS only; redirects are never followed (Node has no redirect logic, so a 3xx fails the row). Discord (`discord.com`/`discordapp.com` `/api/webhooks/<id>/<token>`) and Slack (`hooks.slack.com/services/…`) channels only accept their official webhook hosts. Every rule is checked again at send time, so rows written before a rule changed are refused too. Responses are read up to 4 KB |
 | **Heartbeat token leakage** | Tokens are random 128-bit values, stored hashed; the URL is the only secret; can be rotated |
 | **Auth** | Existing JWT cookies, plus: refresh tokens hashed and stored per device; login doesn't reveal whether an email exists; `trust proxy` set correctly; CSRF protection is covered by SameSite=strict cookies plus checking the `Origin` header on state-changing requests |
 | **Social sign-in (Google, GitHub)** | Authorization code flow with PKCE and a single-use `state` (stored in Redis, 10 min TTL) against login CSRF. The flow is **bound to the browser that started it**: a random value in a short-lived, HttpOnly, `SameSite=Lax` cookie is set when sign-in starts, its hash is stored with the `state`, and the callback is rejected unless they match, so an attacker can't hand a victim the callback of a flow the attacker started; Google ID tokens verified (signature from Google's published keys, `iss`, `aud`, `exp`, `nonce`); GitHub email used only if verified; exact redirect URIs registered; accounts linked only by an already signed-in user, never by matching email; provider tokens discarded after sign-in |
@@ -1190,7 +1197,7 @@ Note: decrypted monitor headers are sent to the probes inside the batch. They tr
 ├── apps/
 │   ├── api/            # TypeScript Express API (from current src/)
 │   ├── web/            # React frontend (from monitoring-frontend/)
-│   └── notifier/       # TypeScript notifier
+│   └── notifier/       # (none: the notifier is apps/api/src/notifier, a second entrypoint of the API package, D48)
 ├── services/
 │   ├── scheduler/      # Go: timers + probe dispatcher
 │   ├── evaluator/      # Go: rounds, quorum, incidents, outbox writes
