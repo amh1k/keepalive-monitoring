@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"sync"
@@ -307,7 +308,9 @@ func (d *Dispatcher) run(ctx context.Context, c *call, dispatchedAt, deadline ti
 	}
 	defer d.release(c.region)
 	res, err := d.send(ctx, probe, c, rep.BatchID, timeout)
-	if err != nil && ctx.Err() == nil && !d.now().Add(timeout).After(deadline) {
+	// No retry after a client-side timeout: the first invocation may still be running
+	// in Lambda, and a second one would exceed the per-region cap (D32).
+	if err != nil && ctx.Err() == nil && !timedOut(err) && !d.now().Add(timeout).After(deadline) {
 		d.log().Warn("probe call failed, retrying", "region", c.region, "batch_id", rep.BatchID, "err", err)
 		res, err = d.send(ctx, probe, c, rep.BatchID, timeout)
 	}
@@ -331,6 +334,12 @@ func (d *Dispatcher) run(ctx context.Context, c *call, dispatchedAt, deadline ti
 	}
 	d.deliver(c, res, dispatchedAt, deadline)
 	d.report(c, rep, start)
+}
+
+// timedOut reports whether a call gave up waiting rather than failing fast.
+func timedOut(err error) bool {
+	var ne net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
 }
 
 // report logs the call and hands it to Report.
