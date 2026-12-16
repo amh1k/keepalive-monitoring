@@ -1300,14 +1300,14 @@ This task is a checklist run with the user. The user does the steps that need th
   1. Add the VCN ingress rules.
   2. Copy the repo's `infra/bootstrap/bootstrap.sh` to the VM and run `sudo DEPLOY_PUBKEY="…" bash bootstrap.sh`.
   3. Put the Origin CA files in `/opt/keepalive/certs/`.
-  4. Write `/opt/keepalive/.env` from `prod.env.example` (mode 600). `KA_PROBES` stays empty for now.
+  4. Write `/opt/keepalive/.env` from `prod.env.example` (mode 600). Keep the example's placeholder `KA_PROBES` (`*.example.invalid` URLs) for now: compose and the scheduler reject an empty value, and the function URLs exist only after the first deploy's `tofu apply`. Until it is replaced, the scheduler's probe calls fail and no checks run.
   5. Set up Cloudflare DNS and Pages as listed.
 
 - [ ] **Step 4: First deploy.**
   1. Merge the M3 PR into `v2`. CI runs, then `deploy`.
   2. Expected: images pushed, three Lambdas applied, `ka_probes` printed, and the VM healthy at `https://api-v2.<domain>/healthz`.
-  3. Copy `ka_probes` into `.env` as `KA_PROBES`.
-  4. Re-run `deploy` with `workflow_dispatch`.
+  3. Replace the placeholder `KA_PROBES` in `.env` with the printed `ka_probes`.
+  4. Re-run `deploy` with `workflow_dispatch` so the scheduler picks it up.
 
 - [ ] **Step 5: Check that the probes work.**
   1. Run `SELECT id, region, version, health, last_batch_at FROM probes` through `docker compose exec db psql`.
