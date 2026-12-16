@@ -1,7 +1,8 @@
 # Production deploy (M3 plan, Task 10; spec 12.5, D39). Called by CI's deploy job once every CI
 # job passes for a push to v2, or run by hand on v2. (workflow_run is not used: GitHub runs it only
-# from the default branch, which stays main until the cutover.) Builds multi-arch images natively, deploys the probe Lambdas with OpenTofu over
-# OIDC, ships the release to the VM over SSH and syncs the alert rules to Grafana Cloud.
+# from the default branch, which stays main until the cutover.) Builds multi-arch images natively,
+# deploys the probe Lambdas with OpenTofu over OIDC, ships the release to the VM over SSH and syncs
+# the alert rules to Grafana Cloud.
 name: Deploy
 
 on:
