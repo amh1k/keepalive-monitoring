@@ -891,8 +891,10 @@ Plus operator alerts (to you). They live in `infra/observability/alerts.yaml` as
 | `ResultsDropped` | Any result was dropped in the last 10 min |
 | `DiskAlmostFull` | The VM's root filesystem is > 80 % full for 10 min |
 | `BackupFailed` | No successful backup for 26 h, or none recorded in 3 days |
+| `OutboxBacklog` (M4, D65) | `sum(outbox_pending{status=~"PENDING\|SENDING"}) > 50` for 10 min |
+| `NotifierMissing` (M4, D65) | `absent(outbox_pending)` for 5 min: the notifier is down or not exporting |
 
-Outbox backlog and `FAILED` rows are not alerted yet.
+`FAILED` rows are not alerted (the user sees them and can retry); a growing backlog is.
 
 ---
 
@@ -956,6 +958,8 @@ A public demo that makes requests to user-supplied URLs is an attractive tool fo
 All images must be built for **arm64** (multi-arch builds in CI).
 
 **As built (M3):** `infra/compose/docker-compose.prod.yml`, compose project `keepalive`: `db` (`shared_buffers=2GB`, `effective_cache_size=6GB`), `redis`, `api`, `scheduler-a/b`, `evaluator-a/b`, `otel-collector` and `caddy`, plus the one-shot `migrate` and `db-roles` (profile `tools`). Every container logs to json-file (10 MB × 3), which the collector tails and ships to Grafana Cloud.
+
+**As built (M4):** two more services. `notifier` runs the API image with `node apps/api/dist/src/notifier/main.js` and its own login `ka_notifier_svc` (D48); no ports. `chaos-target` runs the Go image with `/usr/local/bin/chaos-target` (D56) and publishes `127.0.0.1:3100` (Caddy's `target.<domain>` site proxies to it) and `8443` on all interfaces: `expired.target.<domain>` is a DNS-only record, so the probes reach the chaos target's own expired certificate directly. 8443 is the one port besides Caddy that faces the internet, on purpose; Docker-published ports bypass ufw, which here is what we want (D57). The Oracle security list needs ingress TCP 8443.
 
 ### 12.3 Making a free core reliable enough for a public demo
 

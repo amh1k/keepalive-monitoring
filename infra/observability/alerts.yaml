@@ -61,3 +61,18 @@ groups:
           severity: page
         annotations:
           summary: "No successful backup for over 26 h"
+      # M4 (D65): alerts waiting to go out, and the notifier itself.
+      - alert: OutboxBacklog
+        expr: sum(outbox_pending{status=~"PENDING|SENDING"}) > 50
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "Over 50 alerts waiting to be sent for 10 min"
+      - alert: NotifierMissing
+        expr: absent(outbox_pending)
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "The notifier reports no outbox metrics"

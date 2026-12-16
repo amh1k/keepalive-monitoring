@@ -21,21 +21,25 @@ describe("production compose", () => {
     expect(redis.ports ?? []).toEqual([]);
   });
 
-  it("only caddy faces the internet", () => {
+  it("only caddy and the expired-TLS port face the internet", () => {
     expect(cfg.services.caddy.network_mode).toBe("host");
     const ports = cfg.services.api.ports ?? [];
     expect(ports).toHaveLength(1);
     expect(ports[0].host_ip).toBe("127.0.0.1");
     expect(ports[0].target).toBe(3000);
     expect(String(ports[0].published)).toBe("3000");
+    const chaos = (cfg.services["chaos-target"].ports ?? [])
+      .map((p) => `${p.host_ip ?? "0.0.0.0"}:${p.published}->${p.target}`)
+      .sort();
+    expect(chaos).toEqual(["0.0.0.0:8443->8443", "127.0.0.1:3100->8080"]);
     for (const [name, svc] of Object.entries(cfg.services)) {
-      if (name === "api" || name === "caddy") continue;
+      if (name === "api" || name === "caddy" || name === "chaos-target") continue;
       expect(svc.ports ?? [], name).toEqual([]);
     }
   });
 
   it("images are pinned", () => {
-    for (const name of ["api", "scheduler-a", "scheduler-b", "evaluator-a", "evaluator-b", "backup"]) {
+    for (const name of ["api", "scheduler-a", "scheduler-b", "evaluator-a", "evaluator-b", "backup", "notifier", "chaos-target"]) {
       const svc = cfg.services[name];
       expect(svc, name).toBeDefined();
       expect(svc.image, name).toMatch(/:sha-test$/);
@@ -60,6 +64,7 @@ describe("production compose", () => {
     expect(users["scheduler-b"]).toBe("ka_scheduler_svc");
     expect(users["evaluator-a"]).toBe("ka_evaluator_svc");
     expect(users["evaluator-b"]).toBe("ka_evaluator_svc");
+    expect(users.notifier).toBe("ka_notifier_svc");
     for (const [name, user] of Object.entries(users)) {
       if (user === "postgres") expect(ONE_SHOT, name).toContain(name);
     }
@@ -72,6 +77,34 @@ describe("production compose", () => {
     for (const [name, svc] of Object.entries(cfg.services)) {
       expect(svc.environment ?? {}, name).not.toHaveProperty("KA_SSRF_ALLOW_CIDRS");
       expect(svc.environment ?? {}, name).not.toHaveProperty("KA_PROBE_ALLOW_CIDRS");
+    }
+  });
+
+  it("the notifier and the API get the M4 settings", () => {
+    const api = cfg.services.api.environment ?? {};
+    const notifier = cfg.services.notifier.environment ?? {};
+    for (const env of [api, notifier]) {
+      expect(env.KA_LINK_SECRET).toBeTruthy();
+      expect(env.KA_WEB_URL).toBe("https://v2.example.org");
+    }
+    expect(api.KA_DEMO_TARGET_URL).toBe("https://target.example.org");
+    expect(api.KA_DEMO_EXPIRED_URL).toBe("https://expired.target.example.org:8443");
+    expect(api.KA_MAX_DEMO_SESSIONS).toBe("50");
+    expect(api.KA_FAST_LANE_MONTHLY_CAP).toBe("100000");
+    expect(notifier.KA_EMAIL_FROM).toBe("Keepalive <alerts@example.org>");
+    expect(notifier.KA_EMAIL_DAILY_CAP).toBe("90");
+    expect(notifier).toHaveProperty("KA_RESEND_API_KEY");
+    expect(notifier).toHaveProperty("KA_DEMO_DISCORD_WEBHOOK_URL");
+    expect(cfg.services.notifier.command).toEqual(["node", "apps/api/dist/src/notifier/main.js"]);
+    expect(cfg.services["chaos-target"].entrypoint).toEqual(["/usr/local/bin/chaos-target"]);
+    expect(cfg.services["chaos-target"].environment?.KA_CHAOS_TLS_HOSTS).toBe("expired.target.example.org");
+  });
+
+  it("schedulers exempt only the demo hosts", () => {
+    for (const name of ["scheduler-a", "scheduler-b"]) {
+      const env = cfg.services[name].environment ?? {};
+      expect(env.KA_POLITENESS_EXEMPT_HOSTS, name).toBe("target.example.org,expired.target.example.org");
+      expect(env.KA_FAST_LANE_MONTHLY_CAP, name).toBe("100000");
     }
   });
 
@@ -126,6 +159,7 @@ describe("production compose", () => {
   });
 
   it("long-running services restart", () => {
+    for (const name of ["notifier", "chaos-target"]) expect(cfg.services[name], name).toBeDefined();
     for (const [name, svc] of Object.entries(cfg.services)) {
       if (ONE_SHOT.includes(name)) continue;
       expect(svc.restart, name).toBe("unless-stopped");

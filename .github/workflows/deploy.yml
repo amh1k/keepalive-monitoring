@@ -180,7 +180,11 @@ jobs:
           ssh -o StrictHostKeyChecking=yes "deploy@$HOST" \
             "/opt/keepalive/releases/$SHA/infra/bootstrap/deploy.sh /opt/keepalive/releases/$SHA sha-${SHA:0:12}"
       - name: Smoke test
-        run: curl -fsS --retry 10 --retry-delay 3 "https://api-v2.${KA_DOMAIN}/healthz"
+        run: |
+          curl -fsS --retry 10 --retry-delay 3 "https://api-v2.${KA_DOMAIN}/healthz"
+          # The demo target through Cloudflare and Caddy, and its expired-TLS port (M4 D57; -k on purpose).
+          curl -fsS --retry 10 --retry-delay 3 "https://target.${KA_DOMAIN}/healthz"
+          curl -fsSk --retry 10 --retry-delay 3 "https://expired.target.${KA_DOMAIN}:8443/healthz"
 
   alerts:
     needs: vm

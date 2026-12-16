@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { BASE_URL, LOCAL, TARGET } from "./env.ts";
+import { BASE_URL, CLEANUP, TARGET } from "./env.ts";
 
 /** The landing page's "Try it" button; the hero and the closing call to action both have one. */
 const TRY = "Check from 3 regions";
@@ -42,7 +42,7 @@ test("try it: results from 3 regions in under 10 s", async ({ page }) => {
   await expect(page.locator('[data-testid^="waterfall-"]')).toHaveCount(3);
   await expectNoHorizontalScroll(page);
 
-  if (LOCAL) {
+  if (CLEANUP) {
     const { API_URL, deleteUser, closeDb } = await import("../e2e/stack.ts");
     const res = await page.request.get(`${API_URL}/api/v2/auth/me`, { headers: { Origin: BASE_URL } });
     expect(res.ok()).toBe(true);
