@@ -473,9 +473,9 @@ func (s *Service) process(ctx context.Context, msgs []redis.XMessage) {
 	var bo backoff
 	failures := 0
 	for {
-		b, fresh, err := s.attempt(ctx, items)
+		b, c, err := s.attempt(ctx, items)
 		if err == nil {
-			s.afterCommit(ctx, items, b, fresh)
+			s.afterCommit(ctx, items, b, c)
 			return
 		}
 		if ctx.Err() != nil {
@@ -504,9 +504,9 @@ func (s *Service) oneByOne(ctx context.Context, items []item) {
 		saved := s.asm.Watermark()
 		var bo backoff
 		for {
-			b, fresh, err := s.attempt(ctx, []item{it})
+			b, c, err := s.attempt(ctx, []item{it})
 			if err == nil {
-				s.afterCommit(ctx, []item{it}, b, fresh)
+				s.afterCommit(ctx, []item{it}, b, c)
 				break
 			}
 			if ctx.Err() != nil || !s.rebuild(ctx, saved) {
@@ -550,7 +550,7 @@ func keyOf(e Entry) RoundKey { return RoundKey{e.Result.GetMonitorId(), e.Result
 
 // attempt assembles the batch in memory and commits it. On error the in-memory state is stale and
 // the caller rebuilds it.
-func (s *Service) attempt(ctx context.Context, items []item) (*Batch, []StoredResult, error) {
+func (s *Service) attempt(ctx context.Context, items []item) (*Batch, Committed, error) {
 	var keys []RoundKey
 	asked := map[RoundKey]bool{}
 	for _, it := range items {
@@ -564,7 +564,7 @@ func (s *Service) attempt(ctx context.Context, items []item) (*Batch, []StoredRe
 	}
 	closed, err := s.store.ClosedRounds(ctx, keys) // D7
 	if err != nil {
-		return nil, nil, err
+		return nil, Committed{}, err
 	}
 	b := &Batch{}
 	for _, it := range items {
@@ -588,7 +588,7 @@ func (s *Service) attempt(ctx context.Context, items []item) (*Batch, []StoredRe
 		mon := r.Key.MonitorID
 		cfg, known, err := s.config(ctx, mon, missing)
 		if err != nil {
-			return nil, nil, err
+			return nil, Committed{}, err
 		}
 		a := Applied{Round: r, Config: cfg, Known: known}
 		if known {
@@ -605,14 +605,14 @@ func (s *Service) attempt(ctx context.Context, items []item) (*Batch, []StoredRe
 		b.Applied = append(b.Applied, a)
 	}
 	if b.empty() {
-		return b, nil, nil
+		return b, Committed{}, nil
 	}
-	fresh, err := s.store.Commit(ctx, b)
-	return b, fresh, err
+	c, err := s.store.Commit(ctx, b)
+	return b, c, err
 }
 
 // afterCommit records the committed batch, logs verdict changes, then acknowledges and publishes.
-func (s *Service) afterCommit(ctx context.Context, items []item, b *Batch, fresh []StoredResult) {
+func (s *Service) afterCommit(ctx context.Context, items []item, b *Batch, c Committed) {
 	s.cfg.Metrics.Committed(s.cfg.Now(), len(b.Results), b.Applied)
 	newest := map[string]string{} // monitor → traceparent of its newest entry in the batch
 	for _, it := range items {
@@ -627,11 +627,13 @@ func (s *Service) afterCommit(ctx context.Context, items []item, b *Batch, fresh
 				"scheduled_at_ms", a.Round.Key.ScheduledAtMs, "trace_id", pipeline.TraceID(newest[mon]))
 		}
 	}
-	s.finish(ctx, items, fresh)
+	s.finish(ctx, items, c)
 }
 
-// finish acknowledges the entries, trims the stream and publishes live updates.
-func (s *Service) finish(ctx context.Context, items []item, fresh []StoredResult) {
+// finish acknowledges the entries, trims the stream, publishes live updates and, when the commit
+// queued alerts, nudges the notifier (D49). A failed nudge only logs and counts: the notifier
+// also polls.
+func (s *Service) finish(ctx context.Context, items []item, c Committed) {
 	ids := make([]string, len(items))
 	for i, it := range items {
 		ids[i] = it.msg.ID
@@ -644,7 +646,31 @@ func (s *Service) finish(ctx context.Context, items []item, fresh []StoredResult
 	if err := s.stream.Trim(ctx); err != nil && ctx.Err() == nil {
 		s.log.Warn("trim", "err", err)
 	}
-	s.publish(ctx, fresh)
+	s.publish(ctx, c.Fresh)
+	if c.Alerts > 0 {
+		s.nudge(ctx, items)
+	}
+}
+
+func (s *Service) nudge(ctx context.Context, items []item) {
+	tp := ""
+	for _, it := range items {
+		if pipeline.ValidTraceparent(it.entry.Traceparent) {
+			tp = it.entry.Traceparent
+		}
+	}
+	if tp == "" {
+		tp = pipeline.NewTraceparent()
+	}
+	b, err := kapb.MarshalJSON(&kapb.OutboxEvent{Traceparent: tp})
+	if err != nil {
+		s.log.Warn("encode outbox event", "err", err)
+		return
+	}
+	if err := s.rdb.Publish(ctx, pipeline.OutboxEvents, b).Err(); err != nil && ctx.Err() == nil {
+		s.cfg.Metrics.PublishFailed(pipeline.OutboxEvents)
+		s.log.Warn("publish outbox nudge", "err", err, "trace_id", pipeline.TraceID(tp))
+	}
 }
 
 var verdictPB = map[Verdict]kapb.Verdict{
@@ -690,7 +716,7 @@ func (s *Service) publish(ctx context.Context, fresh []StoredResult) {
 			continue
 		}
 		if err := s.rdb.Publish(ctx, pipeline.LiveChannel(mon), b).Err(); err != nil && ctx.Err() == nil {
-			s.cfg.Metrics.PublishFailed()
+			s.cfg.Metrics.PublishFailed(liveChannelName)
 			s.log.Warn("publish live update", "monitor_id", mon, "err", err)
 		}
 	}

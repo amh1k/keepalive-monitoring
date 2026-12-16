@@ -79,7 +79,7 @@ func TestCommittedMetrics(t *testing.T) {
 func TestEvaluatorMetricsAreNilSafe(t *testing.T) {
 	var m *Metrics
 	m.Committed(time.Now(), 1, []Applied{{Round: &Round{}}})
-	m.PublishFailed()
+	m.PublishFailed("ka:live")
 	m.DeadLettered()
 }
 
@@ -105,7 +105,7 @@ func TestPublishFailureIsCounted(t *testing.T) {
 	e := Entry{ID: "1-0", Source: kapb.ResultEntry_SOURCE_PROBE, Traceparent: pipeline.NewTraceparent(),
 		Result: &kapb.CheckResult{MonitorId: mon, Region: "fra", ScheduledAtMs: 1000, Ok: true}}
 	sr := StoredResult{Entry: e}
-	s.afterCommit(context.Background(), []item{{msg: redis.XMessage{ID: e.ID}, entry: e}}, &Batch{Results: []StoredResult{sr}}, []StoredResult{sr})
+	s.afterCommit(context.Background(), []item{{msg: redis.XMessage{ID: e.ID}, entry: e}}, &Batch{Results: []StoredResult{sr}}, Committed{Fresh: []StoredResult{sr}})
 
 	rm := collect()
 	if n := counter(t, rm, "redis_publish_errors_total", attribute.String("channel", "ka:live")); n != 1 {

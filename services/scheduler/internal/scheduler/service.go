@@ -31,6 +31,13 @@ type Config struct {
 	// Concurrency is the most probe calls in flight per region (KA_PROBE_CONCURRENCY, D32);
 	// 0 = DefaultConcurrency.
 	Concurrency int
+	// FastLaneCap is the monthly fast-lane invocation budget (KA_FAST_LANE_MONTHLY_CAP, D60);
+	// 0 = DefaultFastLaneCap.
+	FastLaneCap int64
+	// ExemptHosts skip the per-host cap (KA_POLITENESS_EXEMPT_HOSTS, D61): lowercased, no port.
+	ExemptHosts []string
+	// FollowUpEvery is the gap between break-it follow-ups; 0 = pipeline.FollowUpEvery.
+	FollowUpEvery time.Duration
 }
 
 // Service is the scheduler's leader work.
@@ -100,6 +107,9 @@ type leaderRun struct {
 	schedule *Schedule
 	disp     *Dispatcher
 	wg       sync.WaitGroup
+	budget   *FastLaneBudget
+	follow   followUps
+	deferred []Round // fast-lane rounds over the budget, sent with the next tick
 }
 
 // Lead runs while this replica holds the lock: load monitors, subscribe to events, dispatch on every
@@ -111,6 +121,8 @@ func (s *Service) Lead(ctx context.Context) {
 		Service:  s,
 		ctx:      ctx,
 		schedule: NewSchedule(),
+		budget:   &FastLaneBudget{RDB: s.rdb, Cap: s.cfg.FastLaneCap, Log: s.log},
+		follow:   followUps{byID: map[string]*followUp{}},
 		disp: &Dispatcher{
 			Probes: s.cfg.Probes, Client: s.client, Sink: pub, Log: s.log,
 			Report: func(c CallReport) {
@@ -118,7 +130,7 @@ func (s *Service) Lead(ctx context.Context) {
 				fleet.Record(c)
 			},
 			Concurrency: s.cfg.Concurrency,
-			Hosts:       NewHostLimiter(1, int(s.cfg.Tick/time.Second)),
+			Hosts:       NewHostLimiter(1, int(s.cfg.Tick/time.Second), s.cfg.ExemptHosts...),
 			Skipped:     s.cfg.Metrics.Skipped,
 		},
 	}
@@ -130,6 +142,7 @@ func (s *Service) Lead(ctx context.Context) {
 		s.size.Store(0)
 	}()
 	defer r.wg.Wait()
+	defer r.follow.stop() // leadership ends: pending follow-ups are dropped
 	r.wg.Go(func() { pub.Run(ctx) })
 	r.wg.Go(func() { fleet.Run(ctx, 5*time.Second) })
 
@@ -166,6 +179,8 @@ func (s *Service) Lead(ctx context.Context) {
 			r.onEvent(msg.Payload)
 		case <-resync.C:
 			r.resync()
+		case <-r.follow.C():
+			r.onFollowUps(time.Now())
 		}
 	}
 }
@@ -204,6 +219,12 @@ func (r *leaderRun) onTick(now, nominal time.Time) {
 
 func (r *leaderRun) dispatchDue(now time.Time) {
 	var rounds []Round
+	// Fast-lane rounds that lost the budget go out with this tick, rescheduled to it.
+	for _, rd := range r.deferred {
+		rd.ScheduledAt = time.UnixMilli(now.UnixMilli())
+		rounds = append(rounds, rd)
+	}
+	r.deferred = nil
 	for _, d := range r.schedule.PopDue(now) {
 		if rd, ok := r.round(d.Monitor, d.ScheduledAt, pipeline.NewTraceparent()); ok {
 			rounds = append(rounds, rd)
@@ -251,28 +272,23 @@ func (r *leaderRun) onEvent(payload string) {
 		r.schedule.Remove(id)
 		return
 	}
+	now := time.Now()
 	old, known := r.schedule.Get(id)
+	if ev.GetOp() == kapb.MonitorEvent_OP_FAST_LANE {
+		// Break-it (D59): the round uses the monitor as just reloaded (a TLS swap changes its target).
+		r.upsertChanged(m, now)
+		r.onFastLane(m, ev, now)
+		return
+	}
 	if known && old.ConfigVersion == m.ConfigVersion {
 		return
 	}
-	now := time.Now()
 	if !known && ev.GetOp() == kapb.MonitorEvent_OP_CREATED {
-		// Fast lane: the first check of a new monitor goes out at once.
-		if rd, ok := r.fastLaneRound(m, ev, now); ok {
-			r.dispatch([]Round{rd}, now, FastLaneDeadline(now, time.Duration(m.TimeoutMs)*time.Millisecond))
-		}
+		// Fast lane: the first check of a new monitor goes out at once. It keeps the event's
+		// traceparent, so the API request and the first results share one trace id (D40).
+		r.fastRound(m, now, KindCreated, ev.GetTraceparent())
 	}
 	r.upsertChanged(m, now)
-}
-
-// fastLaneRound is a new monitor's first round. It keeps the event's traceparent, so the API
-// request that created the monitor and its first results share one trace id (D40).
-func (r *leaderRun) fastLaneRound(m Monitor, ev *kapb.MonitorEvent, now time.Time) (Round, bool) {
-	tp := ev.GetTraceparent()
-	if !pipeline.ValidTraceparent(tp) {
-		tp = pipeline.NewTraceparent()
-	}
-	return r.round(m, time.UnixMilli(now.UnixMilli()), tp)
 }
 
 // upsertChanged stores a changed monitor. With the same interval it keeps its next run, so a slot

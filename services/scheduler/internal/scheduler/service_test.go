@@ -66,6 +66,7 @@ type fixture struct {
 	stream string
 	events string
 	probes map[string]Probe
+	fakes  map[string]*fakeProbe
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -78,6 +79,7 @@ func newFixture(t *testing.T) *fixture {
 		stream: dbtest.Key(t, "results"),
 		events: dbtest.Key(t, "events"),
 		probes: map[string]Probe{},
+		fakes:  map[string]*fakeProbe{},
 	}
 	ctx := context.Background()
 	if err := f.owner.QueryRow(ctx,
@@ -87,7 +89,9 @@ func newFixture(t *testing.T) *fixture {
 	}
 	t.Cleanup(func() { _, _ = f.owner.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, f.userID) })
 	for _, region := range testRegions {
-		srv := httptest.NewServer(&fakeProbe{region: region})
+		fp := &fakeProbe{region: region}
+		f.fakes[region] = fp
+		srv := httptest.NewServer(fp)
 		t.Cleanup(srv.Close)
 		f.probes[region] = Probe{Region: region, URL: srv.URL, Secret: testSecret}
 	}

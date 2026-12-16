@@ -1329,15 +1329,25 @@ RETURNING id;
 
 INSERT INTO incident_events (incident_id, kind, data) VALUES ($1, 'OPENED', ...);
 
-INSERT INTO outbox (idempotency_key, user_id, channel_id, incident_id, event_type, payload, next_attempt_at)
-SELECT 'inc:' || $1::uuid || ':DOWN:0:' || p.channel_id, p.user_id, p.channel_id, $1::uuid, 'DOWN', $2,
-       now() + make_interval(mins => p.escalate_after_minutes)
-FROM notification_policies p
-JOIN notification_channels c ON c.id = p.channel_id AND c.enabled
-WHERE p.monitor_id = $3 AND 'DOWN' = ANY (p.events)
-ON CONFLICT (idempotency_key) DO NOTHING;
+-- 5. outbox (D49), only when the INSERT above returned a row (DOWN), and for each incident the
+--    resolve CTE returned (RECOVERED). summary = Diagnose(...) or RecoveredSummary(...);
+--    payload is payload v1 (D50). next_attempt_at keeps its default (escalations come later).
+WITH q AS (
+  INSERT INTO outbox (idempotency_key, user_id, channel_id, incident_id, event_type, payload, traceparent)
+  SELECT 'inc:' || $3::text || ':' || $4 || ':0:' || c.id, $2::uuid, c.id, $3::uuid, $4::notify_event, $5::jsonb, $6
+  FROM notification_policies p
+  JOIN notification_channels c ON c.id = p.channel_id AND c.enabled
+                              AND (c.type <> 'EMAIL' OR c.verified_at IS NOT NULL)
+  WHERE p.monitor_id = $1::uuid AND $4::notify_event = ANY (p.events)
+  ON CONFLICT (idempotency_key) DO NOTHING
+  RETURNING id, channel_id
+)
+INSERT INTO incident_events (incident_id, kind, data)
+SELECT $3::uuid, 'ALERT_QUEUED', jsonb_build_object('outbox_id', q.id, 'channel_id', q.channel_id, 'event', $4)
+FROM q;
+-- DEGRADED never queues anything (M4).
 COMMIT;
--- then: XACK the entries, PUBLISH ka:live:<monitorId> and ka:events:outbox
+-- then: XACK the entries, PUBLISH ka:live:<monitorId>, and ka:events:outbox (an OutboxEvent) when rows were written
 ```
 
 Every statement is safe to replay, which is what makes "acknowledge only after commit" (spec section 6.6) correct: a crash anywhere means the entries are processed again with the same outcome.

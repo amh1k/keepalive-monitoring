@@ -66,14 +66,15 @@ func (m *Metrics) Committed(now time.Time, results int, applied []Applied) {
 	}
 }
 
-var liveChannel = attribute.String("channel", "ka:live")
+// liveChannelName is the channel label of failed live-update publishes.
+const liveChannelName = "ka:live"
 
-// PublishFailed records redis_publish_errors_total{channel="ka:live"}.
-func (m *Metrics) PublishFailed() {
+// PublishFailed records redis_publish_errors_total{channel}: "ka:live" or "ka:events:outbox".
+func (m *Metrics) PublishFailed(channel string) {
 	if m == nil {
 		return
 	}
-	m.publishErrors.Add(context.Background(), 1, metric.WithAttributes(liveChannel))
+	m.publishErrors.Add(context.Background(), 1, metric.WithAttributes(attribute.String("channel", channel)))
 }
 
 // DeadLettered records dead_letter_total.
