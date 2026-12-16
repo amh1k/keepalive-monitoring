@@ -254,6 +254,7 @@ The probe decides whether a check is up from every rule of its monitor (status r
 | Status pages | 0 | 2 |
 | History retention (raw) | 24 h | 30 days raw, 1 year of hourly roll-ups |
 
+- **Demo set (M4, D55):** when the demo is on (`KA_DEMO_TARGET_URL`) and fewer than `KA_MAX_DEMO_SESSIONS` (50) sessions are active, a new guest gets a chaos session (24 h, extended by each click), three read-only demo monitors (the chaos target `/t/<id>` at 60 s, the sleepy target `/sleepy/<id>` at 120 s, the public site at 60 s), a read-only demo-feed channel and one policy (demo target → feed, DOWN and RECOVERED). Demo monitors don't count toward the guest's 3 or the global cap, and can't be edited, paused or deleted (403 `DEMO_MONITOR_READONLY`). A guest's own monitors get no policies. Upgrading to a member deletes the demo set and ends the session.
 - **Launch capacity (M3 D46):** a global cap of `KA_MAX_MONITORS_TOTAL=300` monitors. At the 30 s minimum interval that is at most ~200 checks per 20 s tick per region: 4 probe calls, within the 5 in flight (section 6.7). The cap is raised only together with the Lambdas' reserved concurrency and `KA_PROBE_CONCURRENCY`.
 
 ### 4.11 Live dashboard
@@ -313,6 +314,8 @@ Controls a **per-session instance** of the chaos target (section 6.9), so two re
 | **Restore** | Healthy | Recovery, incident resolved, RECOVERED alert |
 
 Each button triggers an **immediate round** on the session's demo monitor through the scheduler's fast lane (section 6.5.1), followed by fast rounds every 10 s until the verdict settles (at most 6), so the reaction shows up in seconds instead of waiting for the next scheduled check. Clicks are limited to one per 5 s per session (the buttons are disabled in between); only if the global monthly fast-lane budget is used up do rounds fall back to the 20 s batch window, and the panel says so. Each button shows a small **"expected result"** caption before clicking, and a **"what just happened"** card after the system reacts, linking to the relevant trace in the under-the-hood view. Explaining as it goes is what turns the demo into a portfolio piece.
+
+**API (M4, D58, D59):** `GET /api/v2/demo` (mode, recent rounds of the demo target with per-region cells, the current incident, the demo feed, click limits and `fastLane`) and `POST /api/v2/demo/chaos {mode}` with modes `healthy`, `down_all`, `down_region:fra|iad|sin`, `slow:1500`, `flaky:30`, `tls_expired`; the session is always the caller's. Limits: 1 click per 5 s (429 `CHAOS_TOO_FAST` with `retryAfterMs`) and 30 per hour (429 `CHAOS_HOURLY_LIMIT`). Each click sets `ka:chaos:<id>` (48 h), records `chaos_truth`, swaps the target to the expired-TLS host for `tls_expired` (and back), then asks the scheduler for a fast-lane round plus follow-ups every 10 s: 3 for most modes, 2 for `slow`, 6 for `flaky`. Redis or database failures answer 503 and leave the mode unchanged.
 
 ### 5.3 Demo reliability requirements
 - Demo target and core infra are monitored by **an external free uptime service** as well. (Dogfooding alone isn't enough: if we're down we can't tell ourselves.)

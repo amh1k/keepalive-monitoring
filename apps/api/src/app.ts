@@ -15,6 +15,7 @@ import { errorHandler, HttpError, notFoundHandler } from "./lib/errors.js";
 import type { Logger } from "./lib/log.js";
 import { requestContext, traceMiddleware } from "./lib/trace.js";
 import type { Redis } from "./lib/redis.js";
+import { demoRouter } from "./demo/routes.js";
 import { incidentsRouter } from "./incidents/routes.js";
 import { LiveHub } from "./live/hub.js";
 import { liveRouter } from "./live/routes.js";
@@ -137,6 +138,7 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
   app.use("/api/v2/channels", channelsRouter(deps, { test: limiter(deps, "test", 10 * MIN, 5, (req) => req.user!.id) }));
   app.use("/api/v2/alerts", alertsRouter(deps));
   app.use("/api/v2/incidents", incidentsRouter(deps));
+  app.use("/api/v2/demo", demoRouter(deps));
   app.use("/api/v2/ack", ackRouter(deps, limiter(deps, "ack", 15 * MIN, 20)));
 
   app.use(notFoundHandler);

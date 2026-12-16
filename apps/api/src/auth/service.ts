@@ -3,6 +3,7 @@ import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import type { Deps } from "../app.js";
 import { isUniqueViolation } from "../lib/db.js";
+import { createDemoForGuest, endDemo } from "../demo/service.js";
 import { HttpError } from "../lib/errors.js";
 import { randomToken, sha256 } from "../lib/tokens.js";
 import { ACCESS_TTL_S, REFRESH_TTL_S } from "./cookies.js";
@@ -87,6 +88,12 @@ export async function login(deps: Deps, email: string, password: string, userAge
 export async function createGuest(deps: Deps, userAgent?: string): Promise<Session> {
   const rows = await deps.prisma.$queryRaw<{ id: string }[]>`
     INSERT INTO users (is_guest, guest_expires_at) VALUES (true, now() + ${GUEST_TTL}::interval) RETURNING id`;
+  // The populated dashboard (D55). Without it the guest still works, so a failure is only logged.
+  try {
+    await createDemoForGuest(deps, rows[0]!.id);
+  } catch (err) {
+    deps.log.error("demo set not created", { err: String(err) });
+  }
   return startSession(deps, rows[0]!.id, true, userAgent);
 }
 
@@ -103,6 +110,12 @@ export async function upgrade(deps: Deps, userId: string, email: string, passwor
     throw e;
   }
   if (count !== 1) throw new HttpError(403, "NOT_A_GUEST", "Only a guest account can be upgraded");
+  // Members have no demo (D55): the demo set goes, the user's own monitors stay.
+  try {
+    await endDemo(deps, userId);
+  } catch (err) {
+    deps.log.error("demo set not ended", { err: String(err) });
+  }
   return signAccessToken(deps, userId, false);
 }
 

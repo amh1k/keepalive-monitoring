@@ -1194,6 +1194,8 @@ CREATE TABLE accuracy_measurements (
 CREATE INDEX accuracy_measurements_measured_idx ON accuracy_measurements (measured_at);
 ```
 
+Writers (M4): the API inserts a `chaos_sessions` row (expiring in 24 h) and a `healthy` `chaos_truth` row when it creates a guest's demo set, under `pg_advisory_xact_lock(7201010)` so the active-session cap holds. Each break-it click inserts a `chaos_truth` row and pushes `expires_at` to at least now + 24 h in one transaction; upgrading the guest sets `expires_at = now()`. Nothing else writes these tables; housekeeping deletes sessions 30 days after they expire.
+
 **Notes**
 - The API writes `chaos_truth` in the same request that sets the mode in Redis, so the chaos target itself never needs database access.
 - `UNIQUE NULLS NOT DISTINCT` (PostgreSQL 15+) makes the accuracy job idempotent even for rows without an incident (`MISSED_OUTAGE`): re-running it can't double-count.
