@@ -1,13 +1,11 @@
-# Production deploy (M3 plan, Task 10; spec 12.5, D39). Runs after CI succeeds for a push to v2,
-# or by hand. Builds multi-arch images natively, deploys the probe Lambdas with OpenTofu over
+# Production deploy (M3 plan, Task 10; spec 12.5, D39). Called by CI's deploy job once every CI
+# job passes for a push to v2, or run by hand on v2. (workflow_run is not used: GitHub runs it only
+# from the default branch, which stays main until the cutover.) Builds multi-arch images natively, deploys the probe Lambdas with OpenTofu over
 # OIDC, ships the release to the VM over SSH and syncs the alert rules to Grafana Cloud.
 name: Deploy
 
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [v2]
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
@@ -17,14 +15,13 @@ concurrency:
 permissions: {}
 
 env:
-  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  SHA: ${{ github.sha }}
   REGISTRY: ghcr.io/amh1k
 
 jobs:
   images:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    # Only v2 deploys; also refuses a workflow_dispatch from any other branch.
+    if: github.ref == 'refs/heads/v2'
     strategy:
       fail-fast: true
       matrix:
