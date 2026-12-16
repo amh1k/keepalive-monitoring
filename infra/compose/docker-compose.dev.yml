@@ -2,6 +2,9 @@
 # Start with `npm run infra:up` from the repo root (docs/plans/2026-12-11-m1-foundations.md, Task 2).
 name: keepalive-dev
 
+# Dev-only AES-256 key ring shared by the API and the schedulers.
+x-enc-keys: &enc_keys "1:ZGV2LW9ubHktZW5jLWtleS0wMTIzNDU2Nzg5YWJjZGU="
+
 services:
   db:
     image: timescale/timescaledb-ha:pg16
@@ -61,6 +64,107 @@ services:
     volumes: ["../db/roles.sql:/infra/roles.sql:ro"]
     depends_on:
       db: { condition: service_healthy }
+
+  # ---- profile "stack": the whole M2 pipeline (npm run dev:stack). Dev-only secrets below. ----
+  api:
+    profiles: [stack]
+    build: { context: ../.., dockerfile: infra/docker/api.Dockerfile }
+    image: keepalive-api:dev
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgres://ka_api_svc:dev_api@db:5432/keepalive?sslmode=disable
+      REDIS_URL: redis://redis:6379
+      KA_JWT_SECRET: dev-only-jwt-secret-0123456789abcdef0123456789
+      KA_ENC_KEYS: *enc_keys
+      KA_WEB_ORIGIN: http://localhost:5173
+      KA_COOKIE_SECURE: "false"
+      KA_SSRF_ALLOW_CIDRS: 10.213.99.0/24
+    networks: [default, targets]
+    ports: ["3000:3000"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  scheduler-a: &scheduler
+    profiles: [stack]
+    build: { context: ../.., dockerfile: infra/docker/go.Dockerfile }
+    image: keepalive-go:dev
+    entrypoint: ["/usr/local/bin/scheduler"]
+    environment: &scheduler_env
+      DATABASE_URL: postgres://ka_scheduler_svc:dev_scheduler@db:5432/keepalive?sslmode=disable&application_name=scheduler-a
+      REDIS_URL: redis://redis:6379
+      KA_ENC_KEYS: *enc_keys
+      KA_PROBES: fra=http://probe-fra:8081,iad=http://probe-iad:8081,sin=http://probe-sin:8081
+      KA_PROBE_SECRETS: fra=dev-probe-secret-fra-0123456789abcdef,iad=dev-probe-secret-iad-0123456789abcdef,sin=dev-probe-secret-sin-0123456789abcdef
+      KA_TICK: 5s
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+  scheduler-b:
+    <<: *scheduler
+    environment:
+      <<: *scheduler_env
+      DATABASE_URL: postgres://ka_scheduler_svc:dev_scheduler@db:5432/keepalive?sslmode=disable&application_name=scheduler-b
+
+  evaluator-a: &evaluator
+    profiles: [stack]
+    image: keepalive-go:dev
+    entrypoint: ["/usr/local/bin/evaluator"]
+    environment:
+      DATABASE_URL: postgres://ka_evaluator_svc:dev_evaluator@db:5432/keepalive?sslmode=disable&application_name=evaluator-a
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      scheduler-a: { condition: service_started } # builds keepalive-go:dev
+  evaluator-b:
+    <<: *evaluator
+    environment:
+      DATABASE_URL: postgres://ka_evaluator_svc:dev_evaluator@db:5432/keepalive?sslmode=disable&application_name=evaluator-b
+      REDIS_URL: redis://redis:6379
+
+  probe-fra: &probe
+    profiles: [stack]
+    image: keepalive-go:dev
+    entrypoint: ["/usr/local/bin/probe", "--http", ":8081", "--region", "fra"]
+    environment:
+      KA_PROBE_SECRET: dev-probe-secret-fra-0123456789abcdef
+      KA_PROBE_ALLOW_CIDRS: 10.213.99.0/24
+    networks: [default, targets]
+    depends_on:
+      scheduler-a: { condition: service_started } # builds keepalive-go:dev
+  probe-iad:
+    <<: *probe
+    entrypoint: ["/usr/local/bin/probe", "--http", ":8081", "--region", "iad"]
+    environment:
+      KA_PROBE_SECRET: dev-probe-secret-iad-0123456789abcdef
+      KA_PROBE_ALLOW_CIDRS: 10.213.99.0/24
+  probe-sin:
+    <<: *probe
+    entrypoint: ["/usr/local/bin/probe", "--http", ":8081", "--region", "sin"]
+    environment:
+      KA_PROBE_SECRET: dev-probe-secret-sin-0123456789abcdef
+      KA_PROBE_ALLOW_CIDRS: 10.213.99.0/24
+
+  # The check target. Only on "targets", the one subnet the allow lists open, so the probes still
+  # can't reach db or redis.
+  target:
+    profiles: [stack]
+    image: nginx:alpine
+    networks: [targets]
+
+networks:
+  default: {}
+  targets:
+    # 172.30.99.0/24 in the plan collides with other local Docker networks; any free /24 works, but
+    # KA_SSRF_ALLOW_CIDRS and KA_PROBE_ALLOW_CIDRS must match it.
+    ipam:
+      config: [{ subnet: 10.213.99.0/24 }]
 
 volumes:
   ka_pgdata_v2: {}

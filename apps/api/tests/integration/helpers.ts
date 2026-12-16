@@ -1,0 +1,116 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import pg from "pg";
+import request from "supertest";
+import type { Deps } from "../../src/app.js";
+import { createApp } from "../../src/app.js";
+import { loadConfig } from "../../src/config.js";
+import { createPrisma } from "../../src/lib/db.js";
+import type { Logger } from "../../src/lib/log.js";
+import { createRedis, createSubscriber } from "../../src/lib/redis.js";
+import { env } from "./setup.js";
+
+export const ORIGIN = "http://localhost:5173";
+/** A TCP port nothing listens on. */
+export const CLOSED_PORT = 1;
+
+export const silentLog: Logger = { info() {}, warn() {}, error() {} };
+
+export function testConfig(overrides: Record<string, string> = {}) {
+  return loadConfig({
+    NODE_ENV: "test",
+    DATABASE_URL: env.apiUrl,
+    REDIS_URL: env.redisUrl,
+    KA_JWT_SECRET: "test-secret-test-secret-test-secret!",
+    KA_ENC_KEYS: `1:${Buffer.alloc(32, 7).toString("base64")}`,
+    KA_WEB_ORIGIN: ORIGIN,
+    KA_TRUST_PROXY: "1",
+    KA_COOKIE_SECURE: "false",
+    ...overrides,
+  });
+}
+
+export type TestApp = { app: ReturnType<typeof createApp>; deps: Deps; close(): Promise<void> };
+
+/** Builds the app as index.ts does. Overrides point DATABASE_URL or REDIS_URL elsewhere. */
+export async function makeApp(overrides: Record<string, string> = {}): Promise<TestApp> {
+  const config = testConfig(overrides);
+  const prisma = createPrisma(config.databaseUrl);
+  const redis = createRedis(config.redisUrl);
+  const subscriber = createSubscriber(config.redisUrl);
+  for (const c of [redis, subscriber]) c.on("error", () => {});
+  if (!overrides.REDIS_URL) {
+    await new Promise<void>((resolve) => (redis.status === "ready" ? resolve() : redis.once("ready", () => resolve())));
+  }
+  const deps: Deps = { config, prisma, redis, subscriber, log: silentLog };
+  return {
+    app: createApp(deps, { heartbeatMs: 100 }),
+    deps,
+    async close() {
+      redis.disconnect();
+      subscriber.disconnect();
+      await prisma.$disconnect();
+    },
+  };
+}
+
+let owner: pg.Pool | undefined;
+/** Owner connection for fixtures and assertions. */
+export function ownerDb(): pg.Pool {
+  return (owner ??= new pg.Pool({ connectionString: env.ownerUrl, max: 2 }));
+}
+
+/** Ids of the users this test file signed up (accounts and guests), deleted by closeOwnerDb. */
+const createdUsers = new Set<string>();
+
+/** Deletes the tracked users, then closes the owner pool. Call it in afterAll. */
+export async function closeOwnerDb() {
+  if (createdUsers.size) {
+    const ids = [...createdUsers];
+    createdUsers.clear();
+    // rounds and check_results have no foreign key to monitors; the rest cascades from users.
+    const mine = "SELECT id FROM monitors WHERE user_id = ANY($1::uuid[])";
+    await ownerDb().query(`DELETE FROM check_results WHERE monitor_id IN (${mine})`, [ids]);
+    await ownerDb().query(`DELETE FROM rounds WHERE monitor_id IN (${mine})`, [ids]);
+    await ownerDb().query("DELETE FROM users WHERE id = ANY($1::uuid[])", [ids]);
+  }
+  await owner?.end();
+  owner = undefined;
+}
+
+export const uniqueEmail = (prefix = "user") => `${prefix}-${randomUUID()}@example.io`;
+
+/** A random client IP, so tests never share rate-limit counters. */
+export const randomIp = () => `10.${[...randomBytes(3)].join(".")}`;
+
+/** A supertest wrapper that sends one fixed client IP and the allowed Origin. */
+export function client(app: TestApp["app"], ip = randomIp()) {
+  const wrap = (t: request.Test) =>
+    t.set("X-Forwarded-For", ip).set("Origin", ORIGIN).on("response", (res: request.Response) => {
+      const id = res.body?.user?.id;
+      if (typeof id === "string") createdUsers.add(id);
+    });
+  const agent = request(app);
+  return {
+    ip,
+    get: (path: string) => wrap(agent.get(path)),
+    post: (path: string) => wrap(agent.post(path)),
+    patch: (path: string) => wrap(agent.patch(path)),
+    delete: (path: string) => wrap(agent.delete(path)),
+  };
+}
+
+/** The value of a Set-Cookie cookie, or undefined. */
+export function cookieValue(res: request.Response, name: string): string | undefined {
+  const raw = res.headers["set-cookie"] as unknown as string[] | undefined;
+  const hit = raw?.find((c) => c.startsWith(`${name}=`));
+  return hit ? decodeURIComponent(hit.slice(name.length + 1).split(";")[0]!) : undefined;
+}
+
+/** A Cookie header from a response's session cookies. */
+export function sessionCookies(res: request.Response): string {
+  return ["ka_at", "ka_rt"]
+    .map((n) => [n, cookieValue(res, n)] as const)
+    .filter(([, v]) => v)
+    .map(([n, v]) => `${n}=${encodeURIComponent(v!)}`)
+    .join("; ");
+}

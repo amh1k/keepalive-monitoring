@@ -1,105 +1,624 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
-// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
-
 generator client {
-  provider = "prisma-client"
-  output   = "../generated/prisma"
+  provider            = "prisma-client"
+  output              = "../generated/prisma"
+  previewFeatures     = ["partialIndexes"]
+  importFileExtension = "js"
+  moduleFormat        = "esm"
 }
 
 datasource db {
   provider = "postgresql"
 }
-model User {
-  id                   String                @id @default(uuid())
-  email                String                @unique
-  password             String
-  refreshToken         String?
-  monitors             Monitor[]
-  notificationChannels NotificationChannel[]
+
+model accuracy_measurements {
+  id          BigInt        @id @default(autoincrement())
+  kind        accuracy_kind
+  session_id  String        @db.Uuid
+  monitor_id  String        @db.Uuid
+  truth_at    DateTime      @db.Timestamptz(6)
+  observed_at DateTime?     @db.Timestamptz(6)
+  delay_ms    Int?          @default(dbgenerated("((EXTRACT(epoch FROM (observed_at - truth_at)) * (1000)::numeric))::integer"))
+  incident_id String?       @db.Uuid
+  measured_at DateTime      @default(now()) @db.Timestamptz(6)
+
+  @@unique([kind, monitor_id, truth_at, incident_id], map: "accuracy_measurements_key")
+  @@index([measured_at], map: "accuracy_measurements_measured_idx")
 }
 
-model Monitor {
-  id               String      @id @default(uuid())
-  name             String
-  url              String
-  method           String      @default("GET")
-  headers          Json?       // To store { "Authorization": "Bearer..." }
-  interval         Int         @default(60)
-  timeout          Int         @default(10000) // Timeout in ms
-  failureThreshold Int         @default(3)     // Alert after X failures
-  currentFails     Int         @default(0)
-  
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model alert_deliveries {
+  id                    BigInt                @id @default(autoincrement())
+  outbox_id             String?               @db.Uuid
+  idempotency_key       String                @unique(map: "alert_deliveries_one_success", where: raw("delivered"))
+  user_id               String                @db.Uuid
+  channel_id            String                @db.Uuid
+  attempt               Int                   @db.SmallInt
+  delivered             Boolean
+  http_status           Int?                  @db.SmallInt
+  latency_ms            Int?
+  error                 String?
+  at                    DateTime              @default(now()) @db.Timestamptz(6)
+  notification_channels notification_channels @relation(fields: [channel_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+  users                 users                 @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
-  
-  // High-performance status tracking
-  status           MonitorStatus @default(PENDING)
-  lastCheck        DateTime?
-  isActive         Boolean     @default(true)
-  
-  userId           String
-  user             User        @relation(fields: [userId], references: [id])
-  
-  checks           Check[]
-  incidents        Incident[]
-  createdAt        DateTime    @default(now())
-  
-  // SSL monitoring fields
-  sslStatus        SslStatus?
-  sslExpirationDate DateTime?
-  sslIssuer        String?
-  sslLastCheck     DateTime?
+  @@index([at])
+  @@index([channel_id, at(sort: Desc)], map: "alert_deliveries_channel_idx")
 }
 
-enum SslStatus {
-  VALID
-  INVALID
-  EXPIRING_SOON
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model api_tokens {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id      String    @db.Uuid
+  name         String
+  token_prefix String
+  token_hash   Bytes     @unique
+  scopes       String[]  @default(dbgenerated("'{deploys:write}'::text[]"))
+  created_at   DateTime  @default(now()) @db.Timestamptz(6)
+  last_used_at DateTime? @db.Timestamptz(6)
+  revoked_at   DateTime? @db.Timestamptz(6)
+  users        users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([user_id], map: "api_tokens_user_idx")
 }
 
-enum MonitorStatus {
-  UP
-  DOWN
-  PENDING
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model cagg_backfill {
+  id      BigInt   @id @default(autoincrement())
+  from_at DateTime @db.Timestamptz(6)
+  to_at   DateTime @db.Timestamptz(6)
 }
 
-model Check {
-  id         String   @id @default(uuid())
-  monitorId  String
-  monitor    Monitor  @relation(fields: [monitorId], references: [id], onDelete: Cascade)
-  statusCode Int?
-  latency    Int      // In ms
-  isUp       Boolean
-  errorMessage String?
-  timestamp  DateTime @default(now())
-  isAnomaly    Boolean  @default(false)
-
-  @@index([monitorId, timestamp]) // Optimized for dashboard charts
+model chaos_sessions {
+  id          String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id     String?       @db.Uuid
+  created_at  DateTime      @default(now()) @db.Timestamptz(6)
+  expires_at  DateTime      @db.Timestamptz(6)
+  users       users?        @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+  chaos_truth chaos_truth[]
+  monitors    monitors[]
 }
 
-model Incident {
-  id        String    @id @default(uuid())
-  monitorId String
-  monitor   Monitor   @relation(fields: [monitorId], references: [id], onDelete: Cascade)
-  startedAt DateTime  @default(now())
-  endedAt   DateTime? // Null means the outage is ongoing
-  cause     String?
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model chaos_truth {
+  session_id     String         @db.Uuid
+  at             DateTime       @default(now()) @db.Timestamptz(6)
+  mode           String
+  chaos_sessions chaos_sessions @relation(fields: [session_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([session_id, at])
 }
 
-model NotificationChannel {
-  id        String   @id @default(uuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id])
-  type      ChannelType
-  value     String   // e.g., "dev-ops@company.com" or a Discord Webhook URL
-  isEnabled Boolean  @default(true)
+/// This table has subclasses and requires additional setup for migrations. Visit https://pris.ly/d/table-inheritance for more info.
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model check_results {
+  scheduled_at    DateTime      @db.Timestamptz(6)
+  monitor_id      String        @db.Uuid
+  region          String
+  source          result_source
+  probe_id        String
+  probe_version   String?
+  started_at      DateTime      @db.Timestamptz(6)
+  received_at     DateTime      @db.Timestamptz(6)
+  ok              Boolean
+  status_code     Int?          @db.SmallInt
+  error_class     String?
+  error_detail    String?
+  dns_ms          Int?
+  connect_ms      Int?
+  tls_ms          Int?
+  ttfb_ms         Int?
+  total_ms        Int?
+  resolved_ip     String?       @db.Inet
+  tls_not_after   DateTime?     @db.Timestamptz(6)
+  late            Boolean       @default(false)
+  probe_unhealthy Boolean       @default(false)
+  is_anomaly      Boolean       @default(false)
+  is_cold_start   Boolean       @default(false)
+
+  @@unique([monitor_id, scheduled_at, region], map: "check_results_key")
+  @@index([scheduled_at(sort: Desc)])
 }
 
-enum ChannelType {
-  EMAIL
-  SLACK
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model deploys {
+  id          String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id     String        @db.Uuid
+  service     String
+  version     String
+  commit_sha  String?
+  url         String?
+  source      deploy_source @default(WEBHOOK)
+  deployed_at DateTime      @default(now()) @db.Timestamptz(6)
+  users       users         @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  incidents   incidents[]
+  regressions regressions[]
+
+  @@unique([id, user_id], map: "deploys_id_user_key")
+  @@index([user_id, service, deployed_at(sort: Desc)], map: "deploys_user_service_time_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model heartbeats {
+  monitor_id        String       @id @db.Uuid
+  monitor_type      monitor_type @default(HEARTBEAT)
+  token_hash        Bytes        @unique
+  token_prefix      String
+  period_s          Int?
+  cron_expr         String?
+  timezone          String       @default("UTC")
+  grace_s           Int          @default(300)
+  last_ping_at      DateTime?    @db.Timestamptz(6)
+  last_start_at     DateTime?    @db.Timestamptz(6)
+  last_ping_ok      Boolean?
+  last_run_ms       Int?
+  published_ping_at DateTime?    @db.Timestamptz(6)
+  processed_ping_at DateTime?    @db.Timestamptz(6)
+  monitors          monitors     @relation(fields: [monitor_id, monitor_type], references: [id, type], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([monitor_id], map: "heartbeats_unpublished_idx", where: raw("(last_ping_at > COALESCE(published_ping_at, '-infinity'::timestamp with time zone))"))
+}
+
+model incident_events {
+  id            BigInt              @id @default(autoincrement())
+  incident_id   String              @db.Uuid
+  at            DateTime            @default(now()) @db.Timestamptz(6)
+  kind          incident_event_kind
+  actor_user_id String?             @db.Uuid
+  is_public     Boolean             @default(false)
+  data          Json                @default("{}")
+  users         users?              @relation(fields: [actor_user_id], references: [id], onUpdate: NoAction)
+  incidents     incidents           @relation(fields: [incident_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([incident_id, at], map: "incident_events_incident_idx")
+}
+
+model incident_groups {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id       String      @db.Uuid
+  opened_at     DateTime    @default(now()) @db.Timestamptz(6)
+  closed_at     DateTime?   @db.Timestamptz(6)
+  cause_summary String?
+  features      Json        @default("{}")
+  users         users       @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  incidents     incidents[]
+
+  @@unique([id, user_id], map: "incident_groups_id_user_key")
+  @@index([user_id, opened_at(sort: Desc)], map: "incident_groups_open_idx", where: raw("(closed_at IS NULL)"))
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model incidents {
+  id                  String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  monitor_id          String            @unique(map: "incidents_one_open_per_monitor", where: raw("(status <> 'RESOLVED'::incident_status)")) @db.Uuid
+  user_id             String            @db.Uuid
+  group_id            String?           @db.Uuid
+  status              incident_status   @default(OPEN)
+  first_failure_at    DateTime          @db.Timestamptz(6)
+  opened_at           DateTime          @default(now()) @db.Timestamptz(6)
+  acknowledged_at     DateTime?         @db.Timestamptz(6)
+  acknowledged_by     String?           @db.Uuid
+  resolved_at         DateTime?         @db.Timestamptz(6)
+  error_class         String?
+  failing_regions     String[]          @default([])
+  summary             String?
+  suspected_deploy_id String?           @db.Uuid
+  notify_count        Int               @default(0)
+  last_notified_at    DateTime?         @db.Timestamptz(6)
+  incident_events     incident_events[]
+  users               users?            @relation(fields: [acknowledged_by], references: [id], onUpdate: NoAction)
+  incident_groups     incident_groups?  @relation(fields: [group_id, user_id], references: [id, user_id], onDelete: SetNull, onUpdate: NoAction)
+  monitors            monitors          @relation(fields: [monitor_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+  deploys             deploys?          @relation(fields: [suspected_deploy_id, user_id], references: [id, user_id], onDelete: SetNull, onUpdate: NoAction)
+  outbox              outbox[]
+
+  @@unique([id, user_id], map: "incidents_id_user_key")
+  @@index([monitor_id, opened_at(sort: Desc)], map: "incidents_monitor_time_idx")
+  @@index([user_id, opened_at(sort: Desc)], map: "incidents_user_open_idx", where: raw("(status <> 'RESOLVED'::incident_status)"))
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model monitor_deploy_links {
+  monitor_id String   @db.Uuid
+  service    String
+  monitors   monitors @relation(fields: [monitor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([monitor_id, service])
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model monitor_state {
+  monitor_id       String    @id @db.Uuid
+  verdict          verdict   @default(UNKNOWN)
+  verdict_since    DateTime  @default(now()) @db.Timestamptz(6)
+  consecutive_down Int       @default(0)
+  consecutive_up   Int       @default(0)
+  last_round_at    DateTime? @db.Timestamptz(6)
+  region_status    Json      @default("{}")
+  tls_not_after    DateTime? @db.Timestamptz(6)
+  tls_issuer       String?
+  ewma             Json      @default("{}")
+  cusum            Json      @default("{}")
+  models_saved_at  DateTime? @db.Timestamptz(6)
+  updated_at       DateTime  @default(now()) @db.Timestamptz(6)
+  monitors         monitors  @relation(fields: [monitor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model monitors {
+  id                    String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id               String                  @db.Uuid
+  type                  monitor_type
+  name                  String
+  target                String?
+  method                String                  @default("GET")
+  headers_enc           Bytes?
+  enc_key_id            Int?                    @db.SmallInt
+  body                  String?
+  expect_status         Json                    @default("[[200, 399]]")
+  keyword               String?
+  keyword_mode          keyword_mode?
+  follow_redirects      Boolean                 @default(false)
+  max_latency_ms        Int?
+  tls_warn_days         Int                     @default(14) @db.SmallInt
+  timeout_ms            Int                     @default(10000)
+  interval_s            Int                     @default(60)
+  regions               String[]                @default(["fra", "iad", "sin"])
+  quorum                Int?                    @db.SmallInt
+  failure_threshold     Int                     @default(2) @db.SmallInt
+  recovery_threshold    Int                     @default(2) @db.SmallInt
+  may_sleep             Boolean                 @default(false)
+  is_demo               Boolean                 @default(false)
+  chaos_session_id      String?                 @db.Uuid
+  tags                  String[]                @default([])
+  config_version        Int                     @default(1)
+  paused_at             DateTime?               @db.Timestamptz(6)
+  deleted_at            DateTime?               @db.Timestamptz(6)
+  created_at            DateTime                @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime                @default(now()) @db.Timestamptz(6)
+  heartbeats            heartbeats[]
+  incidents             incidents[]
+  monitor_deploy_links  monitor_deploy_links[]
+  monitor_state         monitor_state?
+  chaos_sessions        chaos_sessions?         @relation(fields: [chaos_session_id], references: [id], onUpdate: NoAction, map: "monitors_chaos_session_fk")
+  users                 users                   @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  notification_policies notification_policies[]
+  regressions           regressions[]
+  status_page_monitors  status_page_monitors[]
+
+  @@unique([id, type])
+  @@unique([id, user_id], map: "monitors_id_user_key")
+  @@index([user_id, created_at], map: "monitors_user_idx", where: raw("(deleted_at IS NULL)"))
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model notification_channels {
+  id                    String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id               String                  @db.Uuid
+  type                  channel_type
+  name                  String
+  config_enc            Bytes
+  enc_key_id            Int                     @db.SmallInt
+  signing_secret_enc    Bytes?
+  is_demo_feed          Boolean                 @default(false)
+  enabled               Boolean                 @default(true)
+  verified_at           DateTime?               @db.Timestamptz(6)
+  created_at            DateTime                @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime                @default(now()) @db.Timestamptz(6)
+  alert_deliveries      alert_deliveries[]
+  users                 users                   @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  notification_policies notification_policies[]
+  outbox                outbox[]
+
+  @@unique([id, user_id], map: "notification_channels_id_user_key")
+  @@index([user_id], map: "notification_channels_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model notification_policies {
+  monitor_id             String                @db.Uuid
+  channel_id             String                @db.Uuid
+  user_id                String                @db.Uuid
+  events                 notify_event[]        @default([DOWN, RECOVERED])
+  quiet_from             DateTime?             @db.Time(6)
+  quiet_to               DateTime?             @db.Time(6)
+  quiet_tz               String?
+  renotify_minutes       Int?
+  escalate_after_minutes Int                   @default(0)
+  created_at             DateTime              @default(now()) @db.Timestamptz(6)
+  notification_channels  notification_channels @relation(fields: [channel_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+  monitors               monitors              @relation(fields: [monitor_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([monitor_id, channel_id])
+  @@index([channel_id], map: "notification_policies_channel_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model outbox {
+  id                    String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  idempotency_key       String                @unique
+  user_id               String                @db.Uuid
+  channel_id            String                @db.Uuid
+  incident_id           String?               @db.Uuid
+  event_type            notify_event
+  payload               Json
+  traceparent           String?
+  status                outbox_status         @default(PENDING)
+  attempts              Int                   @default(0) @db.SmallInt
+  next_attempt_at       DateTime              @default(now()) @db.Timestamptz(6)
+  claimed_by            String?
+  last_error            String?
+  created_at            DateTime              @default(now()) @db.Timestamptz(6)
+  delivered_at          DateTime?             @db.Timestamptz(6)
+  notification_channels notification_channels @relation(fields: [channel_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+  incidents             incidents?            @relation(fields: [incident_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([delivered_at], map: "outbox_delivered_idx", where: raw("(status = 'DELIVERED'::outbox_status)"))
+  @@index([next_attempt_at], map: "outbox_due_idx", where: raw("(status = ANY (ARRAY['PENDING'::outbox_status, 'SENDING'::outbox_status]))"))
+  @@index([user_id, created_at(sort: Desc)], map: "outbox_failed_idx", where: raw("(status = 'FAILED'::outbox_status)"))
+  @@index([incident_id, channel_id, created_at(sort: Desc)], map: "outbox_incident_channel_idx", where: raw("(incident_id IS NOT NULL)"))
+}
+
+model probes {
+  id                 String       @id
+  region             String
+  version            String
+  health             probe_health @default(HEALTHY)
+  last_batch_at      DateTime?    @db.Timestamptz(6)
+  last_cold_start_at DateTime?    @db.Timestamptz(6)
+  updated_at         DateTime     @default(now()) @db.Timestamptz(6)
+  regions            regions      @relation(fields: [region], references: [code], onDelete: NoAction, onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model refresh_tokens {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id    String    @db.Uuid
+  family_id  String    @db.Uuid
+  token_hash Bytes     @unique
+  user_agent String?
+  created_at DateTime  @default(now()) @db.Timestamptz(6)
+  expires_at DateTime  @db.Timestamptz(6)
+  used_at    DateTime? @db.Timestamptz(6)
+  revoked_at DateTime? @db.Timestamptz(6)
+  users      users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([expires_at], map: "refresh_tokens_expiry_idx")
+  @@index([family_id], map: "refresh_tokens_family_idx")
+  @@index([user_id], map: "refresh_tokens_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model regions {
+  code          String          @id
+  provider      String          @default("aws")
+  cloud_region  String          @unique
+  display_name  String
+  latitude      Float
+  longitude     Float
+  enabled       Boolean         @default(true)
+  probes        probes[]
+  system_events system_events[]
+}
+
+model regressions {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  monitor_id     String   @db.Uuid
+  user_id        String   @db.Uuid
+  region         String
+  changepoint_at DateTime @db.Timestamptz(6)
+  detected_at    DateTime @default(now()) @db.Timestamptz(6)
+  before_ms      Int
+  after_ms       Int
+  deploy_id      String?  @db.Uuid
+  deploys        deploys? @relation(fields: [deploy_id, user_id], references: [id, user_id], onDelete: SetNull, onUpdate: NoAction)
+  monitors       monitors @relation(fields: [monitor_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([monitor_id, region, changepoint_at], map: "regressions_key")
+  @@index([detected_at], map: "regressions_detected_idx")
+}
+
+/// This table has subclasses and requires additional setup for migrations. Visit https://pris.ly/d/table-inheritance for more info.
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model rounds {
+  scheduled_at     DateTime            @db.Timestamptz(6)
+  monitor_id       String              @db.Uuid
+  expected_regions String[]
+  quorum           Int                 @db.SmallInt
+  dispatched_at    DateTime?           @db.Timestamptz(6)
+  deadline_at      DateTime            @db.Timestamptz(6)
+  verdict          verdict?
+  reporting        Int?                @db.SmallInt
+  failures         Int?                @db.SmallInt
+  closed_at        DateTime?           @db.Timestamptz(6)
+  close_reason     round_close_reason?
+
+  @@unique([monitor_id, scheduled_at], map: "rounds_key")
+  @@index([monitor_id, scheduled_at], map: "rounds_open_idx", where: raw("(closed_at IS NULL)"))
+  @@index([scheduled_at(sort: Desc)])
+}
+
+model schema_migrations {
+  version String @id @db.VarChar
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model has constraints using non-default deferring rules and requires additional setup for migrations. Visit https://pris.ly/d/constraint-deferring for more info.
+model status_page_monitors {
+  status_page_id String       @db.Uuid
+  monitor_id     String       @db.Uuid
+  user_id        String       @db.Uuid
+  display_name   String
+  position       Int          @db.SmallInt
+  monitors       monitors     @relation(fields: [monitor_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+  status_pages   status_pages @relation(fields: [status_page_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([status_page_id, monitor_id])
+  @@unique([status_page_id, position], map: "status_page_monitors_position")
+  @@index([monitor_id], map: "status_page_monitors_monitor_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model status_pages {
+  id                   String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id              String                 @db.Uuid
+  slug                 String                 @unique
+  title                String
+  custom_domain        String?                @unique
+  show_urls            Boolean                @default(false)
+  published            Boolean                @default(false)
+  created_at           DateTime               @default(now()) @db.Timestamptz(6)
+  updated_at           DateTime               @default(now()) @db.Timestamptz(6)
+  status_page_monitors status_page_monitors[]
+  users                users                  @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([id, user_id], map: "status_pages_id_user_key")
+  @@index([user_id], map: "status_pages_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model system_events {
+  id      BigInt   @id @default(autoincrement())
+  at      DateTime @default(now()) @db.Timestamptz(6)
+  kind    String
+  region  String?
+  data    Json     @default("{}")
+  regions regions? @relation(fields: [region], references: [code], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([at(sort: Desc)])
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model user_identities {
+  provider         String
+  provider_subject String
+  user_id          String    @db.Uuid
+  email            String?
+  created_at       DateTime  @default(now()) @db.Timestamptz(6)
+  last_used_at     DateTime? @db.Timestamptz(6)
+  users            users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([provider, provider_subject])
+  @@unique([user_id, provider], map: "user_identities_one_per_provider")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains an expression index which requires additional setup for migrations. Visit https://pris.ly/d/expression-indexes for more info.
+model users {
+  id                    String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email                 String?
+  email_verified_at     DateTime?               @db.Timestamptz(6)
+  password_hash         String?
+  is_guest              Boolean                 @default(false)
+  guest_expires_at      DateTime?               @db.Timestamptz(6)
+  created_at            DateTime                @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime                @default(now()) @db.Timestamptz(6)
+  alert_deliveries      alert_deliveries[]
+  api_tokens            api_tokens[]
+  chaos_sessions        chaos_sessions[]
+  deploys               deploys[]
+  incident_events       incident_events[]
+  incident_groups       incident_groups[]
+  incidents             incidents[]
+  monitors              monitors[]
+  notification_channels notification_channels[]
+  refresh_tokens        refresh_tokens[]
+  status_pages          status_pages[]
+  user_identities       user_identities[]
+
+  @@index([guest_expires_at], map: "users_guest_expiry_idx", where: raw("is_guest"))
+}
+
+enum accuracy_kind {
+  DETECTION
+  FALSE_ALERT
+  MISSED_OUTAGE
+  RECOVERY
+}
+
+enum channel_type {
   DISCORD
+  SLACK
+  EMAIL
   WEBHOOK
+  TELEGRAM
+}
+
+enum deploy_source {
+  WEBHOOK
+  GITHUB
+  DEMO
+}
+
+enum incident_event_kind {
+  OPENED
+  REGIONS_CHANGED
+  ALERT_QUEUED
+  ALERT_DELIVERED
+  ALERT_FAILED
+  ACKNOWLEDGED
+  NOTE
+  STATUS_UPDATE
+  DEPLOY_DETECTED
+  GROUPED
+  RESOLVED
+}
+
+enum incident_status {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+enum keyword_mode {
+  CONTAINS
+  NOT_CONTAINS
+}
+
+enum monitor_type {
+  HTTP
+  KEYWORD
+  TCP
+  HEARTBEAT
+  TLS
+}
+
+enum notify_event {
+  DOWN
+  RECOVERED
+  DEGRADED
+  ANOMALY
+  REGRESSION
+  CERT_EXPIRY
+  TEST
+}
+
+enum outbox_status {
+  PENDING
+  SENDING
+  DELIVERED
+  FAILED
+}
+
+enum probe_health {
+  HEALTHY
+  UNHEALTHY
+}
+
+enum result_source {
+  PROBE
+  HEARTBEAT_PING
+  HEARTBEAT_MISSED
+  PROBE_UNAVAILABLE
+}
+
+enum round_close_reason {
+  ALL_REPORTED
+  DEADLINE
+}
+
+enum verdict {
+  UP
+  DEGRADED
+  DOWN
+  UNKNOWN
 }

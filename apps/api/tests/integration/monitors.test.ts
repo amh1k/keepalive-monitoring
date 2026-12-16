@@ -1,0 +1,318 @@
+import { fromJsonString } from "@bufbuild/protobuf";
+import { Redis } from "ioredis";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { MonitorEvent_Op, MonitorEventSchema } from "../../src/gen/keepalive/v1/events_pb.js";
+import { AAD_MONITOR_HEADERS, decrypt } from "../../src/lib/secrets.js";
+import { MONITOR_EVENTS_CHANNEL } from "../../src/monitors/events.js";
+import {
+  CLOSED_PORT, client, closeOwnerDb, makeApp, ownerDb, sessionCookies, type TestApp, uniqueEmail,
+} from "./helpers.js";
+import { describeDb, env } from "./setup.js";
+
+// No real DNS in tests: one name resolves to loopback, everything else to a public address.
+vi.mock("node:dns/promises", async (orig) => {
+  const real = await orig<typeof import("node:dns/promises")>();
+  const lookup = async (host: string) =>
+    host === "evil.test" ? [{ address: "127.0.0.1", family: 4 }] : [{ address: "93.184.215.14", family: 4 }];
+  return { ...real, default: { ...real, lookup }, lookup };
+});
+
+const PASSWORD = "correct horse battery";
+const SECRET = "Bearer s3cret-value-xyz";
+
+describeDb("monitors", () => {
+  let t: TestApp;
+  beforeAll(async () => {
+    t = await makeApp({ KA_MAX_MONITORS_TOTAL: "100000000" });
+  });
+  afterAll(async () => {
+    await t?.close();
+    await closeOwnerDb();
+  });
+
+  type Session = { cookie: string; id: string; c: ReturnType<typeof client> };
+  const member = async (): Promise<Session> => {
+    const c = client(t.app);
+    const res = await c.post("/api/v2/auth/register").send({ email: uniqueEmail("mon"), password: PASSWORD });
+    expect(res.status).toBe(201);
+    return { cookie: sessionCookies(res), id: res.body.user.id, c };
+  };
+  const guest = async (): Promise<Session> => {
+    const c = client(t.app);
+    const res = await c.post("/api/v2/auth/guest");
+    expect(res.status).toBe(201);
+    return { cookie: sessionCookies(res), id: res.body.user.id, c };
+  };
+  const create = (s: Session, body: object = {}) =>
+    s.c.post("/api/v2/monitors").set("Cookie", s.cookie).send({ type: "HTTP", name: "Site", target: "https://example.com/", ...body });
+  /** Inserts n monitors directly, as the owner. */
+  const seed = (userId: string, n: number) =>
+    ownerDb().query(
+      `INSERT INTO monitors (user_id, type, name, target) SELECT $1, 'HTTP', 'seed', 'https://example.com' FROM generate_series(1, $2)`,
+      [userId, n],
+    );
+
+  it("regions lists the enabled regions", async () => {
+    const res = await client(t.app).get("/api/v2/regions");
+    expect(res.status).toBe(200);
+    expect(res.body.regions).toEqual(
+      expect.arrayContaining([{ code: "fra", displayName: "Frankfurt", latitude: 50.11, longitude: 8.68 }]),
+    );
+  });
+
+  it("create and read back", async () => {
+    const s = await member();
+    const res = await create(s, { headers: { Authorization: SECRET, "X-Trace": "abc-trace-value" }, tags: ["prod"] });
+    expect(res.status).toBe(201);
+    const m = res.body.monitor;
+    expect(m).toMatchObject({
+      type: "HTTP", name: "Site", target: "https://example.com/", method: "GET", headerNames: ["Authorization", "X-Trace"],
+      expectStatus: [[200, 399]], timeoutMs: 10000, intervalS: 60, regions: ["fra", "iad", "sin"], quorum: null,
+      failureThreshold: 2, recoveryThreshold: 2, tags: ["prod"], configVersion: 1, pausedAt: null, state: null,
+    });
+    const { rows } = await ownerDb().query(`SELECT headers_enc, enc_key_id FROM monitors WHERE id = $1`, [m.id]);
+    const plain = decrypt(t.deps.config.encKeys, rows[0].enc_key_id, rows[0].headers_enc, AAD_MONITOR_HEADERS);
+    expect(JSON.parse(plain.toString())).toEqual({ Authorization: SECRET, "X-Trace": "abc-trace-value" });
+
+    const responses = [
+      res,
+      await s.c.get(`/api/v2/monitors/${m.id}`).set("Cookie", s.cookie),
+      await s.c.get("/api/v2/monitors").set("Cookie", s.cookie),
+      await s.c.patch(`/api/v2/monitors/${m.id}`).set("Cookie", s.cookie).send({ name: "Renamed" }),
+    ];
+    for (const r of responses) {
+      expect(r.status).toBe(200 + (r === res ? 1 : 0));
+      expect(JSON.stringify(r.body)).not.toContain("s3cret");
+      expect(JSON.stringify(r.body)).not.toContain("abc-trace-value");
+    }
+    expect(responses[2]!.body.monitors).toEqual([
+      { id: m.id, name: "Site", type: "HTTP", target: "https://example.com/", pausedAt: null, state: null },
+    ]);
+  });
+
+  it("unsafe targets are refused", async () => {
+    const s = await member();
+    for (const target of [
+      "http://localhost", "http://10.0.0.1", "http://[::1]", "file:///etc/passwd", "https://u:p@example.com", "http://evil.test/",
+    ]) {
+      const res = await create(s, { target });
+      expect(res.status, target).toBe(400);
+    }
+    const { rows } = await ownerDb().query(`SELECT count(*)::int AS n FROM monitors WHERE user_id = $1`, [s.id]);
+    expect(rows[0].n).toBe(0);
+  });
+
+  it("validation: unknown regions, quorum, guest interval", async () => {
+    const s = await member();
+    expect((await create(s, { regions: ["xyz"] })).status).toBe(400);
+    expect((await create(s, { regions: ["fra"], quorum: 2 })).status).toBe(400);
+    expect((await create(s, { intervalS: 30 })).status).toBe(201);
+    const g = await guest();
+    const r = await create(g, { intervalS: 30 });
+    expect(r.status).toBe(400);
+    expect(r.body.error.code).toBe("VALIDATION_FAILED");
+  });
+
+  it("validation: a max latency beyond the int4 column is a 400, not a 500", async () => {
+    const s = await member();
+    const r = await create(s, { maxLatencyMs: 5_000_000_000 });
+    expect(r.status).toBe(400);
+    expect(r.body.error.code).toBe("VALIDATION_FAILED");
+  });
+
+  it("limits", async () => {
+    const m = await member();
+    await seed(m.id, 20);
+    const over = await create(m);
+    expect(over.status).toBe(409);
+    expect(over.body.error.code).toBe("LIMIT_REACHED");
+
+    const g = await guest();
+    await seed(g.id, 3);
+    expect((await create(g)).status).toBe(409);
+
+    const p = await member();
+    await seed(p.id, 18);
+    const results = await Promise.all(Array.from({ length: 5 }, () => create(p)));
+    expect(results.filter((r) => r.status === 201)).toHaveLength(2);
+    expect(results.filter((r) => r.status === 409)).toHaveLength(3);
+  });
+
+  it("deleted monitors don't count toward the limit", async () => {
+    const g = await guest();
+    await seed(g.id, 3);
+    await ownerDb().query(`UPDATE monitors SET deleted_at = now() WHERE user_id = $1`, [g.id]);
+    expect((await create(g)).status).toBe(201);
+  });
+
+  it("tenant isolation", async () => {
+    const a = await member();
+    const b = await member();
+    const id = (await create(a)).body.monitor.id;
+    const as = (r: ReturnType<typeof b.c.get>) => r.set("Cookie", b.cookie);
+    const responses = await Promise.all([
+      as(b.c.get(`/api/v2/monitors/${id}`)),
+      as(b.c.patch(`/api/v2/monitors/${id}`)).send({ name: "mine" }),
+      as(b.c.post(`/api/v2/monitors/${id}/pause`)),
+      as(b.c.post(`/api/v2/monitors/${id}/resume`)),
+      as(b.c.delete(`/api/v2/monitors/${id}`)),
+      as(b.c.get(`/api/v2/monitors/${id}/rounds`)),
+      as(b.c.get(`/api/v2/monitors/${id}/latency`)),
+      as(b.c.get(`/api/v2/monitors/${id}/checks`)),
+    ]);
+    for (const r of responses) expect(r.status).toBe(404);
+    expect((await as(b.c.get("/api/v2/monitors"))).body.monitors).toEqual([]);
+    const { rows } = await ownerDb().query(`SELECT name, paused_at, deleted_at FROM monitors WHERE id = $1`, [id]);
+    expect(rows[0]).toEqual({ name: "Site", paused_at: null, deleted_at: null });
+  });
+
+  it("unauthenticated is 401, a malformed id is 404", async () => {
+    expect((await client(t.app).get("/api/v2/monitors")).status).toBe(401);
+    const s = await member();
+    expect((await s.c.get("/api/v2/monitors/not-a-uuid").set("Cookie", s.cookie)).status).toBe(404);
+  });
+
+  it("events", async () => {
+    const sub = new Redis(env.redisUrl!);
+    const got: { monitorId: string; op: MonitorEvent_Op }[] = [];
+    sub.on("message", (_ch, msg) => {
+      const e = fromJsonString(MonitorEventSchema, msg);
+      got.push({ monitorId: e.monitorId, op: e.op });
+    });
+    await sub.subscribe(MONITOR_EVENTS_CHANNEL);
+    try {
+      const s = await member();
+      const id = (await create(s)).body.monitor.id;
+      const at = (p: string) => `/api/v2/monitors/${id}${p}`;
+      expect((await s.c.patch(at("")).set("Cookie", s.cookie).send({ name: "x" })).status).toBe(200);
+      expect((await s.c.post(at("/pause")).set("Cookie", s.cookie)).body.monitor.pausedAt).not.toBeNull();
+      expect((await s.c.post(at("/resume")).set("Cookie", s.cookie)).body.monitor.pausedAt).toBeNull();
+      expect((await s.c.delete(at("")).set("Cookie", s.cookie)).status).toBe(204);
+      expect((await s.c.get(at("")).set("Cookie", s.cookie)).status).toBe(404);
+      await vi.waitFor(() => expect(got.filter((e) => e.monitorId === id)).toHaveLength(5));
+      expect(got.filter((e) => e.monitorId === id).map((e) => e.op)).toEqual([
+        MonitorEvent_Op.CREATED, MonitorEvent_Op.UPDATED, MonitorEvent_Op.PAUSED, MonitorEvent_Op.UPDATED, MonitorEvent_Op.DELETED,
+      ]);
+    } finally {
+      sub.disconnect();
+    }
+  });
+
+  it("create works while Redis is down", async () => {
+    const down = await makeApp({ REDIS_URL: `redis://127.0.0.1:${CLOSED_PORT}/0`, KA_MAX_MONITORS_TOTAL: "100000000" });
+    try {
+      const c = client(down.app);
+      const reg = await c.post("/api/v2/auth/register").send({ email: uniqueEmail("nored"), password: PASSWORD });
+      expect(reg.status).toBe(201);
+      const res = await c.post("/api/v2/monitors").set("Cookie", sessionCookies(reg))
+        .send({ type: "HTTP", name: "Site", target: "https://example.com/" });
+      expect(res.status).toBe(201);
+      // The lost OP_CREATED is repaired by the scheduler's 5-minute re-sync (D9), which reads the row.
+      const { rows } = await ownerDb().query(`SELECT config_version FROM monitors WHERE id = $1`, [res.body.monitor.id]);
+      expect(rows[0].config_version).toBe(1);
+    } finally {
+      await down.close();
+    }
+  });
+
+  it("headers survive a PATCH without headers, and are replaced by one with", async () => {
+    const s = await member();
+    const id = (await create(s, { headers: { Authorization: SECRET } })).body.monitor.id;
+    const p1 = await s.c.patch(`/api/v2/monitors/${id}`).set("Cookie", s.cookie).send({ name: "New", intervalS: 120 });
+    expect(p1.status).toBe(200);
+    expect(p1.body.monitor).toMatchObject({ name: "New", intervalS: 120, headerNames: ["Authorization"], configVersion: 2 });
+    const read = async () => {
+      const { rows } = await ownerDb().query(`SELECT headers_enc, enc_key_id FROM monitors WHERE id = $1`, [id]);
+      return rows[0].headers_enc
+        ? JSON.parse(decrypt(t.deps.config.encKeys, rows[0].enc_key_id, rows[0].headers_enc, AAD_MONITOR_HEADERS).toString())
+        : null;
+    };
+    expect(await read()).toEqual({ Authorization: SECRET });
+    const p2 = await s.c.patch(`/api/v2/monitors/${id}`).set("Cookie", s.cookie).send({ headers: { "X-Other": "1" } });
+    expect(p2.body.monitor.headerNames).toEqual(["X-Other"]);
+    expect(await read()).toEqual({ "X-Other": "1" });
+    const p3 = await s.c.patch(`/api/v2/monitors/${id}`).set("Cookie", s.cookie).send({ headers: {} });
+    expect(p3.body.monitor.headerNames).toEqual([]);
+    expect(await read()).toBeNull();
+    expect((await s.c.patch(`/api/v2/monitors/${id}`).set("Cookie", s.cookie).send({ type: "KEYWORD" })).status).toBe(400);
+    expect((await s.c.patch(`/api/v2/monitors/${id}`).set("Cookie", s.cookie).send({ body: "x" })).status).toBe(400);
+  });
+
+  it("detail, rounds, latency and checks", async () => {
+    const s = await member();
+    const id = (await create(s, { regions: ["fra", "iad"] })).body.monitor.id;
+    const db = ownerDb();
+    // Three results in the last hour; times aligned to whole minutes so latency buckets are predictable.
+    const { rows: [{ t0 }] } = await db.query(`SELECT date_trunc('minute', now()) - INTERVAL '10 minutes' AS t0`);
+    const t1 = new Date(t0.getTime() + 60_000);
+    const insert = (at: Date, region: string, ok: boolean, total: number | null) =>
+      db.query(
+        `INSERT INTO check_results (scheduled_at, monitor_id, region, source, probe_id, started_at, received_at, ok,
+           status_code, error_class, dns_ms, connect_ms, tls_ms, ttfb_ms, total_ms, resolved_ip)
+         VALUES ($1, $2, $3, 'PROBE', 'aws:test', $1, $1, $4, $5, $6, 5, 10, 20, 40, $7, '93.184.215.14')`,
+        [at, id, region, ok, ok ? 200 : 503, ok ? null : "HTTP_STATUS", total],
+      );
+    await insert(t0, "fra", true, 100);
+    await insert(t0, "iad", true, 200);
+    await insert(t1, "fra", false, 300);
+    for (const at of [t0, t1]) {
+      await db.query(
+        `INSERT INTO rounds (scheduled_at, monitor_id, expected_regions, quorum, dispatched_at, deadline_at, verdict,
+           reporting, failures, closed_at, close_reason)
+         VALUES ($1, $2, '{fra,iad}', 2, $1, $1::timestamptz + INTERVAL '40 seconds', 'UP', 2, 0, $1::timestamptz + INTERVAL '5 seconds', 'ALL_REPORTED')`,
+        [at, id],
+      );
+    }
+    await db.query(
+      `INSERT INTO rounds (scheduled_at, monitor_id, expected_regions, quorum, deadline_at)
+       VALUES ($1::timestamptz + INTERVAL '2 minutes', $2, '{fra,iad}', 2, now() + INTERVAL '1 hour')`,
+      [t0, id],
+    );
+    await db.query(
+      `INSERT INTO monitor_state (monitor_id, verdict, verdict_since, region_status) VALUES ($1, 'UP', $2, '{"fra": {"ok": true, "ms": 100}}')`,
+      [id, t0],
+    );
+    await db.query(`CALL refresh_continuous_aggregate('latency_1m', $1::timestamptz - INTERVAL '1 minute', now())`, [t0]);
+
+    const get = (p: string) => s.c.get(`/api/v2/monitors/${id}${p}`).set("Cookie", s.cookie);
+
+    const detail = (await get("")).body.monitor;
+    expect(detail.state).toEqual({ verdict: "UP", verdictSince: t0.toISOString(), regionStatus: { fra: { ok: true, ms: 100 } } });
+    expect(detail.latest).toEqual([
+      expect.objectContaining({
+        region: "fra", scheduledAt: t1.toISOString(), ok: false, statusCode: 503, errorClass: "HTTP_STATUS",
+        dnsMs: 5, connectMs: 10, tlsMs: 20, ttfbMs: 40, totalMs: 300, resolvedIp: "93.184.215.14", source: "PROBE",
+      }),
+      expect.objectContaining({ region: "iad", scheduledAt: t0.toISOString(), ok: true, totalMs: 200 }),
+    ]);
+
+    const list = (await s.c.get("/api/v2/monitors").set("Cookie", s.cookie)).body.monitors;
+    expect(list[0].state.verdict).toBe("UP");
+
+    const rounds = (await get("/rounds?limit=1")).body.rounds;
+    expect(rounds).toEqual([
+      {
+        scheduledAt: t1.toISOString(), expectedRegions: ["fra", "iad"], quorum: 2, verdict: "UP", reporting: 2,
+        failures: 0, closedAt: new Date(t1.getTime() + 5000).toISOString(), closeReason: "ALL_REPORTED",
+      },
+    ]);
+    expect((await get("/rounds")).body.rounds).toHaveLength(2);
+    expect((await get("/rounds?limit=0")).status).toBe(400);
+
+    const lat = (await get("/latency?hours=1")).body.latency;
+    expect(lat).toHaveLength(2); // the failed check is not in latency_1m
+    expect(lat[0]).toMatchObject({ bucket: t0.toISOString(), region: "fra" });
+    expect(lat[0].p50).toBeCloseTo(100, -1);
+    expect(lat[1]).toMatchObject({ bucket: t0.toISOString(), region: "iad" });
+    expect(lat[1].p95).toBeCloseTo(200, -1);
+    expect((await get("/latency?hours=49")).status).toBe(400);
+
+    const checks = (await get("/checks?minutes=60")).body.checks;
+    expect(checks).toEqual([
+      { scheduledAt: t0.toISOString(), region: "fra", ok: true, dnsMs: 5, connectMs: 10, tlsMs: 20, ttfbMs: 40, totalMs: 100, isAnomaly: false, isColdStart: false },
+      { scheduledAt: t0.toISOString(), region: "iad", ok: true, dnsMs: 5, connectMs: 10, tlsMs: 20, ttfbMs: 40, totalMs: 200, isAnomaly: false, isColdStart: false },
+      { scheduledAt: t1.toISOString(), region: "fra", ok: false, dnsMs: 5, connectMs: 10, tlsMs: 20, ttfbMs: 40, totalMs: 300, isAnomaly: false, isColdStart: false },
+    ]);
+    expect((await get("/checks?minutes=5")).body.checks).toEqual([]);
+  });
+});

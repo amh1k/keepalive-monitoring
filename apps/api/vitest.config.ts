@@ -1,16 +1,8 @@
 import { defineConfig } from "vitest/config";
 
+// No global setup file: integration test files import tests/integration/setup.ts themselves.
 export default defineConfig({
   test: {
-    globals: true,
-    setupFiles: ["./tests/singleton.ts"],
     environment: "node",
   },
 });
-// vi.mock("ioredis", () => {
-//   const Redis = require("ioredis-mock");
-//   return {
-//     Redis,
-//     default: Redis,
-//   };
-// });

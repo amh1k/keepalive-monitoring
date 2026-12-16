@@ -487,7 +487,7 @@ Recent data is written and read in row form. After 3 days a chunk is compressed 
 | Time | Always `timestamptz`, stored in UTC; conversion to the user's time zone happens in the UI. |
 | Closed value sets | Postgres `ENUM` types where the code switches over every value (`verdict`, `incident_status`, `outbox_status`). Adding a value is a one-line migration (`ALTER TYPE ... ADD VALUE`). |
 | Open value sets | `text`: error classes (the probe adds new ones), region codes (data in `regions`), chaos modes. |
-| Secrets | `*_enc bytea` = `nonce ‖ ciphertext ‖ tag` (AES-256-GCM), plus an `enc_key_id` so keys can be rotated. Never returned in full by the API, never logged. |
+| Secrets | `*_enc bytea` = `nonce ‖ ciphertext ‖ tag` (AES-256-GCM), plus an `enc_key_id` so keys can be rotated. The AAD is a purpose label naming the column, e.g. `ka:monitors.headers_enc`, so a ciphertext copied into another column won't decrypt. Never returned in full by the API, never logged. |
 | Tokens | Random 128-bit values, given to the user once and stored as `sha256` in `*_hash bytea` (with a short `token_prefix` for display). |
 | Deletion | Monitors are soft-deleted (`deleted_at`) and purged after 30 days; everything a user owns cascades from `users`. Time-series rows have no foreign keys and expire through retention. |
 | Free-text limits | Every user-controlled text column has a length `CHECK`. The database, not only the API, refuses a 10 MB "name". |
@@ -595,12 +595,14 @@ CREATE INDEX api_tokens_user_idx ON api_tokens (user_id);
 
 **Notes**
 - Email uniqueness is on `lower(email)`, so `Bob@x.io` and `bob@x.io` are the same account.
+- **Emails are stored trimmed and lowercased** by the API and looked up by exact match (`lower(email) = $1`, which the unique index serves). Never use Prisma's `mode: "insensitive"`: it becomes `ILIKE`, where `_` and `%` are wildcards.
 - **Sign-in lookup:** password sign-in finds the user by `lower(email)`; Google and GitHub sign-in find them by `(provider, provider_subject)`, never by email, because a provider email can change or be reused.
 - **Every member can still sign in:** a member needs a password **or** at least one `user_identities` row. A `CHECK` can't look at another table, so the API enforces this: unlinking the last identity of an account without a password is refused.
 - **Linking** happens only for an already signed-in user (from settings). An unknown `(provider, subject)` whose email matches an existing account is **not** merged into it, because matching emails is a known account-takeover path. The user signs in to that account first and links from there.
 - Google and GitHub access tokens are used once during sign-in and never stored; the OAuth `state`, PKCE verifier and OIDC nonce live in Redis for 10 minutes (`ka:oauth:<state>`).
 - A guest becomes a member with one `UPDATE` (set the email, plus a password or a new `user_identities` row in the same transaction; `is_guest = false`, `guest_expires_at = NULL`); the constraints check that the result is a valid member, and the guest's monitors stay attached.
 - Refresh-token **reuse detection**: rotating a token sets `used_at` and issues a new one in the same family. If a token with `used_at` set is presented again, it was stolen, so every token in its family is revoked.
+- **Two tabs racing:** a token presented again **within 10 s** of its rotation is treated as two tabs refreshing at once, not theft: the API answers 401 `REFRESH_RACE` and revokes nothing (the other request already set the new cookie). Only reuse after that window revokes the family (`TOKEN_REUSED`).
 
 ### 4.3 Monitor configuration
 
@@ -936,6 +938,7 @@ SELECT add_retention_policy('uptime_1h',  drop_after => INTERVAL '1 year');
 ```
 
 **Notes**
+- **A decided round stays open until it is applied (D4).** `rounds` is closed (`verdict`, `closed_at`) in the same transaction that applies it to `monitor_state`. A round decided while an earlier round of the same monitor is still open therefore stays open in the table, and the failover rebuild (5.3) finds it without an extra query.
 - **No `round_id` column.** A round *is* `(monitor_id, scheduled_at)`, so storing `monitorId:scheduledAtMs` as text (~50 bytes) on every row would only repeat the key. Stream entries can still carry it as a string.
 - **Heartbeats use the same tables.** A ping becomes a `check_results` row with `region = 'hb'` and `source = 'HEARTBEAT_PING'` (or `HEARTBEAT_MISSED` with `ok = false`), plus a one-vote round. Uptime bars, incidents and charts then work for heartbeats with no special cases.
 - `PROBE_UNAVAILABLE` results are stored (`ok = false`, `error_class = 'PROBE_UNAVAILABLE'`) for the under-the-hood page, but they never count as votes, and the latency roll-ups only read `source = 'PROBE'`.
@@ -1279,11 +1282,11 @@ The queries that matter, and the index or key each one relies on.
 
 ```sql
 SELECT id, type, target, method, headers_enc, enc_key_id, body, expect_status, keyword, keyword_mode,
-       follow_redirects, timeout_ms, interval_s, regions, quorum, config_version
+       follow_redirects, max_latency_ms, timeout_ms, interval_s, regions, quorum, config_version
 FROM monitors
-WHERE paused_at IS NULL AND deleted_at IS NULL;
+WHERE paused_at IS NULL AND deleted_at IS NULL AND type IN ('HTTP', 'KEYWORD');
 ```
-A sequential scan of at most ~10,000 rows, once per leader election. Afterwards the scheduler only reloads single monitors named in `ka:events:monitor`, by primary key.
+A sequential scan of at most ~10,000 rows, once per leader election and once per 5-minute re-sync. `max_latency_ms` is selected because the probe decides `LATENCY_EXCEEDED` from `CheckSpec.max_latency_ms`. The `type` filter keeps the types the scheduler can check (TCP, TLS and heartbeats come later). Between re-syncs the scheduler reloads single monitors named in `ka:events:monitor` with the same query plus `AND id = $1`, by primary key.
 
 ### 5.2 Evaluator: one batch of stream entries, one transaction
 
@@ -1298,7 +1301,9 @@ ON CONFLICT (monitor_id, scheduled_at, region) DO NOTHING;
 INSERT INTO rounds (scheduled_at, monitor_id, expected_regions, quorum, dispatched_at, deadline_at)
 VALUES (...) ON CONFLICT (monitor_id, scheduled_at) DO NOTHING;
 
--- 2b. rounds that closed in this batch (applied to monitor_state in scheduled_at order per monitor)
+-- 2b. rounds applied to monitor_state in this batch (scheduled_at order per monitor). A decided round
+--     that waits for an earlier open round is not closed until the batch that applies it (D4).
+--     Steps 3 and 4 run only for rounds this UPDATE actually closed, so a replay changes nothing.
 UPDATE rounds SET verdict = $3, reporting = $4, failures = $5, closed_at = now(), close_reason = $6
 WHERE monitor_id = $1 AND scheduled_at = $2 AND closed_at IS NULL;
 
@@ -1337,11 +1342,12 @@ An escalation step is just a policy whose `escalate_after_minutes` is greater th
 
 ```sql
 SELECT r.monitor_id, r.scheduled_at, r.expected_regions, r.quorum, r.deadline_at,
-       c.region, c.ok, c.received_at, c.late, c.probe_unhealthy
+       r.dispatched_at, c.region, c.source, c.ok, c.received_at, c.late, c.probe_unhealthy, c.total_ms, c.error_class
 FROM rounds r
 LEFT JOIN check_results c ON c.monitor_id = r.monitor_id AND c.scheduled_at = r.scheduled_at
 WHERE r.closed_at IS NULL;                                           -- rounds_open_idx
 ```
+`c.source` is needed (D6): a stored `PROBE_UNAVAILABLE` row settles its region without voting, and would otherwise come back as a failing vote. `total_ms` and `error_class` rebuild the region chips and the incident's error class.
 Every open round comes back with its metadata and its stored votes, **whatever its deadline** and however old it is, so an acknowledged vote whose stream entry was already trimmed is never lost. The watermark entries the scheduler appends to the stream are not stored in Postgres; the evaluator keeps its watermark in memory and recomputes it from the stream after a failover.
 
 ### 5.4 Evaluator: re-notification sweep (every minute)
@@ -1385,10 +1391,11 @@ Uses `outbox_due_idx`. `SKIP LOCKED` lets several notifier instances run without
 
 ```sql
 -- Current state on page load and on every SSE reconnect
-SELECT m.id, m.name, s.verdict, s.verdict_since, s.region_status
+SELECT m.id, m.name, m.type, m.target, m.paused_at, s.verdict, s.verdict_since, s.region_status
 FROM monitors m
 LEFT JOIN monitor_state s ON s.monitor_id = m.id
-WHERE m.user_id = $1 AND m.deleted_at IS NULL;                      -- monitors_user_idx
+WHERE m.user_id = $1 AND m.deleted_at IS NULL                       -- monitors_user_idx
+ORDER BY m.created_at, m.id;
 
 -- 24-hour latency chart, per region
 SELECT bucket, region, approx_percentile(0.5, latency) AS p50, approx_percentile(0.95, latency) AS p95

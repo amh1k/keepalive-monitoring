@@ -200,6 +200,22 @@ Open [http://localhost:5173](http://localhost:5173). The API is available at
 `http://localhost:3000/health`. There is no seeded account; register through
 the application.
 
+## Run the pipeline locally
+
+The v2 pipeline (API, two schedulers, two evaluators, probes in `fra`, `iad` and `sin`, and an nginx
+check target) runs in Docker next to the dev database and Redis:
+
+```bash
+npm run dev:stack        # infra:up, then builds and starts the stack services
+curl localhost:3000/healthz
+npm run test:e2e         # end-to-end test against the running stack, including leader failover
+npm run dev:stack:down   # removes the stack services; db and redis keep running
+```
+
+Monitors pointed at `http://target/` reach the nginx container on the private `targets` network
+(`10.213.99.0/24`), the only private subnet the probes and the API are allowed to reach. State-changing
+requests need `Origin: http://localhost:5173`. Every secret in the stack is a dev value.
+
 ## Production Build
 
 Build the backend and generate the Prisma client:

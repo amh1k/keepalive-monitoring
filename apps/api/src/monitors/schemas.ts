@@ -1,0 +1,146 @@
+import { z } from "zod";
+import { UnsafeMonitorUrlError, validateMonitorUrl } from "../lib/ssrf.js";
+
+const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
+const RESERVED_HEADERS = new Set(["host", "content-length", "transfer-encoding", "connection", "user-agent"]);
+
+const headersSchema = z
+  .record(z.string(), z.string().max(1024).refine((v) => !/[\r\n]/.test(v), "Header values cannot contain CR or LF"))
+  .superRefine((h, ctx) => {
+    const names = Object.keys(h);
+    if (names.length > 20) ctx.addIssue({ code: "custom", message: "At most 20 headers" });
+    const seen = new Set<string>();
+    for (const n of names) {
+      const lower = n.toLowerCase();
+      if (!HEADER_NAME.test(n)) ctx.addIssue({ code: "custom", path: [n], message: "Invalid header name" });
+      else if (RESERVED_HEADERS.has(lower) || lower.startsWith("x-keepalive-")) {
+        ctx.addIssue({ code: "custom", path: [n], message: "This header is set by Keepalive" });
+      }
+      if (seen.has(lower)) ctx.addIssue({ code: "custom", path: [n], message: "Duplicate header name" });
+      seen.add(lower);
+    }
+  });
+
+const statusRange = z
+  .tuple([z.number().int().min(100).max(599), z.number().int().min(100).max(599)])
+  .refine(([from, to]) => from <= to, "A range must be [from, to] with from ≤ to");
+
+/** Syntax only; DNS resolution (assertPublicMonitorUrl) happens in the service. */
+const targetSchema = z
+  .string()
+  .max(2048)
+  .superRefine((t, ctx) => {
+    try {
+      validateMonitorUrl(t);
+    } catch (e) {
+      if (!(e instanceof UnsafeMonitorUrlError)) throw e;
+      // An allow-listed private address is re-checked with the allow list in the service.
+      if (!/public host$/.test(e.message)) ctx.addIssue({ code: "custom", message: e.message });
+    }
+  });
+
+const fields = {
+  name: z.string().min(1).max(100),
+  target: targetSchema,
+  method: z.enum(["GET", "HEAD", "POST"]),
+  body: z.string().refine((b) => Buffer.byteLength(b, "utf8") <= 16384, "The body is at most 16 KiB").nullable(),
+  headers: headersSchema,
+  expectStatus: z.array(statusRange).min(1).max(10),
+  keyword: z.string().min(1).max(256).nullable(),
+  keywordMode: z.enum(["CONTAINS", "NOT_CONTAINS"]).nullable(),
+  timeoutMs: z.number().int().min(1000).max(30000),
+  intervalS: z.number().int().min(30).max(3600),
+  regions: z.array(z.string().regex(/^[a-z]{3}$/)).min(1).max(8)
+    .refine((r) => new Set(r).size === r.length, "Regions must be unique"),
+  quorum: z.number().int().min(1).nullable(),
+  failureThreshold: z.number().int().min(1).max(10),
+  recoveryThreshold: z.number().int().min(1).max(10),
+  followRedirects: z.boolean(),
+  // At most the longest timeout: a slower check times out first, and the column is int4.
+  maxLatencyMs: z.number().int().positive().max(30000).nullable(),
+  tags: z.array(z.string().min(1).max(32)).max(20),
+};
+
+type Shape = {
+  type?: "HTTP" | "KEYWORD";
+  method?: string;
+  body?: string | null;
+  keyword?: string | null;
+  keywordMode?: string | null;
+  regions?: string[];
+  quorum?: number | null;
+};
+
+/** Cross-field rules that only need the request itself (the service re-checks them on the merged row). */
+export function checkCrossFields(m: Shape, ctx: z.RefinementCtx): void {
+  if (m.body != null && m.method !== undefined && m.method !== "POST") {
+    ctx.addIssue({ code: "custom", path: ["body"], message: "A body is only allowed with POST" });
+  }
+  if (m.type === "HTTP" && (m.keyword != null || m.keywordMode != null)) {
+    ctx.addIssue({ code: "custom", path: ["keyword"], message: "keyword is only allowed for KEYWORD monitors" });
+  }
+  if (m.type === "KEYWORD" && (m.keyword == null || m.keywordMode == null)) {
+    ctx.addIssue({ code: "custom", path: ["keyword"], message: "KEYWORD monitors need keyword and keywordMode" });
+  }
+  if (m.quorum != null && m.regions && m.quorum > m.regions.length) {
+    ctx.addIssue({ code: "custom", path: ["quorum"], message: "quorum is at most the number of regions" });
+  }
+}
+
+export const createMonitorSchema = z
+  .object({
+    type: z.enum(["HTTP", "KEYWORD"]),
+    name: fields.name,
+    target: fields.target,
+    method: fields.method.default("GET"),
+    body: fields.body.default(null),
+    headers: fields.headers.default({}),
+    expectStatus: fields.expectStatus.default([[200, 399]]),
+    keyword: fields.keyword.default(null),
+    keywordMode: fields.keywordMode.default(null),
+    timeoutMs: fields.timeoutMs.default(10000),
+    intervalS: fields.intervalS.default(60),
+    regions: fields.regions.optional(), // default: all enabled regions
+    quorum: fields.quorum.default(null),
+    failureThreshold: fields.failureThreshold.default(2),
+    recoveryThreshold: fields.recoveryThreshold.default(2),
+    followRedirects: fields.followRedirects.default(false),
+    maxLatencyMs: fields.maxLatencyMs.default(null),
+    tags: fields.tags.default([]),
+  })
+  .strict()
+  .superRefine(checkCrossFields);
+export type CreateMonitor = z.infer<typeof createMonitorSchema>;
+
+/** Partial; `type` can't change. Leaving out `headers` keeps them. */
+export const updateMonitorSchema = z
+  .object({
+    name: fields.name,
+    target: fields.target,
+    method: fields.method,
+    body: fields.body,
+    headers: fields.headers,
+    expectStatus: fields.expectStatus,
+    keyword: fields.keyword,
+    keywordMode: fields.keywordMode,
+    timeoutMs: fields.timeoutMs,
+    intervalS: fields.intervalS,
+    regions: fields.regions,
+    quorum: fields.quorum,
+    failureThreshold: fields.failureThreshold,
+    recoveryThreshold: fields.recoveryThreshold,
+    followRedirects: fields.followRedirects,
+    maxLatencyMs: fields.maxLatencyMs,
+    tags: fields.tags,
+  })
+  .partial()
+  .strict()
+  .superRefine(checkCrossFields);
+export type UpdateMonitor = z.infer<typeof updateMonitorSchema>;
+
+const intParam = (def: number, min: number, max: number) =>
+  z.coerce.number().int().min(min).max(max).default(def);
+export const roundsQuery = z.object({ limit: intParam(60, 1, 500) });
+export const latencyQuery = z.object({ hours: intParam(24, 1, 48) });
+export const checksQuery = z.object({ minutes: intParam(60, 1, 180) });
+export const idParam = z.object({ id: z.uuid() });
