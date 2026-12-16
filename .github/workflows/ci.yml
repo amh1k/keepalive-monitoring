@@ -8,9 +8,10 @@ on:
   push:
     branches: [v2, main]
 
+# A push to v2 is never cancelled by a newer one: its run may hold a deploy in progress.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/v2') }}
 
 permissions:
   contents: read
@@ -238,3 +239,16 @@ jobs:
           infra/aws/build-probe.sh "ci-${GITHUB_SHA::12}"
           unzip -l dist/probe.zip | grep -q ' bootstrap$'
           file dist/probe/bootstrap | grep -q 'ARM aarch64'
+
+  # Production deploy (deploy.yml) after every job above passes for a push to v2. Never on PRs.
+  deploy:
+    needs: [node, go, proto, e2e, infra]
+    if: >-
+      !cancelled() && !failure() &&
+      github.event_name == 'push' && github.ref == 'refs/heads/v2'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit
