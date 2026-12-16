@@ -178,20 +178,26 @@ export async function assertPublicMonitorUrl(
   return url;
 }
 
-// Used by the HTTP and TLS agents so DNS is checked again at connection time.
-// This closes the gap where a hostname changes from a public to a private
-// address between the worker preflight and the actual request.
-export const safeLookup: LookupFunction = (hostname, options, callback) => {
-  dnsLookup(hostname, { all: true, verbatim: true }, (error, addresses) => {
-    if (error) return callback(error, "");
-    const blocked = addresses.some(({ address }) => isBlockedAddress(address));
-    if (blocked) {
-      const unsafeError = new UnsafeMonitorUrlError();
-      return callback(Object.assign(unsafeError, { code: "EUNSAFEURL" }), "");
-    }
+/**
+ * A dns.lookup replacement for HTTP agents: every resolved address is checked again at connection time,
+ * which closes the gap where a hostname changes from a public to a private address after a preflight.
+ * `allow` is the test-only allow list; `resolve` replaces the system resolver in tests.
+ */
+export function createSafeLookup(allow?: net.BlockList, resolve: typeof dnsLookup = dnsLookup): LookupFunction {
+  return (hostname, options, callback) => {
+    resolve(hostname, { all: true, verbatim: true }, (error, addresses) => {
+      if (error) return callback(error, "");
+      const list = addresses as unknown as Array<{ address: string; family: number }>;
+      if (!list.length || list.some(({ address }) => isBlockedAddress(address, allow))) {
+        const unsafeError = new UnsafeMonitorUrlError();
+        return callback(Object.assign(unsafeError, { code: "EUNSAFEURL" }), "");
+      }
+      if (options.all) return callback(null, list);
+      const first = list[0]!;
+      return callback(null, first.address, first.family);
+    });
+  };
+}
 
-    if (options.all) return callback(null, addresses);
-    const first = addresses[0];
-    return callback(null, first.address, first.family);
-  });
-};
+// Used by the HTTP and TLS agents so DNS is checked again at connection time.
+export const safeLookup: LookupFunction = createSafeLookup();

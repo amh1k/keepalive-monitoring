@@ -221,6 +221,15 @@ The probe decides whether a check is up from every rule of its monitor (status r
 - **Delivery log** per alert: attempts, HTTP status from the receiver, latency, final state. "Test this channel" button.
 - **Exactly-once *effect*:** every alert carries an idempotency key `incidentId:eventType:occurrence:channelId`, where `occurrence` counts re-notifications, so each reminder gets its own key while retries reuse it. The notifier records successful deliveries and skips duplicates (section 8.6).
 
+**Message content (M4, D53, D62):**
+- **DOWN:** title `DOWN · <name>`; the plain-English summary; regions failing (`fra, iad of fra, iad, sin`); since `<openedAt>` UTC; the host. Links "Open incident" and "Acknowledge" (a 7-day signed link to `/ack/<token>`; the page's button acknowledges, a GET never does).
+- **RECOVERED:** title `RECOVERED · <name>`; the recovered summary; "Open incident".
+- **TEST:** "Test from Keepalive: this channel works."; for an email channel, the verification email with its 24 h link.
+- **Discord:** one embed (colour `0xFF5D4D` DOWN, `0xF3DDAF` RECOVERED), `allowed_mentions: {parse: []}`, posted to `<webhook>?wait=true`. Markdown characters and `@` in user text are escaped (a zero-width space after `@`).
+- **Slack:** `text` fallback plus Block Kit (header, summary, context with regions and time, URL buttons "Open incident" and "Acknowledge"); `&`, `<`, `>` in user text become entities.
+- **Email (Resend):** `POST /emails` with `Idempotency-Key` = the outbox key, subject `[DOWN] <name>`, text and HTML-escaped HTML. At most `KA_EMAIL_DAILY_CAP` (90) per UTC day, counted in Redis (`ka:email:<YYYYMMDD>`); past it the row fails with `EMAIL_DAILY_CAP`. An email channel alerts only once verified.
+- **Generic webhook:** body `{id, idempotencyKey, event, occurredAt, payload}` with headers `X-Keepalive-Event`, `X-Keepalive-Idempotency-Key`, `X-Keepalive-Timestamp` (Unix seconds) and `X-Keepalive-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`, using the channel's own secret.
+
 ### 4.9 Public status pages
 - `https://<domain>/s/<slug>` or a custom domain **[stretch]**.
 - Shows chosen monitors (display names only, never URLs unless the user allows it), 90-day uptime bars per day, current status, active and past incidents with user-written updates.
@@ -291,6 +300,9 @@ Landing page  ──"Try it live (no signup)"──►  Guest dashboard (already
   3. `demo-target / sleepy`: a target that simulates cold starts.
 - A dismissible **guided tour** (4 tooltips): region chips → live chart → break-it panel → under the hood.
 - A visible **demo Discord feed** panel showing the alerts that land in a public demo Discord channel, so the recruiter sees the alert arrive without needing Discord. Alerts for guest monitors go *only* to this panel and the guest's own channels; never to anyone else.
+
+
+**Demo feed (D62):** alerts for the demo target go to one public Discord channel (`KA_DEMO_DISCORD_WEBHOOK_URL`) and to the in-app feed, never to a guest's own channels. The messages use fixed text: `DOWN · Demo target` / `RECOVERED · Demo target`, the target host from `KA_DEMO_TARGET_URL`, the diagnosis; never the payload's monitor name, and no ack link. The trusted env URL skips the official-host rule but not the dial-time guard. The notifier keeps that webhook under 25 messages per minute; a row over the limit is deferred without using an attempt.
 
 ### 5.2 "Break something" panel
 Controls a **per-session instance** of the chaos target (section 6.9), so two recruiters never interfere with each other.
@@ -902,7 +914,8 @@ A public demo that makes requests to user-supplied URLs is an attractive tool fo
 | **Probe impersonation / misuse** | Probe function URLs accept only HMAC-signed batches (per-region secret, timestamp, 30 s replay window). Lambda reserved concurrency capped (e.g. 5) so a leaked URL can't run up a bill. Results only enter the system through the dispatcher's response, never by direct publishing |
 | **Secrets in monitor headers** (e.g. API keys) | Encrypted at rest (AES-256-GCM, key from env / a secrets file); never returned in full by the API; never logged |
 | **Webhook receivers spoofing** | Outgoing webhooks signed with HMAC-SHA256 per channel secret |
-| **SSRF through notification webhooks** (a webhook URL pointing at an internal service) | Generic webhook URLs are checked when saved **and** at connection time by the notifier, with the same rules as the probe: private, loopback, link-local, CGNAT, metadata and reserved ranges are blocked after DNS resolution. HTTPS only, redirects not followed. Discord and Slack channels only accept their official webhook hosts |
+| **Message injection** (a monitor named `@everyone` or `<https://evil\|click>`) | User text is escaped per channel: Discord markdown and mentions (`allowed_mentions` empty), Slack `&`, `<`, `>`, HTML in email |
+| **SSRF through notification webhooks** (a webhook URL pointing at an internal service) | Generic webhook URLs are checked when saved **and** at connection time by the notifier, with the same rules as the probe: private, loopback, link-local, CGNAT, metadata and reserved ranges are blocked after DNS resolution (D53: `node:https` with a checking `lookup`, private IP literals refused before connecting, since Node skips `lookup` for literals). HTTPS only; redirects are never followed (Node has no redirect logic, so a 3xx fails the row). Discord (`discord.com`/`discordapp.com` `/api/webhooks/<id>/<token>`) and Slack (`hooks.slack.com/services/…`) channels only accept their official webhook hosts. Every rule is checked again at send time, so rows written before a rule changed are refused too. Responses are read up to 4 KB |
 | **Heartbeat token leakage** | Tokens are random 128-bit values, stored hashed; the URL is the only secret; can be rotated |
 | **Auth** | Existing JWT cookies, plus: refresh tokens hashed and stored per device; login doesn't reveal whether an email exists; `trust proxy` set correctly; CSRF protection is covered by SameSite=strict cookies plus checking the `Origin` header on state-changing requests |
 | **Social sign-in (Google, GitHub)** | Authorization code flow with PKCE and a single-use `state` (stored in Redis, 10 min TTL) against login CSRF. The flow is **bound to the browser that started it**: a random value in a short-lived, HttpOnly, `SameSite=Lax` cookie is set when sign-in starts, its hash is stored with the `state`, and the callback is rejected unless they match, so an attacker can't hand a victim the callback of a flow the attacker started; Google ID tokens verified (signature from Google's published keys, `iss`, `aud`, `exp`, `nonce`); GitHub email used only if verified; exact redirect URIs registered; accounts linked only by an already signed-in user, never by matching email; provider tokens discarded after sign-in |
