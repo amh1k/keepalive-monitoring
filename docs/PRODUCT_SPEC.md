@@ -180,7 +180,7 @@ The probe decides whether a check is up from every rule of its monitor (status r
 
 **Incident page shows:**
 - a **phase waterfall per region** (horizontal bars: DNS | TCP | TLS | TTFB),
-- a **plain-English summary** generated from rules (not an LLM): *"Failing from 2/3 regions with TLS_HANDSHAKE. DNS and TCP are healthy, so the server is reachable but the TLS layer is failing. The certificate was last seen valid 4 min ago."*
+- a **plain-English summary** generated from rules (not an LLM, D51), written once by the evaluator into `incidents.summary` and every alert: *"Failing from 2 of 3 regions (fra, iad) with TLS_HANDSHAKE. DNS and TCP connect work, so the server is reachable, but the TLS handshake fails."* The first sentence is "Down in all M regions with CLASS." or "Failing from N of M regions (list) with CLASS."; the second is fixed per error-class family (DNS_*, TCP_REFUSED, TCP_TIMEOUT, TCP_RESET, TLS_HANDSHAKE, TLS_EXPIRED, TLS_UNTRUSTED, TLS_HOSTNAME, HTTP_5XX, HTTP_4XX/HTTP_UNEXPECTED_STATUS, TIMEOUT_TTFB, TIMEOUT_BODY, LATENCY_EXCEEDED, KEYWORD_MISSING, KEYWORD_PRESENT; other classes get none). A recovery reads *"Recovered after 3 min 10 s. It was failing with HTTP_5XX."*
 - the resolved IP addresses per region (useful for spotting a CDN or anycast problem),
 - correlated events (section 4.6): deploys, other monitors failing at the same time, a cert change.
 
@@ -472,9 +472,9 @@ Responsibilities, in order, per batch of entries:
 4. **State machine:** apply closed rounds to the consecutive counters **in `scheduled_at` order per monitor**: a closed round waits until every earlier round of the same monitor has closed, and a verdict not newer than `monitor_state.last_round_at` is ignored. A slow failed round therefore can't count towards an incident after later rounds have shown recovery (fast-lane rounds can overlap). Then open or resolve incidents.
 5. **Latency models:** update EWMA and CUSUM per (monitor, region) (sections 8.2, 8.3, 8.5).
 6. **Correlation:** check whether a new incident joins an existing group (section 8.4). Deploys are read from the `deploys` table.
-7. **Outbox:** in the **same Postgres transaction** as steps 4–6, insert rows into `outbox` describing the alerts to send (section 8.6).
+7. **Outbox:** in the **same Postgres transaction** as steps 4–6, insert rows into `outbox` describing the alerts to send (section 8.6): one `DOWN` row per qualifying channel for an incident this transaction opened, one `RECOVERED` row for one it resolved (D49), each with payload v1 (D50) and an `ALERT_QUEUED` timeline event. DEGRADED never alerts.
 8. **Acknowledge:** `XACK` the processed entries.
-9. **Live:** `PUBLISH ka:live:<monitorId>` for the SSE gateway in the API, and `PUBLISH ka:events:outbox` if outbox rows were written.
+9. **Live:** `PUBLISH ka:live:<monitorId>` for the SSE gateway in the API, and `PUBLISH ka:events:outbox` (an `OutboxEvent` with a traceparent) if outbox rows were written. A failed nudge is logged and counted in `redis_publish_errors_total{channel="ka:events:outbox"}`; the notifier also polls.
 
 Evaluator state (`monitor_state`: verdict, counters, EWMA and CUSUM values) is snapshotted to Postgres every minute and on shutdown, so a new leader resumes with warm models.
 
@@ -727,6 +727,8 @@ Over time, if > 50% of post-idle checks are cold starts, show a suggestion: *"Th
 Goal: an alert is sent **once** even if processes crash at any point.
 
 1. The evaluator writes the incident change **and** one `outbox` row per channel to notify (`id`, `idempotency_key = incidentId:eventType:occurrence:channelId`, `payload`, `status = PENDING`, `attempts = 0`, `next_attempt_at = now()`) in **one Postgres transaction**. Both happen or neither.
+   - `payload` is **payload v1** (D50): `{v: 1, event, incidentId, monitor: {id, name, host}, errorClass, failingRegions, expectedRegions, summary, firstFailureAt, openedAt, resolvedAt}`. `host` is the target's host only, never the full URL (a path or query can hold secrets). The notifier can't read `monitors`, so the payload carries everything a message needs. Fixtures: `proto/testdata/alert_payload_{down,recovered}.json`.
+   - A channel qualifies when a policy for the monitor lists the event, the channel is enabled and, for EMAIL, verified. Key `inc:<incidentId>:<EVENT>:<occurrence>:<channelId>`.
    - `occurrence` is 0 for the first notification of an event and increases by 1 for each **re-notification** (section 4.8). The evaluator stores it on the incident (`notify_count`, `last_notified_at`) and increments it in the same transaction that writes the new outbox rows, so every reminder gets a new key while retries of one notification keep the same key.
 2. The notifier claims rows with `FOR UPDATE SKIP LOCKED` (section 6.8), setting `status = SENDING` and a `locked_until` lease. A notifier that crashes mid-send loses its lease, and the row is reclaimed after it expires.
 3. Before sending, it checks `alert_deliveries` for that `idempotency_key` with status `DELIVERED`; if found, it marks the row `DELIVERED` and skips it.

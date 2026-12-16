@@ -12,6 +12,7 @@ import (
 
 	"github.com/amh1k/keepalive-monitoring/pkg/checks"
 	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
+	"github.com/amh1k/keepalive-monitoring/pkg/pipeline"
 )
 
 // Store is the evaluator's Postgres access (docs/DATABASE.md sections 5.2 and 5.3).
@@ -45,13 +46,13 @@ func (b *Batch) empty() bool {
 	return len(b.Results) == 0 && len(b.NewRounds) == 0 && len(b.Applied) == 0
 }
 
-const monitorColumns = `id, user_id, failure_threshold, recovery_threshold`
+const monitorColumns = `id, user_id, failure_threshold, recovery_threshold, name, COALESCE(target, '')`
 
 func scanConfig(row pgx.Row) (string, MonitorConfig, error) {
 	var id string
 	var c MonitorConfig
 	var fail, rec int16
-	err := row.Scan(&id, &c.UserID, &fail, &rec)
+	err := row.Scan(&id, &c.UserID, &fail, &rec, &c.Name, &c.Target)
 	c.FailureThreshold, c.RecoveryThreshold = int(fail), int(rec)
 	return id, c, err
 }
@@ -275,43 +276,51 @@ func firstPositive(vs ...int64) int64 {
 
 const backfillAge = 20 * time.Hour
 
+// Committed is what a successful Commit wrote that the caller acts on.
+type Committed struct {
+	Fresh  []StoredResult
+	Alerts int // outbox rows written by this commit
+}
+
 // Commit writes the batch in one transaction (DATABASE.md 5.2 with D4) and returns the results that
-// were new, for live updates. Text fields go through checks.Sanitize. Multi-row statements are built
-// from arrays (INSERT … SELECT … FROM unnest(…)), never one statement per row.
+// were new, for live updates, and the number of outbox rows queued. Text fields go through
+// checks.Sanitize. Multi-row statements are built from arrays (INSERT … SELECT … FROM unnest(…)),
+// never one statement per row.
 //
-// Every statement is safe to replay. monitor_state and incidents are written only for rounds this
-// transaction actually closed, so a replayed batch changes nothing.
-func (s *Store) Commit(ctx context.Context, b *Batch) ([]StoredResult, error) {
+// Every statement is safe to replay. monitor_state, incidents and outbox rows are written only for
+// rounds this transaction actually closed, so a replayed batch changes nothing.
+func (s *Store) Commit(ctx context.Context, b *Batch) (Committed, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("commit: begin: %w", err)
+		return Committed{}, fmt.Errorf("commit: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	fresh, err := insertResults(ctx, tx, b.Results)
 	if err != nil {
-		return nil, err
+		return Committed{}, err
 	}
 	if err := insertRounds(ctx, tx, b.NewRounds); err != nil {
-		return nil, err
+		return Committed{}, err
 	}
 	closed, err := closeRounds(ctx, tx, b.Applied)
 	if err != nil {
-		return nil, err
+		return Committed{}, err
 	}
 	if err := queueBackfill(ctx, tx, fresh); err != nil {
-		return nil, err
+		return Committed{}, err
 	}
 	if err := writeStates(ctx, tx, b.Applied, closed); err != nil {
-		return nil, err
+		return Committed{}, err
 	}
-	if err := writeIncidents(ctx, tx, b.Applied, closed); err != nil {
-		return nil, err
+	alerts, err := writeIncidents(ctx, tx, b.Applied, closed)
+	if err != nil {
+		return Committed{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit: %w", err)
+		return Committed{}, fmt.Errorf("commit: %w", err)
 	}
-	return fresh, nil
+	return Committed{Fresh: fresh, Alerts: alerts}, nil
 }
 
 type resultKey struct {
@@ -608,48 +617,97 @@ func writeStates(ctx context.Context, tx pgx.Tx, applied []Applied, closed map[R
 	return nil
 }
 
-// writeIncidents opens and resolves incidents for known monitors whose round closed here, in round order.
+// writeIncidents opens and resolves incidents for known monitors whose round closed here, in round
+// order, and queues their DOWN and RECOVERED alerts (D49). It returns the outbox rows written.
 // Incidents are rare, so these are single-row statements.
-func writeIncidents(ctx context.Context, tx pgx.Tx, applied []Applied, closed map[RoundKey]bool) error {
+func writeIncidents(ctx context.Context, tx pgx.Tx, applied []Applied, closed map[RoundKey]bool) (int, error) {
+	alerts := 0
 	for _, a := range applied {
 		if !a.Known || !closed[a.Round.Key] {
 			continue
 		}
 		mon := a.Round.Key.MonitorID
+		if a.Round.Traceparent == "" { // a round restored after a failover
+			a.Round.Traceparent = pipeline.NewTraceparent()
+		}
+		base := AlertPayload{
+			Monitor:         PayloadMonitor{ID: mon, Name: a.Config.Name, Host: hostOf(a.Config.Target)},
+			ExpectedRegions: a.Round.ExpectedRegions,
+		}
 		if o := a.Effect.Open; o != nil {
 			regions := o.FailingRegions
 			if regions == nil {
 				regions = []string{}
 			}
-			summary := fmt.Sprintf("%s in %d of %d regions", o.ErrorClass, len(regions), len(a.Round.ExpectedRegions))
+			summary := Diagnose(o.ErrorClass, regions, a.Round.ExpectedRegions)
 			var id string
+			var opened, first time.Time
 			err := tx.QueryRow(ctx, `
 				INSERT INTO incidents (monitor_id, user_id, first_failure_at, error_class, failing_regions, summary)
 				VALUES ($1::text::uuid, $2::text::uuid, least($3::timestamptz, now()), $4, $5, $6)
 				ON CONFLICT (monitor_id) WHERE status <> 'RESOLVED' DO NOTHING
-				RETURNING id`, mon, a.Config.UserID, o.FirstFailureAt, nullText(o.ErrorClass), regions, summary).Scan(&id)
+				RETURNING id, opened_at, first_failure_at`, mon, a.Config.UserID, o.FirstFailureAt, nullText(o.ErrorClass), regions, summary).
+				Scan(&id, &opened, &first)
 			if err != nil && err != pgx.ErrNoRows {
-				return fmt.Errorf("commit: open incident: %w", err)
+				return 0, fmt.Errorf("commit: open incident: %w", err)
 			}
 			if err == nil {
 				data, _ := json.Marshal(map[string]any{"error_class": o.ErrorClass, "failing_regions": regions})
 				if _, err := tx.Exec(ctx, `INSERT INTO incident_events (incident_id, kind, data) VALUES ($1::text::uuid, 'OPENED', $2::jsonb)`,
 					id, string(data)); err != nil {
-					return fmt.Errorf("commit: incident event: %w", err)
+					return 0, fmt.Errorf("commit: incident event: %w", err)
 				}
+				p := base
+				p.Event, p.IncidentID, p.ErrorClass = "DOWN", id, nullText(o.ErrorClass)
+				p.FailingRegions, p.Summary, p.FirstFailureAt, p.OpenedAt = regions, summary, first, opened
+				n, err := queueAlerts(ctx, tx, mon, a.Config.UserID, id, "DOWN", p, a.Round.Traceparent)
+				if err != nil {
+					return 0, err
+				}
+				alerts += n
 			}
 		}
 		if a.Effect.Resolve {
-			if _, err := tx.Exec(ctx, `
+			rows, err := tx.Query(ctx, `
 				WITH resolved AS (
 				  UPDATE incidents SET status = 'RESOLVED', resolved_at = greatest(now(), opened_at)
 				  WHERE monitor_id = $1::text::uuid AND status IN ('OPEN', 'ACKNOWLEDGED')
-				  RETURNING id
+				  RETURNING id, opened_at, resolved_at, first_failure_at, error_class, failing_regions
+				), ev AS (
+				  INSERT INTO incident_events (incident_id, kind) SELECT id, 'RESOLVED' FROM resolved
 				)
-				INSERT INTO incident_events (incident_id, kind) SELECT id, 'RESOLVED' FROM resolved`, mon); err != nil {
-				return fmt.Errorf("commit: resolve incident: %w", err)
+				SELECT id, opened_at, resolved_at, first_failure_at, error_class, failing_regions FROM resolved`, mon)
+			if err != nil {
+				return 0, fmt.Errorf("commit: resolve incident: %w", err)
+			}
+			var done []AlertPayload
+			for rows.Next() {
+				p := base
+				var resolved time.Time
+				if err := rows.Scan(&p.IncidentID, &p.OpenedAt, &resolved, &p.FirstFailureAt, &p.ErrorClass, &p.FailingRegions); err != nil {
+					rows.Close()
+					return 0, fmt.Errorf("commit: resolve incident: %w", err)
+				}
+				p.Event, p.ResolvedAt = "RECOVERED", &resolved
+				class := ""
+				if p.ErrorClass != nil {
+					class = *p.ErrorClass
+				}
+				p.Summary = RecoveredSummary(p.OpenedAt, resolved, class)
+				done = append(done, p)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return 0, fmt.Errorf("commit: resolve incident: %w", err)
+			}
+			for _, p := range done {
+				n, err := queueAlerts(ctx, tx, mon, a.Config.UserID, p.IncidentID, "RECOVERED", p, a.Round.Traceparent)
+				if err != nil {
+					return 0, err
+				}
+				alerts += n
 			}
 		}
 	}
-	return nil
+	return alerts, nil
 }
