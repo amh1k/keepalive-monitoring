@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import type { User } from "../api/types";
-import { UpgradeForm } from "../auth/UpgradeForm";
 import styles from "./GuestBanner.module.css";
+
+/** Lazy so the form libraries (zod, react-hook-form) load only once a guest opens it. */
+const UpgradeForm = lazy(async () => ({ default: (await import("../auth/UpgradeForm")).UpgradeForm }));
 
 /** Shown to guests on every page: when the account expires, and the form that keeps its monitors. */
 export function GuestBanner({ user }: { user: User }) {
@@ -19,7 +21,11 @@ export function GuestBanner({ user }: { user: User }) {
             </button>
           )}
         </p>
-        {open && <UpgradeForm />}
+        {open && (
+          <Suspense fallback={<p>Loading…</p>}>
+            <UpgradeForm />
+          </Suspense>
+        )}
       </div>
     </div>
   );

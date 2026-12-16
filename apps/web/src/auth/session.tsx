@@ -5,7 +5,6 @@ import { api, ApiError, refreshSession } from "../api/client";
 import { keys } from "../api/queries";
 import type { User } from "../api/types";
 
-export { UpgradeForm } from "./UpgradeForm";
 
 const isUnauthenticated = (e: unknown) => e instanceof ApiError && e.status === 401;
 
