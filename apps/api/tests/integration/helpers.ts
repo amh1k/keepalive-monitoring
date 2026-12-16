@@ -98,6 +98,7 @@ export function client(app: TestApp["app"], ip = randomIp()) {
     get: (path: string) => wrap(agent.get(path)),
     post: (path: string) => wrap(agent.post(path)),
     patch: (path: string) => wrap(agent.patch(path)),
+    put: (path: string) => wrap(agent.put(path)),
     delete: (path: string) => wrap(agent.delete(path)),
   };
 }
@@ -116,4 +117,46 @@ export function sessionCookies(res: request.Response): string {
     .filter(([, v]) => v)
     .map(([n, v]) => `${n}=${encodeURIComponent(v!)}`)
     .join("; ");
+}
+
+export type Session = { cookie: string; id: string; c: ReturnType<typeof client> };
+
+/** Registers a new member and returns its cookies and client. */
+export async function signUp(app: TestApp["app"], prefix = "user"): Promise<Session> {
+  const c = client(app);
+  const res = await c.post("/api/v2/auth/register").send({ email: uniqueEmail(prefix), password: "correct horse battery" });
+  if (res.status !== 201) throw new Error(`register: ${res.status} ${JSON.stringify(res.body)}`);
+  return { cookie: sessionCookies(res), id: res.body.user.id, c };
+}
+
+/** Starts a new guest session. */
+export async function signInGuest(app: TestApp["app"]): Promise<Session> {
+  const c = client(app);
+  const res = await c.post("/api/v2/auth/guest");
+  if (res.status !== 201) throw new Error(`guest: ${res.status} ${JSON.stringify(res.body)}`);
+  return { cookie: sessionCookies(res), id: res.body.user.id, c };
+}
+
+/** Owner fixtures: a monitor and an incident on it (opened `openedAgoS` seconds ago, first failure 20 s earlier). */
+export async function seedIncident(
+  userId: string,
+  opts: { monitorId?: string; status?: "OPEN" | "ACKNOWLEDGED" | "RESOLVED"; openedAgoS?: number; name?: string } = {},
+): Promise<{ monitorId: string; incidentId: string }> {
+  const monitorId = opts.monitorId ?? (await ownerDb().query(
+    `INSERT INTO monitors (user_id, type, name, target) VALUES ($1, 'HTTP', $2, 'https://example.com') RETURNING id`,
+    [userId, opts.name ?? "Shop API"],
+  )).rows[0].id;
+  const status = opts.status ?? "OPEN";
+  const ago = opts.openedAgoS ?? 60;
+  const { rows } = await ownerDb().query(
+    `INSERT INTO incidents (monitor_id, user_id, status, first_failure_at, opened_at, acknowledged_at, resolved_at,
+                            error_class, failing_regions, summary)
+     VALUES ($1, $2, $3::incident_status, now() - make_interval(secs => $4 + 20), now() - make_interval(secs => $4),
+             CASE WHEN $3::incident_status = 'ACKNOWLEDGED' THEN now() END,
+             CASE WHEN $3::incident_status = 'RESOLVED' THEN now() END,
+             'HTTP_5XX', '{fra,iad,sin}', 'All regions get 5xx')
+     RETURNING id`,
+    [monitorId, userId, status, ago],
+  );
+  return { monitorId, incidentId: rows[0].id };
 }

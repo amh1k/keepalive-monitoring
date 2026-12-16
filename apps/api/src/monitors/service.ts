@@ -127,7 +127,7 @@ export async function createMonitor(deps: Deps, user: User, input: CreateMonitor
     const limit = u.is_guest ? GUEST_LIMIT : MEMBER_LIMIT;
     const [counts] = await tx.$queryRaw<{ mine: number; total: number }[]>`
       SELECT count(*) FILTER (WHERE user_id = ${user.id}::uuid)::int AS mine, count(*)::int AS total
-      FROM monitors WHERE deleted_at IS NULL`;
+      FROM monitors WHERE deleted_at IS NULL AND NOT is_demo`;
     if (counts!.mine >= limit) {
       throw new HttpError(409, "LIMIT_REACHED", `An account can have at most ${limit} monitors`);
     }
@@ -192,6 +192,7 @@ export async function getMonitor(deps: Deps, userId: string, id: string) {
 }
 
 export async function updateMonitor(deps: Deps, user: User, id: string, patch: UpdateMonitor) {
+  await assertWritable(deps, user.id, id);
   const cur = await loadOwned(deps, user.id, id);
   const merged: Merged = {
     type: cur.type,
@@ -234,6 +235,7 @@ export async function updateMonitor(deps: Deps, user: User, id: string, patch: U
 }
 
 export async function setPaused(deps: Deps, userId: string, id: string, paused: boolean) {
+  await assertWritable(deps, userId, id);
   const count = paused
     ? await deps.prisma.$executeRaw`
         UPDATE monitors SET paused_at = COALESCE(paused_at, now())
@@ -247,11 +249,19 @@ export async function setPaused(deps: Deps, userId: string, id: string, paused: 
 }
 
 export async function deleteMonitor(deps: Deps, userId: string, id: string): Promise<void> {
+  await assertWritable(deps, userId, id);
   const count = await deps.prisma.$executeRaw`
     UPDATE monitors SET deleted_at = now()
-    WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL`;
+    WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL AND NOT is_demo`;
   if (count !== 1) throw notFound();
   await publishMonitorEvent(deps, id, MonitorEvent_Op.DELETED);
+}
+
+/** Demo monitors (D55) can be read but not changed. */
+async function assertWritable(deps: Deps, userId: string, id: string): Promise<void> {
+  const m = await deps.prisma.monitors.findFirst({ where: { id, user_id: userId, deleted_at: null }, select: { is_demo: true } });
+  if (!m) throw notFound();
+  if (m.is_demo) throw new HttpError(403, "DEMO_MONITOR_READONLY", "Demo monitors can't be changed");
 }
 
 async function assertOwned(deps: Deps, userId: string, id: string): Promise<void> {

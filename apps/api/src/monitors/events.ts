@@ -11,10 +11,12 @@ export const MONITOR_EVENTS_CHANNEL = "ka:events:monitor";
  * The event carries a new span in the current request's trace.
  * Never throws: a lost event is repaired by the scheduler's 5-minute re-sync (Review Focus 4).
  */
-export async function publishMonitorEvent(deps: Deps, monitorId: string, op: MonitorEvent_Op): Promise<void> {
+export async function publishMonitorEvent(
+  deps: Deps, monitorId: string, op: MonitorEvent_Op, opts: { followUps?: number } = {},
+): Promise<void> {
   try {
     const traceparent = newTraceparent(parseTraceparent(currentTraceparent())?.traceId);
-    const msg = create(MonitorEventSchema, { monitorId, op, traceparent });
+    const msg = create(MonitorEventSchema, { monitorId, op, traceparent, followUps: opts.followUps ?? 0 });
     await deps.redis.publish(MONITOR_EVENTS_CHANNEL, toJsonString(MonitorEventSchema, msg));
   } catch (err) {
     apiMetrics.publishError(MONITOR_EVENTS_CHANNEL);

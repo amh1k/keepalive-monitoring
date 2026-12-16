@@ -442,6 +442,8 @@ stateDiagram-v2
     RESOLVED --> [*]
 ```
 
+Acknowledging from a signed link goes through the web page `/ack/<token>` (a GET there changes nothing) and then `POST /api/v2/ack/<token>`, which runs the same conditional update as the app with `acknowledged_by = NULL` and writes an `ACKNOWLEDGED` event with `actor_user_id = NULL` and `data = {"via": "link"}`.
+
 `incidents_one_open_per_monitor` (a partial unique index) guarantees that a monitor never has two incidents that aren't `RESOLVED`, even if two evaluators briefly overlap during a failover.
 
 ### 2.6 Outbox row lifecycle
@@ -1191,6 +1193,8 @@ CREATE TABLE accuracy_measurements (
 );
 CREATE INDEX accuracy_measurements_measured_idx ON accuracy_measurements (measured_at);
 ```
+
+Writers (M4): the API inserts a `chaos_sessions` row (expiring in 24 h) and a `healthy` `chaos_truth` row when it creates a guest's demo set, under `pg_advisory_xact_lock(7201010)` so the active-session cap holds. Each break-it click inserts a `chaos_truth` row and pushes `expires_at` to at least now + 24 h in one transaction; upgrading the guest sets `expires_at = now()`. Nothing else writes these tables; housekeeping deletes sessions 30 days after they expire.
 
 **Notes**
 - The API writes `chaos_truth` in the same request that sets the mode in Redis, so the chaos target itself never needs database access.
