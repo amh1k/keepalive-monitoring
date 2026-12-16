@@ -79,6 +79,8 @@ services:
       KA_WEB_ORIGIN: "http://localhost:5173,http://localhost:4173"
       KA_COOKIE_SECURE: "false"
       KA_SSRF_ALLOW_CIDRS: 10.213.99.0/24
+      KA_LINK_SECRET: dev-only-link-secret-0123456789abcdef0123
+      KA_WEB_URL: http://localhost:5173
     networks: [default, targets]
     ports: ["3000:3000"]
     healthcheck:
