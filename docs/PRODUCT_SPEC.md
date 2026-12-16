@@ -301,7 +301,7 @@ Controls a **per-session instance** of the chaos target (section 6.9), so two re
 | **Fail everywhere** | 503 for all regions | DOWN after the threshold → incident opens → alert appears in the Discord feed → timeline fills in |
 | **Slow down** | Adds 1.5 s delay before responding | Anomaly dots, then a regression band |
 | **TLS breaks** | Serves an expired cert (separate hostname) | Error class `TLS_EXPIRED`, plain-English diagnosis |
-| **Flaky 30%** | Random 30% failures | Occasional single-region failures, **no** incident; shows quorum plus threshold smoothing out noise |
+| **Flaky 30%** | One region at a time fails, in 30 % of 10 s slots (never two at once, D56) | Occasional single-region failures, **no** incident; shows quorum plus threshold smoothing out noise |
 | **Simulate deploy + regression** | Posts a deploy event, then slows down | Deploy marker, regression tagged "possibly caused by deploy" |
 | **Restore** | Healthy | Recovery, incident resolved, RECOVERED alert |
 
@@ -516,11 +516,15 @@ Evaluator state (`monitor_state`: verdict, counters, EWMA and CUSUM values) is s
 - Sending, retries, de-duplication and the dead-letter state are described in section 8.6.
 
 ### 6.9 Chaos target
-- Hostnames: `target.<domain>` (normal TLS) and `expired.target.<domain>` (serves a deliberately expired cert; static files for that cert are generated once).
-- Path per guest session: `/t/<sessionTargetId>`. Each session's mode is stored in Redis (`ka:chaos:<sessionTargetId>`) with a TTL.
-- Modes: `healthy`, `down_all`, `down_region:<r>` (uses `X-Keepalive-Region`), `slow:<ms>`, `flaky:<pct>`, `sleepy` (first request after 60 s idle takes 2–4 s).
-- Control API: called only by the `api` service on behalf of the guest session; rate limited.
+- **As built (M4, D56):** `services/chaos-target`, a small Go service in the `keepalive-go` image (entrypoint `/usr/local/bin/chaos-target`). It reads Redis only and never touches Postgres.
+- **Hostnames (D57):** `target.<domain>` is Cloudflare-proxied to Caddy, then to the chaos target on `127.0.0.1:3100` (container `:8080`). `expired.target.<domain>:8443` is DNS-only, straight to the chaos target, which serves the same routes over TLS with a self-signed certificate that expired on 2020-01-02, made at start (no files). Go reports an expired leaf before an unknown issuer, so the probes class it `TLS_EXPIRED`, not `TLS_UNTRUSTED` (pinned by a test). "Break TLS" swaps the demo monitor's target to `https://expired.target.<domain>:8443/t/<id>`; any other mode swaps it back.
+- **Routes:** `GET|HEAD|POST /t/<uuid>` (the session's mode), `/sleepy/<uuid>` (always sleepy), `GET /healthz`; anything else, or a non-UUID id, is 404. A 200 answers `ok <mode>`, a failure 503 `simulated outage`. Every response is `text/plain`, `Cache-Control: no-store` and `X-Robots-Tag: noindex`.
+- **Mode:** `ka:chaos:<sessionId>` (TTL 48 h), read on **every** request with a 200 ms timeout and no cache, so the first fast-lane round after a click sees the new mode. A missing key or a Redis error means `healthy` (a Redis problem must never look like an outage), with at most one warning per 10 s.
+- **Modes:** `healthy` 200; `down_all` 503; `down_region:<r>` 503 when `X-Keepalive-Region` is `r`; `slow:<ms>` (1–10000) waits, then 200; `flaky:<pct>`; `sleepy`: the first request after 60 s idle waits 2–4 s (last-seen times for at most 10,000 ids); `tls_expired` answers 200 (the failure is the certificate on 8443).
+- **Flaky, honestly (D56):** time is cut into 10 s slots; in a slot, with probability `pct` %, exactly **one** region (picked by an FNV hash of the session and the slot) gets 503. Independent random failures would contradict the panel's promise: with three regions each failing 30 %, two of three fail in 21.6 % of rounds, and two DOWN rounds in a row (an incident) come up in about 1 in 4 bursts of 7 rounds.
+- **Control:** only the `api` changes a mode, for the caller's own session, rate limited (section 5.2, D58).
 - **Ground truth log:** every mode change is recorded in Postgres (`chaos_truth`) with a timestamp, so the accuracy meter (section 8.7) knows what the right verdict was at every moment.
+- `chaos-target --healthcheck` GETs `http://127.0.0.1:8080/healthz` and exits 0 or 1, for the compose healthcheck in the distroless image.
 
 ### 6.10 API service
 - REST under `/api/v2/...`. The OpenAPI spec is generated from the Zod schemas (e.g. `zod-to-openapi`) and published at `/api/docs`.
