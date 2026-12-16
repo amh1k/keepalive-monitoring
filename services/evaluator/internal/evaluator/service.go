@@ -180,20 +180,30 @@ func (s *Service) Lead(ctx context.Context) {
 }
 
 // drainOwnPending processes this consumer's delivered but unacked entries until none are left;
-// false when ctx is done.
+// false when ctx is done. As in the read loop (D2), entries another consumer still holds are
+// older than ours, so when there are any, every pending entry is claimed and processed in
+// stream order instead.
 func (s *Service) drainOwnPending(ctx context.Context) bool {
 	for {
-		msgs, ok := retry(ctx, s.log, "own pending", func(ctx context.Context) ([]redis.XMessage, error) {
-			return s.stream.OwnPending(ctx, s.cfg.BatchSize)
-		})
+		others, ok := retry(ctx, s.log, "pending", s.stream.OthersPending)
+		if !ok {
+			return false
+		}
+		var msgs []redis.XMessage
+		if others {
+			msgs, ok = retry(ctx, s.log, "claim", s.stream.ClaimAll)
+		} else {
+			msgs, ok = retry(ctx, s.log, "own pending", func(ctx context.Context) ([]redis.XMessage, error) {
+				return s.stream.OwnPending(ctx, s.cfg.BatchSize)
+			})
+		}
 		if !ok {
 			return false
 		}
 		if len(msgs) == 0 {
 			return true
 		}
-		keep := s.dropCrashLoopers(ctx, msgs)
-		s.process(ctx, keep)
+		s.process(ctx, s.dropCrashLoopers(ctx, msgs))
 		if ctx.Err() != nil {
 			return false
 		}

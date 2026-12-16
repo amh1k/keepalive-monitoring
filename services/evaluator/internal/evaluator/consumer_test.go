@@ -28,6 +28,52 @@ func TestGroupStartsAtTheBeginning(t *testing.T) {
 	e.waitClosed(t, mon, sched(1))
 }
 
+// Re-reading our own pending entries after a failed read must not count as another delivery
+// (or a flaky link would dead-letter valid entries), and an entry trimmed away meanwhile is acked.
+func TestOwnPendingKeepsDeliveryCountsAndAcksTrimmedEntries(t *testing.T) {
+	e := newEnv(t)
+	mon, _ := e.newMonitor(t, 2)
+	ctx := context.Background()
+	c := e.consumer("new")
+	if err := c.EnsureGroup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ids := e.add(t, roundEntries(mon, sched(1), true)...)
+	e.deliverTo(t, "new")
+	for range 3 {
+		msgs, err := c.OwnPending(ctx, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(msgs) != 3 || msgs[0].ID != ids[0] || msgs[2].ID != ids[2] {
+			t.Fatalf("own pending = %v, want %v", msgs, ids)
+		}
+	}
+	counts, err := c.DeliveryCounts(ctx, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if counts[id] != 1 {
+			t.Fatalf("delivery counts = %v, want 1 each", counts)
+		}
+	}
+
+	if err := e.rdb.XDel(ctx, e.stream, ids[1]).Err(); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := c.OwnPending(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 || msgs[0].ID != ids[0] || msgs[1].ID != ids[2] {
+		t.Fatalf("own pending after trim = %v", msgs)
+	}
+	if n := e.pending(t); n != 2 {
+		t.Fatalf("%d entries pending, want 2 (the trimmed one acked)", n)
+	}
+}
+
 func TestUndecodableEntryIsDeadLettered(t *testing.T) {
 	e := newEnv(t)
 	mon, _ := e.newMonitor(t, 2)
