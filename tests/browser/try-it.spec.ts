@@ -1,6 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { BASE_URL, LOCAL, TARGET } from "./env.ts";
 
+/** The landing page's "Try it" button; the hero and the closing call to action both have one. */
+const TRY = "Check from 3 regions";
+
 /** No horizontal scrolling on the page currently shown. */
 async function expectNoHorizontalScroll(page: Page) {
   const { scrollWidth, innerWidth } = await page.evaluate(() => ({
@@ -15,7 +18,7 @@ test("landing works without the API", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(page.getByText("The live demo is temporarily unavailable.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Try it" })).toBeDisabled();
+  for (const b of await page.getByRole("button", { name: TRY }).all()) await expect(b).toBeDisabled();
   await expectNoHorizontalScroll(page);
 });
 
@@ -23,7 +26,7 @@ test("try it: results from 3 regions in under 10 s", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expectNoHorizontalScroll(page);
-  await page.getByRole("button", { name: "Try it" }).click();
+  await page.getByRole("button", { name: TRY }).first().click();
 
   await page.waitForURL("**/app/monitors/new");
   await expectNoHorizontalScroll(page);

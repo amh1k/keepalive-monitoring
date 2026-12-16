@@ -6,6 +6,9 @@ import { renderApp } from "../render";
 import { apiError, guest, server, url } from "../server";
 
 const NOTICE = "The live demo is temporarily unavailable.";
+const TRY = "Check from 3 regions";
+/** The hero's button; the call to action at the bottom of the page repeats it. */
+const tryButton = () => screen.getAllByRole("button", { name: TRY })[0];
 const regionsUp = http.get(url("/api/v2/regions"), () => HttpResponse.json({ regions: [] }));
 const signedOut = [
   http.get(url("/api/v2/auth/me"), () => apiError(401, "UNAUTHENTICATED")),
@@ -20,22 +23,22 @@ describe("landing", () => {
     renderApp("/");
 
     expect(screen.getByRole("heading", { level: 1 })).toBeInTheDocument();
-    const tryIt = screen.getByRole("button", { name: "Try it" });
-    expect(tryIt).toBeEnabled();
+    expect(screen.getAllByRole("button", { name: TRY })).toHaveLength(2);
+    expect(tryButton()).toBeEnabled();
     expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(screen.getByText(NOTICE)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Try it" })).toBeDisabled();
+    for (const b of screen.getAllByRole("button", { name: TRY })) expect(b).toBeDisabled();
   });
 
   it("landing shows the notice on a 5xx", async () => {
     server.use(http.get(url("/api/v2/regions"), () => apiError(502, "BAD_GATEWAY")), ...signedOut);
     renderApp("/");
     expect(await screen.findByText(NOTICE)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Try it" })).toBeDisabled();
+    expect(tryButton()).toBeDisabled();
   });
 
   it("try it reuses an existing session", async () => {
@@ -49,7 +52,7 @@ describe("landing", () => {
       }),
     );
     const { router } = renderApp("/");
-    await userEvent.click(screen.getByRole("button", { name: "Try it" }));
+    await userEvent.click(tryButton());
     await waitFor(() => expect(router.state.location.pathname).toBe("/app/monitors/new"));
     expect(guestCalls).not.toHaveBeenCalled();
   });
@@ -70,9 +73,21 @@ describe("landing", () => {
       }),
     );
     const { router } = renderApp("/");
-    await waitFor(() => expect(screen.getByRole("link", { name: "Sign in" })).toBeInTheDocument());
-    await userEvent.click(screen.getByRole("button", { name: "Try it" }));
+    await waitFor(() => expect(screen.getAllByRole("link", { name: "Sign in" })[0]).toBeInTheDocument());
+    await userEvent.click(tryButton());
     await waitFor(() => expect(router.state.location.pathname).toBe("/app/monitors/new"));
     expect(guestCalls).toHaveBeenCalledTimes(1);
+  });
+
+  it("try it carries the URL to the new monitor form", async () => {
+    server.use(
+      regionsUp,
+      http.get(url("/api/v2/auth/me"), () => HttpResponse.json({ user: guest })),
+    );
+    const { router } = renderApp("/");
+    await userEvent.type(screen.getAllByLabelText("Website address")[1], "https://shop.example.com");
+    await userEvent.click(screen.getAllByRole("button", { name: TRY })[1]);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/app/monitors/new"));
+    expect(await screen.findByLabelText("URL")).toHaveValue("https://shop.example.com");
   });
 });

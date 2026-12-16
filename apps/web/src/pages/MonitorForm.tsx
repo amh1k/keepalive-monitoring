@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { useForm, type FieldPath } from "react-hook-form";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { ApiError } from "../api/client";
 import { useCreateMonitor, useMonitor, useRegions, useUpdateMonitor } from "../api/queries";
 import type { CreateMonitorInput, MonitorDetail, StatusRange } from "../api/types";
@@ -125,9 +125,15 @@ function MonitorFields(props: FieldsProps) {
   const editing = props.mode === "edit" ? props.monitor : null;
   const update = useUpdateMonitor(editing?.id ?? "");
   const [replaceHeaders, setReplaceHeaders] = useState(editing === null);
+  // The landing page's "Check from 3 regions" passes the URL it was given.
+  const prefill: unknown = useLocation().state;
+  const target =
+    prefill && typeof prefill === "object" && "target" in prefill && typeof prefill.target === "string"
+      ? prefill.target
+      : "";
 
   const { register, handleSubmit, formState, setError, watch, setValue, getValues } = useForm<Values>({
-    defaultValues: editing ? valuesFrom(editing) : DEFAULTS,
+    defaultValues: editing ? valuesFrom(editing) : { ...DEFAULTS, target },
   });
   const { errors, isSubmitting } = formState;
 
