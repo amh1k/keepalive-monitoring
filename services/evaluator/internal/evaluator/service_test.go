@@ -562,6 +562,53 @@ func TestRedisOutagePausesAndResumes(t *testing.T) {
 func TestEntriesDeliveredDuringAnOutageAreNotStranded(t *testing.T) {
 	e := newEnv(t)
 	mon, _ := e.newMonitor(t, 2)
+	proxy := e.leadViaProxy(t, "new")
+	e.add(t, roundEntries(mon, sched(1), true)...)
+	e.waitClosed(t, mon, sched(1))
+
+	proxy.Cut()
+	time.Sleep(500 * time.Millisecond) // the evaluator's reads now fail
+	e.add(t, roundEntries(mon, sched(2), true)...)
+	e.deliverTo(t, "new") // the lost reply: Redis delivered round 2, the evaluator never saw it
+	proxy.Restore()
+
+	e.waitClosed(t, mon, sched(2))
+	e.waitAcked(t)
+}
+
+// After a failed read, entries a stepped-down leader still holds are older than the ones whose
+// reply was lost, so they must be finished first (D2). Otherwise the lost batch's watermark
+// passes their deadline and their round closes without their votes.
+func TestEntriesHeldByTheOldLeaderComeFirstAfterALostReply(t *testing.T) {
+	e := newEnv(t)
+	mon, _ := e.newMonitor(t, 2)
+	proxy := e.leadViaProxy(t, "new")
+	e.add(t, roundEntries(mon, sched(1), true)...)
+	e.waitClosed(t, mon, sched(1))
+	e.add(t, streamVote(mon, sched(2), "fra", true)) // round 2 opens with one vote
+	e.waitAcked(t)
+
+	proxy.Cut()
+	time.Sleep(500 * time.Millisecond)
+	// The previous leader read round 2's other votes and has not acked them yet.
+	e.add(t, streamVote(mon, sched(2), "iad", true), streamVote(mon, sched(2), "sin", true))
+	e.deliverTo(t, "old")
+	e.add(t, roundEntries(mon, sched(3), true)...)
+	e.add(t, watermark(sched(3)+60_000)) // past round 2's deadline
+	e.deliverTo(t, "new")                // the lost reply: round 3 and the watermark
+	proxy.Restore()
+
+	e.waitClosed(t, mon, sched(3))
+	_, reason, reporting := e.waitClosed(t, mon, sched(2))
+	if reporting != 3 {
+		t.Fatalf("round 2 closed (%s) with %d of 3 votes: the old leader's entries came too late", reason, reporting)
+	}
+	e.waitAcked(t)
+}
+
+// leadViaProxy starts a leader named name whose Redis connection goes through a cuttable proxy.
+func (e *testEnv) leadViaProxy(t *testing.T, name string) *dbtest.Proxy {
+	t.Helper()
 	opts, err := redis.ParseURL(dbtest.RedisURL(t))
 	if err != nil {
 		t.Fatal(err)
@@ -571,27 +618,21 @@ func TestEntriesDeliveredDuringAnOutageAreNotStranded(t *testing.T) {
 	opts.DialTimeout = time.Second
 	viaProxy := redis.NewClient(opts)
 	t.Cleanup(func() { _ = viaProxy.Close() })
-	c := e.consumer("new")
+	c := e.consumer(name)
 	c.RDB = viaProxy
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	s := NewService(Config{Block: 100 * time.Millisecond, Events: e.events}, &Store{Pool: e.pool}, c, viaProxy, log)
-	lead(t, s)
-	e.add(t, roundEntries(mon, sched(1), true)...)
-	e.waitClosed(t, mon, sched(1))
+	lead(t, NewService(Config{Block: 100 * time.Millisecond, Events: e.events}, &Store{Pool: e.pool}, c, viaProxy, log))
+	return proxy
+}
 
-	proxy.Cut()
-	time.Sleep(500 * time.Millisecond) // the evaluator's reads now fail
-	e.add(t, roundEntries(mon, sched(2), true)...)
-	// The lost reply: Redis delivers round 2 to "new" but the evaluator never sees it.
+// deliverTo reads every new entry as consumer, leaving them pending for it.
+func (e *testEnv) deliverTo(t *testing.T, consumer string) {
+	t.Helper()
 	if _, err := e.rdb.XReadGroup(context.Background(), &redis.XReadGroupArgs{
-		Group: pipeline.EvaluatorsGroup, Consumer: "new", Streams: []string{e.stream, ">"}, Count: 10, Block: -1,
+		Group: pipeline.EvaluatorsGroup, Consumer: consumer, Streams: []string{e.stream, ">"}, Count: 100, Block: -1,
 	}).Result(); err != nil {
 		t.Fatal(err)
 	}
-	proxy.Restore()
-
-	e.waitClosed(t, mon, sched(2))
-	e.waitAcked(t)
 }
 
 // A vote whose entry names a different region set than the round's first entry (a

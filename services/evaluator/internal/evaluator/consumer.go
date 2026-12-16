@@ -22,7 +22,7 @@ type Stream interface {
 	ClaimAll(ctx context.Context) ([]redis.XMessage, error)                               // XAUTOCLAIM min-idle 0 from 0-0 until the cursor is 0-0; sorted by ID
 	OthersPending(ctx context.Context) (bool, error)                                      // XPENDING summary: another consumer holds entries (D2)
 	Read(ctx context.Context, count int64, block time.Duration) ([]redis.XMessage, error) // XREADGROUP … >
-	OwnPending(ctx context.Context, count int64) ([]redis.XMessage, error)                // XREADGROUP … 0: delivered to us, not acked
+	OwnPending(ctx context.Context, count int64) ([]redis.XMessage, error)                // XPENDING (us) + XRANGE: delivered to us, not acked; trimmed ones are acked
 	DeliveryCounts(ctx context.Context, ids []string) (map[string]int64, error)
 	Ack(ctx context.Context, ids []string) error
 	Trim(ctx context.Context) error                                        // XTRIM MINID ~ (smallest pending ID, else last acked + 1)
@@ -91,19 +91,8 @@ func (c *Consumer) OthersPending(ctx context.Context) (bool, error) {
 }
 
 func (c *Consumer) Read(ctx context.Context, count int64, block time.Duration) ([]redis.XMessage, error) {
-	return c.read(ctx, ">", count, block)
-}
-
-// OwnPending returns entries already delivered to this consumer but not acked, oldest first. A
-// blocking read whose reply is lost (the connection drops after Redis delivered) leaves entries
-// there that ">" never returns again.
-func (c *Consumer) OwnPending(ctx context.Context, count int64) ([]redis.XMessage, error) {
-	return c.read(ctx, "0", count, -1)
-}
-
-func (c *Consumer) read(ctx context.Context, from string, count int64, block time.Duration) ([]redis.XMessage, error) {
 	res, err := c.RDB.XReadGroup(ctx, &redis.XReadGroupArgs{
-		Group: c.Group, Consumer: c.Name, Streams: []string{c.Stream, from}, Count: count, Block: block,
+		Group: c.Group, Consumer: c.Name, Streams: []string{c.Stream, ">"}, Count: count, Block: block,
 	}).Result()
 	if errors.Is(err, redis.Nil) {
 		return nil, nil
@@ -114,6 +103,44 @@ func (c *Consumer) read(ctx context.Context, from string, count int64, block tim
 	var out []redis.XMessage
 	for _, s := range res {
 		out = append(out, s.Messages...)
+	}
+	return out, nil
+}
+
+// OwnPending returns up to count entries already delivered to this consumer but not acked, oldest
+// first. A blocking read whose reply is lost (the connection drops after Redis delivered) leaves
+// entries there that ">" never returns again. It reads them with XPENDING + XRANGE, not
+// XREADGROUP … 0, so a link that keeps failing does not raise their delivery counts towards the
+// dead letter. Entries trimmed from the stream meanwhile are acked, as there is nothing to process.
+func (c *Consumer) OwnPending(ctx context.Context, count int64) ([]redis.XMessage, error) {
+	p, err := c.RDB.XPendingExt(ctx, &redis.XPendingExtArgs{
+		Stream: c.Stream, Group: c.Group, Start: "-", End: "+", Count: count, Consumer: c.Name,
+	}).Result()
+	if err != nil {
+		return nil, fmt.Errorf("own pending: %w", err)
+	}
+	if len(p) == 0 {
+		return nil, nil
+	}
+	pipe := c.RDB.Pipeline()
+	cmds := make([]*redis.XMessageSliceCmd, len(p))
+	for i, e := range p {
+		cmds[i] = pipe.XRange(ctx, c.Stream, e.ID, e.ID)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, fmt.Errorf("own pending: %w", err)
+	}
+	var out []redis.XMessage
+	var gone []string
+	for i, cmd := range cmds {
+		if ms := cmd.Val(); len(ms) == 1 {
+			out = append(out, ms[0])
+		} else {
+			gone = append(gone, p[i].ID)
+		}
+	}
+	if err := c.Ack(ctx, gone); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
