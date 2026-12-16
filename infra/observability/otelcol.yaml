@@ -1,4 +1,6 @@
 # OpenTelemetry Collector on the VM (D40). Metrics: the services' OTLP plus host metrics.
+# Grafana Cloud maps the OTLP resource to Prometheus labels: service.name -> job,
+# service.instance.id -> instance (scheduler-a, evaluator-b, ...; set in docker-compose.prod.yml).
 # Logs: every container's json-file log, tagged with its compose service. All to Grafana Cloud.
 extensions:
   basicauth/grafana:

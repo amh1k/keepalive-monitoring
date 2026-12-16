@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
@@ -36,12 +37,34 @@ func Setup(ctx context.Context, service string) (shutdown func(context.Context) 
 	if err != nil {
 		return nil, fmt.Errorf("otlp metric exporter: %w", err)
 	}
+	res, err := Resource(ctx, service)
+	if err != nil {
+		return nil, err
+	}
 	mp := sdkmetric.NewMeterProvider(
-		sdkmetric.WithResource(resource.NewSchemaless(attribute.String("service.name", service))),
+		sdkmetric.WithResource(res),
 		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp, sdkmetric.WithInterval(ExportInterval))),
 	)
 	otel.SetMeterProvider(mp)
 	return mp.Shutdown, nil
+}
+
+// Resource describes this process: service.name = service and service.instance.id = the
+// hostname (a random UUID if that fails), so the replicas' series stay apart (job and instance
+// labels in Mimir). OTEL_RESOURCE_ATTRIBUTES and OTEL_SERVICE_NAME override both.
+func Resource(ctx context.Context, service string) (*resource.Resource, error) {
+	instance, err := os.Hostname()
+	if err != nil || instance == "" {
+		instance = uuid.NewString()
+	}
+	res, err := resource.New(ctx,
+		resource.WithAttributes(attribute.String("service.name", service), attribute.String("service.instance.id", instance)),
+		resource.WithFromEnv(), // after WithAttributes, so the environment wins
+	)
+	if err != nil {
+		return nil, fmt.Errorf("otel resource: %w", err)
+	}
+	return res, nil
 }
 
 // RegisterLeader registers the leader_status gauge: 1 while isLeader reports true, else 0.
