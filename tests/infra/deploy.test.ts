@@ -1,4 +1,10 @@
-import { mkdtempSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -15,7 +21,11 @@ function deployedRoot(): string {
 }
 
 function deploy(kaRoot: string, fail?: string) {
-  const env: NodeJS.ProcessEnv = { ...process.env, KA_ROOT: kaRoot, KA_DEPLOY_DRY_RUN: "1" };
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    KA_ROOT: kaRoot,
+    KA_DEPLOY_DRY_RUN: "1",
+  };
   if (fail) env.KA_DEPLOY_DRY_RUN_FAIL = fail;
   return exec("bash", [DEPLOY, "/tmp/rel", "sha-test"], { env });
 }
@@ -24,20 +34,38 @@ describe("deploy.sh", () => {
   it("deploy runs migrations before the API starts", async () => {
     const kaRoot = mkdtempSync(join(tmpdir(), "ka-deploy-"));
     const { stdout } = await deploy(kaRoot);
-    const compose = stdout.split("\n").filter((l) => l.startsWith("docker compose -p keepalive "));
-    const steps = ["pull", "up -d --wait db redis", "run --rm migrate", "run --rm db-roles", "up -d --wait --remove-orphans"];
-    expect(compose.map((l) => steps.find((s) => l.endsWith(` ${s}`)))).toEqual(steps);
+    const compose = stdout
+      .split("\n")
+      .filter((l) => l.startsWith("docker compose -p keepalive "));
+    const steps = [
+      "pull",
+      "up -d --wait db redis",
+      "run --rm migrate",
+      "run --rm db-roles",
+      "up -d --wait --remove-orphans",
+    ];
+    expect(compose.map((l) => steps.find((s) => l.endsWith(` ${s}`)))).toEqual(
+      steps,
+    );
     for (const l of compose) {
-      expect(l).toContain(`-f ${kaRoot}/current/infra/compose/docker-compose.prod.yml`);
-      expect(l).toContain(`--env-file ${kaRoot}/.env --env-file ${kaRoot}/release.env`);
+      expect(l).toContain(
+        `-f ${kaRoot}/current/infra/compose/docker-compose.prod.yml`,
+      );
+      expect(l).toContain(
+        `--env-file ${kaRoot}/.env --env-file ${kaRoot}/release.env`,
+      );
     }
-    expect(readFileSync(join(kaRoot, "release.env"), "utf8").trim()).toBe("KA_IMAGE_TAG=sha-test");
+    expect(readFileSync(join(kaRoot, "release.env"), "utf8").trim()).toBe(
+      "KA_IMAGE_TAG=sha-test",
+    );
   });
 
   it("a successful deploy switches the release", async () => {
     const kaRoot = deployedRoot();
     await deploy(kaRoot);
-    expect(readFileSync(join(kaRoot, "release.env"), "utf8").trim()).toBe("KA_IMAGE_TAG=sha-test");
+    expect(readFileSync(join(kaRoot, "release.env"), "utf8").trim()).toBe(
+      "KA_IMAGE_TAG=sha-test",
+    );
     expect(readlinkSync(join(kaRoot, "current"))).toBe("/tmp/rel");
   });
 
@@ -52,7 +80,9 @@ describe("deploy.sh", () => {
       (e: { code: number; stdout: string }) => e,
     );
     expect(err?.code).toBe(1);
-    expect(readFileSync(join(kaRoot, "release.env"), "utf8").trim()).toBe("KA_IMAGE_TAG=sha-old");
+    expect(readFileSync(join(kaRoot, "release.env"), "utf8").trim()).toBe(
+      "KA_IMAGE_TAG=sha-old",
+    );
     expect(readlinkSync(join(kaRoot, "current"))).toBe("/tmp/rel-old");
     const lines = err!.stdout.trim().split("\n");
     expect(lines.at(-1)!.endsWith(" up -d --wait --remove-orphans")).toBe(reUp);
