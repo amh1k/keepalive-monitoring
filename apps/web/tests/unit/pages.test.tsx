@@ -14,7 +14,7 @@ describe("pages", () => {
   it("login shows INVALID_CREDENTIALS on the form", async () => {
     server.use(...signedOut, http.post(url("/api/v2/auth/login"), () => apiError(401, "INVALID_CREDENTIALS", "Wrong")));
     const { router } = renderApp("/login?next=%2Fapp");
-    await userEvent.type(screen.getByLabelText("Email"), "ada@example.com");
+    await userEvent.type(await screen.findByLabelText("Email"), "ada@example.com");
     await userEvent.type(screen.getByLabelText("Password"), "wrong-password");
     await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The email or password is wrong.");
@@ -24,7 +24,7 @@ describe("pages", () => {
   it("login goes to next on success", async () => {
     server.use(...signedOut, http.post(url("/api/v2/auth/login"), () => HttpResponse.json({ user: member })));
     const { router } = renderApp("/login?next=%2Fapp%2Fmonitors%2Fx");
-    await userEvent.type(screen.getByLabelText("Email"), "ada@example.com");
+    await userEvent.type(await screen.findByLabelText("Email"), "ada@example.com");
     await userEvent.type(screen.getByLabelText("Password"), "a-password");
     await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/app/monitors/x"));
@@ -33,7 +33,7 @@ describe("pages", () => {
   it("register checks the password length before calling the API", async () => {
     server.use(...signedOut);
     renderApp("/register");
-    await userEvent.type(screen.getByLabelText("Email"), "ada@example.com");
+    await userEvent.type(await screen.findByLabelText("Email"), "ada@example.com");
     await userEvent.type(screen.getByLabelText("Password"), "short");
     await userEvent.click(screen.getByRole("button", { name: "Create account" }));
     expect(await screen.findByText("Use at least 8 characters")).toBeInTheDocument();

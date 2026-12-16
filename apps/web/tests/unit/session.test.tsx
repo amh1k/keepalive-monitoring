@@ -46,7 +46,7 @@ describe("session", () => {
     renderApp("/");
     const banner = await screen.findByRole("region", { name: "Guest account" });
     await userEvent.click(screen.getByRole("button", { name: "Save my monitors" }));
-    await userEvent.type(screen.getByLabelText("Email"), "Ada@Example.com");
+    await userEvent.type(await screen.findByLabelText("Email"), "Ada@Example.com");
     await userEvent.type(screen.getByLabelText("Password"), "correct horse");
     await userEvent.click(screen.getByRole("button", { name: "Save my monitors" }));
 
