@@ -143,12 +143,22 @@ func (s *Service) Lead(ctx context.Context) {
 	}
 
 	var bo backoff
+	recheck := false
 	for ctx.Err() == nil {
+		if recheck {
+			// A failed read may have been delivered with its reply lost: finish those entries
+			// before reading new ones, or they would stay pending until the next takeover.
+			if !s.drainOwnPending(ctx) {
+				return
+			}
+			recheck = false
+		}
 		msgs, err := s.stream.Read(ctx, s.cfg.BatchSize, s.cfg.Block)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
+			recheck = true
 			s.log.Warn("read failed, retrying", "err", err)
 			if strings.Contains(err.Error(), "NOGROUP") {
 				_ = s.stream.EnsureGroup(ctx)
@@ -171,6 +181,27 @@ func (s *Service) Lead(ctx context.Context) {
 			msgs = mergeByID(s.dropCrashLoopers(ctx, claimed), msgs)
 		}
 		s.process(ctx, msgs)
+	}
+}
+
+// drainOwnPending processes this consumer's delivered but unacked entries until none are left;
+// false when ctx is done.
+func (s *Service) drainOwnPending(ctx context.Context) bool {
+	for {
+		msgs, ok := retry(ctx, s.log, "own pending", func(ctx context.Context) ([]redis.XMessage, error) {
+			return s.stream.OwnPending(ctx, s.cfg.BatchSize)
+		})
+		if !ok {
+			return false
+		}
+		if len(msgs) == 0 {
+			return true
+		}
+		keep := s.dropCrashLoopers(ctx, msgs)
+		s.process(ctx, keep)
+		if ctx.Err() != nil {
+			return false
+		}
 	}
 }
 

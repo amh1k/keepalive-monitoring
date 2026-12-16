@@ -556,6 +556,44 @@ func TestRedisOutagePausesAndResumes(t *testing.T) {
 	}
 }
 
+// A read that Redis delivers but whose reply is lost (the connection drops in between) leaves the
+// entries pending for this consumer, where ">" never returns them. After the outage the evaluator
+// must finish them itself, not wait for the next takeover.
+func TestEntriesDeliveredDuringAnOutageAreNotStranded(t *testing.T) {
+	e := newEnv(t)
+	mon, _ := e.newMonitor(t, 2)
+	opts, err := redis.ParseURL(dbtest.RedisURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := dbtest.NewProxy(t, opts.Addr)
+	opts.Addr = proxy.Addr()
+	opts.DialTimeout = time.Second
+	viaProxy := redis.NewClient(opts)
+	t.Cleanup(func() { _ = viaProxy.Close() })
+	c := e.consumer("new")
+	c.RDB = viaProxy
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := NewService(Config{Block: 100 * time.Millisecond, Events: e.events}, &Store{Pool: e.pool}, c, viaProxy, log)
+	lead(t, s)
+	e.add(t, roundEntries(mon, sched(1), true)...)
+	e.waitClosed(t, mon, sched(1))
+
+	proxy.Cut()
+	time.Sleep(500 * time.Millisecond) // the evaluator's reads now fail
+	e.add(t, roundEntries(mon, sched(2), true)...)
+	// The lost reply: Redis delivers round 2 to "new" but the evaluator never sees it.
+	if _, err := e.rdb.XReadGroup(context.Background(), &redis.XReadGroupArgs{
+		Group: pipeline.EvaluatorsGroup, Consumer: "new", Streams: []string{e.stream, ">"}, Count: 10, Block: -1,
+	}).Result(); err != nil {
+		t.Fatal(err)
+	}
+	proxy.Restore()
+
+	e.waitClosed(t, mon, sched(2))
+	e.waitAcked(t)
+}
+
 // A vote whose entry names a different region set than the round's first entry (a
 // D8 re-send after the monitor's regions changed) is stored, and after a rebuild it is counted,
 // so closing the round violates rounds_counts on every attempt.

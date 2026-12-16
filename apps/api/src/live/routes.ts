@@ -10,9 +10,14 @@ export const MAX_UNSENT_BYTES = 256 * 1024;
 const MAX_MONITORS = 50;
 
 /** Writes to an SSE response, ending it instead when the client has fallen too far behind. */
-export function sseWriter(res: Pick<Response, "write" | "end" | "writableLength" | "destroyed">, limit = MAX_UNSENT_BYTES) {
+export function sseWriter(
+  res: Pick<Response, "write" | "end" | "writableLength" | "destroyed" | "writableEnded">,
+  limit = MAX_UNSENT_BYTES,
+) {
   return (chunk: string) => {
-    if (res.destroyed) return;
+    // After end() the response stays undestroyed until it closes; a write then would emit an
+    // unhandled ERR_STREAM_WRITE_AFTER_END.
+    if (res.destroyed || res.writableEnded) return;
     if (res.writableLength > limit) {
       res.end();
       return;
