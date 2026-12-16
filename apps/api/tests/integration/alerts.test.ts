@@ -33,14 +33,17 @@ describeDb("alerts", () => {
     await sub.subscribe(OUTBOX_EVENTS);
     sub.on("message", (_c, m) => got.push(m));
     try {
-      const res = await s.c.post(`/api/v2/channels/${ch}/test`).set("Cookie", s.cookie);
+      // Other test files publish on the same channel: count only the nudges in this request's trace.
+      const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+      const res = await s.c.post(`/api/v2/channels/${ch}/test`).set("Cookie", s.cookie)
+        .set("traceparent", `00-${traceId}-00f067aa0ba902b7-01`);
       expect(res.status).toBe(202);
       const { rows: [r] } = await ownerDb().query("SELECT * FROM outbox WHERE id = $1", [res.body.alertId]);
       expect(r).toMatchObject({ status: "PENDING", event_type: "TEST", user_id: s.id, channel_id: ch });
       expect(r.idempotency_key).toMatch(/^test:[0-9a-f-]{36}$/);
       expect(r.payload).toEqual({ v: 1, event: "TEST", kind: "test", channelName: "D" });
       await new Promise((ok) => setTimeout(ok, 200));
-      expect(got).toHaveLength(1);
+      expect(got.filter((m) => m.includes(traceId))).toHaveLength(1);
       const alert = await s.c.get(`/api/v2/alerts/${res.body.alertId}`).set("Cookie", s.cookie);
       expect(alert.body.alert).toMatchObject({ id: res.body.alertId, channelId: ch, event: "TEST", status: "PENDING" });
     } finally {
