@@ -41,7 +41,10 @@ async function checkConfig(deps: Deps, type: ChannelType, config: ChannelConfig)
     throw new HttpError(400, "UNOFFICIAL_HOST", "Use a Slack incoming-webhook URL from hooks.slack.com");
   }
   if (type === "WEBHOOK") {
-    if (new URL(config.url!).protocol !== "https:") {
+    // Plain http only with the dev/test allow list (refused in production), as the notifier: the local
+    // stack's receiver (hooksink) has no certificate.
+    const protocol = new URL(config.url!).protocol;
+    if (protocol !== "https:" && !(protocol === "http:" && deps.config.ssrfAllow)) {
       const message = "Webhook URLs must use https";
       throw new HttpError(400, "VALIDATION_FAILED", message, [{ path: ["config", "url"], message }]);
     }
