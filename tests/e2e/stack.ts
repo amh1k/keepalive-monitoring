@@ -52,6 +52,8 @@ export async function apiJson<T = any>(path: string, init: RequestInit & { json?
 
 const pool = new pg.Pool({ connectionString: DB_URL, max: 2 });
 export const closeDb = () => pool.end();
+/** A query as the database owner, for assertions. */
+export const query = <T extends pg.QueryResultRow = any>(sql: string, params: unknown[] = []) => pool.query<T>(sql, params);
 
 /** Deletes a user the test signed up; the rest cascades except rounds and check_results. */
 export async function deleteUser(userId: string): Promise<void> {
@@ -84,7 +86,10 @@ function repoRoot(): string {
 
 /** Runs `docker compose -f infra/compose/docker-compose.dev.yml …` from the repo root. */
 export async function compose(...args: string[]): Promise<string> {
-  const { stdout } = await promisify(execFile)("docker", ["compose", "-f", COMPOSE_FILE, ...args], {
+  // KA_E2E_COMPOSE_FILES: extra compose files (comma-separated), e.g. port overrides for a second stack;
+  // COMPOSE_PROJECT_NAME picks the project as usual.
+  const extra = (process.env.KA_E2E_COMPOSE_FILES ?? "").split(",").filter(Boolean).flatMap((f) => ["-f", f]);
+  const { stdout } = await promisify(execFile)("docker", ["compose", "-f", COMPOSE_FILE, ...extra, ...args], {
     cwd: repoRoot(),
   });
   return stdout;

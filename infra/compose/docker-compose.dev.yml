@@ -109,7 +109,7 @@ services:
       KA_PROBE_SECRETS: fra=dev-probe-secret-fra-0123456789abcdef,iad=dev-probe-secret-iad-0123456789abcdef,sin=dev-probe-secret-sin-0123456789abcdef
       KA_TICK: 5s
       KA_PROBE_CONCURRENCY: "5"
-      KA_POLITENESS_EXEMPT_HOSTS: chaos-target
+      KA_POLITENESS_EXEMPT_HOSTS: chaos # the demo target, as the probes address it
     depends_on:
       db: { condition: service_healthy }
       redis: { condition: service_healthy }
