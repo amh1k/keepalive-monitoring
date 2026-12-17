@@ -2,12 +2,14 @@ package evaluator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -666,5 +668,93 @@ func TestForeignRegionVoteDoesNotPoisonARebuild(t *testing.T) {
 	t.Logf("dead-lettered=%d earlyClosed=%v otherMonitorClosed=%v", dead, earlyClosed, otherClosed)
 	if dead > 0 || !earlyClosed || !otherClosed {
 		t.Fatalf("pipeline poisoned: %d entries dead-lettered, early round closed=%v, other monitor's round closed=%v", dead, earlyClosed, otherClosed)
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  []byte
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.b = append(l.b, p...)
+	return len(p), nil
+}
+
+// lines returns the JSON log lines with this message.
+func (l *lockedBuffer) lines(t *testing.T, msg string) []map[string]any {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []map[string]any
+	for _, raw := range strings.Split(strings.TrimSpace(string(l.b)), "\n") {
+		if raw == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["msg"] == msg {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func TestVerdictChangeIsLoggedWithTraceID(t *testing.T) {
+	e := newEnv(t)
+	mon, _ := e.newMonitor(t, 1)
+	cfg, err := pgx.ParseConfig(dbtest.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := dbtest.NewProxy(t, fmt.Sprintf("%s:%d", cfg.Host, cfg.Port))
+	var buf lockedBuffer
+	s := NewService(Config{Block: 100 * time.Millisecond, Events: e.events}, &Store{Pool: poolVia(t, proxy.Addr())},
+		e.consumer("new"), e.rdb, slog.New(slog.NewJSONHandler(&buf, nil)))
+	lead(t, s)
+	e.add(t, roundEntries(mon, sched(1), true)...)
+	e.waitClosed(t, mon, sched(1))
+	e.waitAcked(t)
+
+	proxy.Cut()
+	var lastTP string
+	for _, en := range roundEntries(mon, sched(2), false) {
+		lastTP = pipeline.NewTraceparent()
+		fields, err := pipeline.Encode(en, lastTP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.rdb.XAdd(context.Background(), &redis.XAddArgs{Stream: e.stream, Values: fields}).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "entries read", func() bool { return e.pending(t) > 0 })
+	time.Sleep(time.Second) // failed attempts meanwhile
+	downLines := func() []map[string]any {
+		var out []map[string]any
+		for _, l := range buf.lines(t, "verdict changed") {
+			if l["to"] == "DOWN" {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	if n := len(downLines()); n != 0 {
+		t.Fatalf("%d verdict changed lines before the commit", n)
+	}
+	proxy.Restore()
+	e.waitClosed(t, mon, sched(2))
+	waitFor(t, "verdict changed line", func() bool { return len(downLines()) > 0 })
+	ls := downLines()
+	if len(ls) != 1 {
+		t.Fatalf("%d verdict changed lines", len(ls))
+	}
+	l := ls[0]
+	if l["monitor_id"] != mon || l["from"] != "UP" || l["trace_id"] != pipeline.TraceID(lastTP) {
+		t.Fatalf("verdict changed line %v (want trace_id %s)", l, pipeline.TraceID(lastTP))
 	}
 }

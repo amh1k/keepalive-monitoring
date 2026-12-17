@@ -1,0 +1,96 @@
+package scheduler
+
+import (
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
+)
+
+// hostIdle is how long a host's bucket is kept without a request. A full bucket refills in at most
+// burst seconds, so after this long a forgotten bucket and a new one behave the same.
+const hostIdle = 10 * time.Minute
+
+// HostOf is target's lowercased hostname, without port or trailing dot; "" if unparsable.
+func HostOf(target string) string {
+	u, err := url.Parse(target)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+}
+
+type bucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// HostLimiter is a token bucket per (region, host) (D31). It is safe for concurrent use.
+type HostLimiter struct {
+	mu        sync.Mutex
+	rate      float64
+	burst     float64
+	buckets   map[[2]string]*bucket
+	lastSweep time.Time
+}
+
+// NewHostLimiter allows perSecond requests per (region, host) on average, with bursts of burst.
+func NewHostLimiter(perSecond float64, burst int) *HostLimiter {
+	return &HostLimiter{rate: perSecond, burst: float64(max(burst, 1)), buckets: map[[2]string]*bucket{}}
+}
+
+// Allow takes one token from (region, host)'s bucket if it has one. Buckets idle for 10 minutes are
+// dropped.
+func (l *HostLimiter) Allow(region, host string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lastSweep.IsZero() {
+		l.lastSweep = now
+	}
+	if now.Sub(l.lastSweep) >= time.Minute {
+		for k, b := range l.buckets {
+			if now.Sub(b.last) >= hostIdle {
+				delete(l.buckets, k)
+			}
+		}
+		l.lastSweep = now
+	}
+	k := [2]string{region, host}
+	b, ok := l.buckets[k]
+	if !ok {
+		b = &bucket{tokens: l.burst, last: now}
+		l.buckets[k] = b
+	} else if el := now.Sub(b.last); el > 0 {
+		b.tokens = min(l.burst, b.tokens+el.Seconds()*l.rate)
+		b.last = now
+	}
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+// dedupe groups one region's checks by proto.MarshalOptions{Deterministic: true} bytes of the spec.
+// unique[i] stands for rounds members[i]; first-occurrence order is kept.
+func dedupe(checks []*kapb.CheckRequest, rounds []*Round) (unique []*kapb.CheckRequest, members [][]*Round) {
+	opts := proto.MarshalOptions{Deterministic: true}
+	seen := make(map[string]int, len(checks))
+	for i, c := range checks {
+		b, err := opts.Marshal(c.GetSpec())
+		if err == nil {
+			if j, ok := seen[string(b)]; ok {
+				members[j] = append(members[j], rounds[i])
+				continue
+			}
+			seen[string(b)] = len(unique)
+		}
+		unique = append(unique, c)
+		members = append(members, []*Round{rounds[i]})
+	}
+	return unique, members
+}

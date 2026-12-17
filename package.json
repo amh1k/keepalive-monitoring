@@ -13,14 +13,20 @@
     "infra:reset": "docker compose -f infra/compose/docker-compose.dev.yml down -v",
     "dev:stack": "npm run infra:up && docker compose -f infra/compose/docker-compose.dev.yml --profile stack up -d --build --wait api scheduler-a scheduler-b evaluator-a evaluator-b probe-fra probe-iad probe-sin target",
     "dev:stack:down": "docker compose -f infra/compose/docker-compose.dev.yml --profile stack rm --stop --force api scheduler-a scheduler-b evaluator-a evaluator-b probe-fra probe-iad probe-sin target",
+    "dev:telemetry": "npm run infra:up && docker compose -f infra/compose/docker-compose.dev.yml -f infra/compose/docker-compose.telemetry.yml --profile stack up -d --build --wait api scheduler-a scheduler-b evaluator-a evaluator-b probe-fra probe-iad probe-sin target otel-collector prometheus grafana",
+    "dev:telemetry:down": "docker compose -f infra/compose/docker-compose.dev.yml -f infra/compose/docker-compose.telemetry.yml --profile stack rm --stop --force otel-collector prometheus grafana",
     "test:go": "KA_TEST_DATABASE_URL=${KA_TEST_DATABASE_URL:-postgres://postgres:postgres@localhost:5433/keepalive?sslmode=disable} KA_TEST_REDIS_URL=${KA_TEST_REDIS_URL:-redis://localhost:6379/0} go test ./...",
     "proto": "buf lint && buf generate",
-    "test:e2e": "vitest run --config tests/e2e/vitest.config.ts"
+    "test:e2e": "vitest run --config tests/e2e/vitest.config.ts",
+    "test:infra": "vitest run --config tests/infra/vitest.config.ts",
+    "test:browser": "playwright test -c tests/browser/playwright.config.ts"
   },
   "devDependencies": {
     "@bufbuild/buf": "^1.76.0",
+    "@playwright/test": "1.66.0",
     "@types/pg": "^8.23.1",
     "pg": "^8.23.1",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "yaml": "^2.9.1"
   }
 }

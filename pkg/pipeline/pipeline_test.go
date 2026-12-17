@@ -46,3 +46,26 @@ func TestPipelineRoundTrip(t *testing.T) {
 		t.Fatal("LiveChannel")
 	}
 }
+
+func TestTraceID(t *testing.T) {
+	const id = "4bf92f3577b34da6a3ce929d0e0e4736"
+	valid := "00-" + id + "-00f067aa0ba902b7-01"
+	if got := TraceID(valid); got != id || !ValidTraceparent(valid) {
+		t.Fatalf("TraceID(%q) = %q", valid, got)
+	}
+	if tp := NewTraceparent(); TraceID(tp) != tp[3:35] {
+		t.Fatalf("NewTraceparent %q is not valid", tp)
+	}
+	for _, bad := range []string{
+		"",
+		"00-4BF92F3577B34DA6A3CE929D0E0E4736-00F067AA0BA902B7-01",
+		"00-4bf92f3577b34da6-00f067aa0ba902b7-01",
+		"00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+		"00-" + id + "-0000000000000000-01",
+		"zz-" + id + "-00f067aa0ba902b7-01",
+	} {
+		if got := TraceID(bad); got != "" || ValidTraceparent(bad) {
+			t.Errorf("TraceID(%q) = %q, want \"\"", bad, got)
+		}
+	}
+}

@@ -8,9 +8,10 @@ on:
   push:
     branches: [v2, main]
 
+# A push to v2 is never cancelled by a newer one: its run may hold a deploy in progress.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/v2') }}
 
 permissions:
   contents: read
@@ -80,9 +81,11 @@ jobs:
         run: npm run test:unit -w @keepalive/api
       - name: API integration tests
         run: npm run test:integration -w @keepalive/api
-      - name: Web build
-        run: npm run build -w @keepalive/web
-      # No web lint yet: the existing frontend has 16 lint errors (unchanged since the monorepo move).
+      - name: "Web: type check, unit tests, build"
+        run: |
+          npm run typecheck -w @keepalive/web
+          npm test -w @keepalive/web
+          npm run build -w @keepalive/web
 
   go:
     runs-on: ubuntu-24.04
@@ -150,6 +153,7 @@ jobs:
       - name: Lint and regenerate
         run: npm run proto
       - name: Generated code matches the .proto files
+        # The whole tree: pkg/kapb, apps/api/src/gen and apps/web/src/gen.
         run: |
           if [ -n "$(git status --porcelain)" ]; then
             git status --porcelain
@@ -182,6 +186,69 @@ jobs:
       - name: Start the local stack
         run: npm run dev:stack
       - run: npm run test:e2e
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build -w @keepalive/web
+      - run: npm run test:browser
+      - name: Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: playwright-report
+          path: playwright-report/
+          if-no-files-found: ignore
       - name: Stack logs
         if: failure()
         run: docker compose -f infra/compose/docker-compose.dev.yml --profile stack logs --no-color
+
+  infra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: shellcheck
+        run: shellcheck infra/bootstrap/*.sh infra/backup/*.sh infra/aws/*.sh
+      - name: Dev database for the backup test
+        run: npm run infra:up
+      - name: Compose, Caddy, collector, deploy and backup checks
+        run: npm run test:infra
+        env:
+          KA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5433/keepalive
+          KA_REQUIRE_DB: "1"
+      - name: promtool check rules
+        run: docker run --rm -v "$PWD/infra/observability:/w" --entrypoint promtool prom/prometheus:v3.17.0 check rules /w/alerts.yaml
+      - name: promtool test rules
+        run: docker run --rm -v "$PWD/infra/observability:/w" --entrypoint promtool prom/prometheus:v3.17.0 test rules /w/alerts.test.yaml
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+      - uses: opentofu/setup-opentofu@v2.0.2
+        with:
+          tofu_version: 1.13.11
+          tofu_wrapper: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: OpenTofu fmt, validate and tests (mock providers, no AWS)
+        run: infra/aws/test.sh
+      - name: Build the probe zip
+        run: |
+          infra/aws/build-probe.sh "ci-${GITHUB_SHA::12}"
+          unzip -l dist/probe.zip | grep -q ' bootstrap$'
+          file dist/probe/bootstrap | grep -q 'ARM aarch64'
+
+  # Production deploy (deploy.yml) after every job above passes for a push to v2. Never on PRs.
+  deploy:
+    needs: [node, go, proto, e2e, infra]
+    if: >-
+      !cancelled() && !failure() &&
+      github.event_name == 'push' && github.ref == 'refs/heads/v2'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit

@@ -18,6 +18,7 @@ import (
 	"github.com/amh1k/keepalive-monitoring/pkg/dbtest"
 	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
 	"github.com/amh1k/keepalive-monitoring/pkg/leader"
+	"github.com/amh1k/keepalive-monitoring/pkg/pipeline"
 )
 
 const schedulerRole = "ka_scheduler"
@@ -413,4 +414,19 @@ func TestDatabaseOutageStopsAndResumesDispatch(t *testing.T) {
 	restored := time.Now()
 	eventually(t, cfg.Tick+5*time.Second+time.Second, "dispatch to resume", func() bool { return len(f.entries(ids...)) > n })
 	t.Logf("resumed %s after the restore", time.Since(restored).Round(time.Millisecond))
+}
+
+func TestFastLaneKeepsTheEventsTraceparent(t *testing.T) {
+	r := &leaderRun{Service: NewService(Config{}, nil, nil, nil, nil), ctx: context.Background(), schedule: NewSchedule()}
+	m := Monitor{ID: newUUID(), Type: "HTTP", Target: "https://example.com", Method: "GET", TimeoutMs: 2000, IntervalS: 60, Regions: testRegions}
+	tp := pipeline.NewTraceparent()
+	rd, ok := r.fastLaneRound(m, &kapb.MonitorEvent{MonitorId: m.ID, Op: kapb.MonitorEvent_OP_CREATED, Traceparent: tp}, time.Now())
+	if !ok || rd.Traceparent != tp {
+		t.Fatalf("fast-lane traceparent %q, want %q", rd.Traceparent, tp)
+	}
+	bad := "00-ABC-01"
+	rd, ok = r.fastLaneRound(m, &kapb.MonitorEvent{MonitorId: m.ID, Op: kapb.MonitorEvent_OP_CREATED, Traceparent: bad}, time.Now())
+	if !ok || rd.Traceparent == bad || !pipeline.ValidTraceparent(rd.Traceparent) {
+		t.Fatalf("invalid traceparent kept or not replaced: %q", rd.Traceparent)
+	}
 }

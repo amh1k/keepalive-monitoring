@@ -1,0 +1,248 @@
+# promtool unit tests for alerts.yaml (M3 plan, Task 10). Run:
+#   promtool test rules infra/observability/alerts.test.yaml
+rule_files:
+  - alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # LeaderMissing fires when no scheduler leads
+  - interval: 1m
+    input_series:
+      - series: 'leader_status{job="scheduler",instance="a"}'
+        values: '0x3'
+      - series: 'leader_status{job="scheduler",instance="b"}'
+        values: '0x3'
+      - series: 'leader_status{job="evaluator",instance="a"}'
+        values: '1x3'
+      - series: 'leader_status{job="evaluator",instance="b"}'
+        values: '0x3'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LeaderMissing
+        exp_alerts:
+          - exp_labels: { severity: page, job: scheduler }
+            exp_annotations: { summary: "No scheduler leader for 1 min" }
+  - interval: 1m
+    input_series:
+      - series: 'leader_status{job="scheduler",instance="a"}'
+        values: '1x3'
+      - series: 'leader_status{job="scheduler",instance="b"}'
+        values: '0x3'
+      - series: 'leader_status{job="evaluator",instance="a"}'
+        values: '1x3'
+      - series: 'leader_status{job="evaluator",instance="b"}'
+        values: '0x3'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LeaderMissing
+        exp_alerts: []
+
+  # LeaderMissing fires when the metric is gone
+  - interval: 1m
+    input_series:
+      - series: 'leader_status{job="scheduler",instance="a"}'
+        values: '1x3'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LeaderMissing
+        exp_alerts:
+          - exp_labels: { severity: page, job: evaluator }
+            exp_annotations: { summary: "No evaluator leader for 1 min" }
+
+  # LeaderMissing fires when both evaluators are standbys
+  - interval: 1m
+    input_series:
+      - series: 'leader_status{job="scheduler",instance="scheduler-a"}'
+        values: '0x3'
+      - series: 'leader_status{job="scheduler",instance="scheduler-b"}'
+        values: '1x3'
+      - series: 'leader_status{job="evaluator",instance="evaluator-a"}'
+        values: '0x3'
+      - series: 'leader_status{job="evaluator",instance="evaluator-b"}'
+        values: '0x3'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LeaderMissing
+        exp_alerts:
+          - exp_labels: { severity: page, job: evaluator }
+            exp_annotations: { summary: "No evaluator leader for 1 min" }
+
+  # ResultsStreamLag
+  - interval: 1m
+    input_series:
+      - series: 'results_stream_lag_seconds{job="evaluator"}'
+        values: '30x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ResultsStreamLag
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'results_stream_lag_seconds{job="evaluator"}'
+        values: '120x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ResultsStreamLag
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "The evaluator is over 60 s behind the results stream" }
+
+  # StreamBudgetHalf
+  - interval: 1m
+    input_series:
+      - series: 'results_stream_entries{job="evaluator"}'
+        values: '450000x6'
+      - series: 'results_stream_oldest_age_seconds{job="evaluator"}'
+        values: '600x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: StreamBudgetHalf
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "The results stream has used half its length or age budget" }
+  - interval: 1m
+    input_series:
+      - series: 'results_stream_entries{job="evaluator"}'
+        values: '300000x6'
+      - series: 'results_stream_oldest_age_seconds{job="evaluator"}'
+        values: '3600x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: StreamBudgetHalf
+        exp_alerts: []
+
+  # ProbeRegionUnavailable fires at 60 % unavailable calls
+  - interval: 1m
+    input_series:
+      - series: 'probe_batch_duration_ms_count{region="fra",outcome="ok"}'
+        values: '0+4x10'
+      - series: 'probe_batch_duration_ms_count{region="fra",outcome="unavailable"}'
+        values: '0+6x10'
+      - series: 'probe_batch_duration_ms_count{region="iad",outcome="ok"}'
+        values: '0+9x10'
+      - series: 'probe_batch_duration_ms_count{region="iad",outcome="unavailable"}'
+        values: '0+1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ProbeRegionUnavailable
+        exp_alerts:
+          - exp_labels: { severity: page, region: fra }
+            exp_annotations: { summary: "More than half the probe calls to fra are unavailable" }
+
+  # ProbeRegionUnavailable with two schedulers: the leader moved from a to b mid-window, so each
+  # instance has its own counters; the ratio is per region across both, and iad stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-a",region="fra",outcome="ok"}'
+        values: '0+2x10'
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-a",region="fra",outcome="unavailable"}'
+        values: '0+3x10'
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-b",region="fra",outcome="ok"}'
+        values: '0+2x10'
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-b",region="fra",outcome="unavailable"}'
+        values: '0+3x10'
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-a",region="iad",outcome="ok"}'
+        values: '0+5x10'
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-b",region="iad",outcome="ok"}'
+        values: '0+4x10'
+      - series: 'probe_batch_duration_ms_count{job="scheduler",instance="scheduler-b",region="iad",outcome="unavailable"}'
+        values: '0+1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ProbeRegionUnavailable
+        exp_alerts:
+          - exp_labels: { severity: page, region: fra }
+            exp_annotations: { summary: "More than half the probe calls to fra are unavailable" }
+
+  # AllProbesUnhealthy
+  - interval: 1m
+    input_series:
+      - series: 'probe_health{region="fra"}'
+        values: '0x3'
+      - series: 'probe_health{region="iad"}'
+        values: '0x3'
+      - series: 'probe_health{region="sin"}'
+        values: '0x3'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AllProbesUnhealthy
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "Every probe region is unhealthy" }
+  - interval: 1m
+    input_series:
+      - series: 'probe_health{region="fra"}'
+        values: '0x3'
+      - series: 'probe_health{region="iad"}'
+        values: '1x3'
+      - series: 'probe_health{region="sin"}'
+        values: '0x3'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AllProbesUnhealthy
+        exp_alerts: []
+
+  # ResultsDropped
+  - interval: 1m
+    input_series:
+      - series: 'results_dropped_total{job="evaluator"}'
+        values: '0 5 5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ResultsDropped
+        exp_alerts:
+          - exp_labels: { severity: page, job: evaluator }
+            exp_annotations: { summary: "Probe results were dropped" }
+
+  # DiskAlmostFull
+  - interval: 1m
+    input_series:
+      - series: 'system_filesystem_utilization_ratio{mountpoint="/"}'
+        values: '0.85x11'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: DiskAlmostFull
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "The VM's root filesystem is over 80 % full" }
+  - interval: 1m
+    input_series:
+      - series: 'system_filesystem_utilization_ratio{mountpoint="/"}'
+        values: '0.75x11'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: DiskAlmostFull
+        exp_alerts: []
+
+  # BackupFailed: the last sample 27 h ago
+  - interval: 1h
+    input_series:
+      - series: 'backup_last_success_timestamp_seconds'
+        values: '0'
+    alert_rule_test:
+      - eval_time: 27h
+        alertname: BackupFailed
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "No successful backup for over 26 h" }
+  # BackupFailed: the last sample 2 h ago
+  - interval: 1h
+    input_series:
+      - series: 'backup_last_success_timestamp_seconds'
+        values: '0+3600x25'
+    alert_rule_test:
+      - eval_time: 27h
+        alertname: BackupFailed
+        exp_alerts: []
+  # BackupFailed: never any sample
+  - interval: 1m
+    input_series:
+      - series: 'leader_status{job="scheduler"}'
+        values: '1x3'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: BackupFailed
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "No successful backup for over 26 h" }

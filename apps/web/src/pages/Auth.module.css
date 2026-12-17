@@ -1,0 +1,40 @@
+/* Sign in and create account: one exhibit-style panel on the night background. */
+.page {
+  display: grid;
+  gap: 24px;
+  width: min(440px, 100% - 32px);
+  margin: 72px auto 120px;
+}
+
+.page h1 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: var(--display-weight);
+  letter-spacing: var(--display-track);
+  line-height: var(--display-lh);
+  font-size: clamp(36px, 5vw, 52px);
+}
+
+.panel {
+  padding: 24px;
+}
+
+.panel form {
+  max-width: none;
+}
+
+.alt {
+  margin: 0;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+@media (max-width: 640px) {
+  .page {
+    margin: 48px auto 80px;
+  }
+
+  .panel {
+    padding: 18px;
+  }
+}

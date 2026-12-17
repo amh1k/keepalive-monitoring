@@ -763,6 +763,7 @@ CREATE INDEX status_page_monitors_monitor_idx ON status_page_monitors (monitor_i
 - `regions` is an array instead of a join table: the scheduler loads each monitor in one row, and there are only a handful of regions. Arrays can't have foreign keys, so the API validates codes against `regions`, and a region is disabled rather than deleted.
 - The **position** constraint is `DEFERRABLE`, so reordering a status page (swapping two positions) works in one transaction.
 - No index on `tags`: users have at most 20 monitors, so tag filtering happens in memory.
+- **When `probes` is written (M3 D33):** only the scheduler leader writes it. Successful calls are coalesced per `probe_id` (`aws:<AWS region>`) and upserted every 5 s, plus once more when leadership ends: `version`, `health` and `last_batch_at` come from the newest batch, and `last_cold_start_at` is set only by a batch that was a cold start (otherwise the old value is kept). Failed or skipped calls don't touch the row: the probe didn't answer, so there is no version or health to record. A failed flush keeps its rows for the next one.
 
 ### 4.4 Evaluation and time series
 
@@ -1040,6 +1041,7 @@ CREATE INDEX system_events_at_idx ON system_events (at DESC);
 - `incidents.user_id` duplicates `monitors.user_id` on purpose. The composite foreign key keeps it correct, and it makes "my open incidents" a single index lookup.
 - `incident_events.data` holds kind-specific details: the region set for `REGIONS_CHANGED`, the channel and HTTP status for `ALERT_DELIVERED`, `{status, body}` for a public `STATUS_UPDATE` shown on status pages.
 - Incident groups are per user. Cross-user patterns (a whole region failing) are fleet problems and go to `system_events` instead, so no user ever sees another user's data.
+- **Scheduler `system_events` (M3 D33):** the scheduler leader writes a row only when a region **changes** state, never once per batch. `PROBE_UNHEALTHY`: a batch came back with failing canaries. `PROBE_UNAVAILABLE`: the call failed (error, timeout, non-200), **not** a check skipped by the per-host or per-region limits (spec 6.7). Returning to healthy writes nothing. `data` is `{"probe_id": ..., "detail": ...}`; `probe_id` is the region's last known probe and is left out if none was ever seen. Rows are written with the 5 s `probes` flush. State is held in memory, so a new leader may write one repeat event for a region that is still bad.
 
 ### 4.6 Notifications and the outbox
 
@@ -1489,6 +1491,23 @@ SELECT add_job('ka_housekeeping', INTERVAL '10 minutes');
 Because time-series rows have no foreign keys, deleting a guest or a monitor never touches millions of `check_results` rows. Those rows are invisible (every read goes through `monitors` and filters by `user_id`) and leave with their chunk.
 
 Backups (spec section 12): nightly `pg_dump` to Cloudflare R2. TimescaleDB needs `timescaledb_pre_restore()` / `timescaledb_post_restore()` around a restore, and the restore must be tested, not assumed.
+
+**As built (M3, D44):**
+
+- **Schedule:** the systemd timer `keepalive-backup.timer` (installed by `bootstrap.sh`) runs the one-shot compose service `backup` at 03:17 UTC (`Persistent=true`, so a run missed while the VM was off happens at boot).
+- **Dump:** `infra/backup/backup.sh` runs `pg_dump -Fc` as `postgres` and checks the file with `pg_restore --list`.
+- **Upload:** rclone copies it to R2 as `pg/keepalive-<YYYYMMDDTHHMMSSZ>.dump`.
+- **Retention:** the 14 newest `keepalive-*.dump` files are kept. Pruning runs only after a successful upload; a failed dump or upload exits non-zero and deletes nothing.
+- **Signal:** success pushes the gauge `backup_last_success_timestamp_seconds` to the collector; the `BackupFailed` alert watches it.
+- **Restore check:** `infra/backup/restore-check.sh <dump>` restores into a throwaway `timescale/timescaledb-ha:pg16` container and prints row counts for `users`, `monitors`, `rounds`, `check_results` and `monitor_state`. CI runs it on every push against the dev database (`tests/infra/backup.test.ts`); run it once by hand at go-live. Monthly automation against R2 waits for January.
+
+**Restoring for real** follows the same steps as `restore-check.sh`, against the new database:
+
+1. Download the dump: `rclone copyto r2:keepalive-backups/pg/<file> ./<file>` (or from the R2 dashboard).
+2. `CREATE DATABASE keepalive;` then, in it, `CREATE EXTENSION IF NOT EXISTS timescaledb; SELECT timescaledb_pre_restore();`
+3. `pg_restore --no-owner --no-privileges -U postgres -d keepalive <file>`
+4. `SELECT timescaledb_post_restore();`
+5. Compare the row counts with what you expect, then run `deploy.sh` (it re-creates the per-service logins with `db-roles`).
 
 ---
 

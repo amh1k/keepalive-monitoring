@@ -22,6 +22,7 @@ type PublisherConfig struct {
 	MaxAge         time.Duration // default 12 h: the oldest entry's age
 	BufferMax      int           // default 10,000
 	WatermarkEvery time.Duration // default 1 s
+	OnDrop         func(n int)   // called with the number of results dropped by the buffer cap
 }
 
 func (c PublisherConfig) withDefaults() PublisherConfig {
@@ -118,6 +119,9 @@ func (p *Publisher) flush(ctx context.Context) {
 	if over := len(p.buffer) - p.cfg.BufferMax; over > 0 {
 		p.buffer = append([]Outgoing(nil), p.buffer[over:]...)
 		p.dropped.Add(int64(over))
+		if p.cfg.OnDrop != nil {
+			p.cfg.OnDrop(over)
+		}
 		p.log.Warn("result buffer full: dropped the oldest results", "dropped", over, "dropped_total", p.Dropped())
 	}
 	if p.isOverBudget(ctx) {

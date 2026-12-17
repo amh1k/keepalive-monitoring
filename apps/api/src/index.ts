@@ -3,6 +3,7 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { createPrisma } from "./lib/db.js";
 import { createLogger } from "./lib/log.js";
+import { setupMetrics } from "./lib/metrics.js";
 import { createRedis, createSubscriber } from "./lib/redis.js";
 
 const log = createLogger({ service: "api" });
@@ -14,6 +15,7 @@ for (const [name, conn] of [["redis", redis], ["subscriber", subscriber]] as con
   conn.on("error", (err) => log.warn("redis connection error", { conn: name, err: err.message }));
 }
 
+const telemetry = setupMetrics(process.env);
 const server = createApp({ config, prisma, redis, subscriber, log }).listen(config.port, () => {
   log.info("api listening", { port: config.port });
 });
@@ -25,7 +27,7 @@ async function shutdown(signal: string) {
   log.info("shutting down", { signal });
   server.close();
   server.closeAllConnections();
-  await Promise.allSettled([prisma.$disconnect(), redis.quit(), subscriber.quit()]);
+  await Promise.allSettled([telemetry.shutdown(), prisma.$disconnect(), redis.quit(), subscriber.quit()]);
   process.exit(0);
 }
 process.on("SIGTERM", () => void shutdown("SIGTERM"));

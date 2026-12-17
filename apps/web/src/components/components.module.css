@@ -1,0 +1,210 @@
+.muted {
+  color: var(--muted);
+  margin: 0;
+}
+
+.badge {
+  display: inline-block;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.badge[data-verdict="UP"] {
+  color: var(--ok);
+  border-color: currentColor;
+}
+
+.badge[data-verdict="DEGRADED"] {
+  color: var(--warn);
+  background: var(--warn-bg);
+  border-color: currentColor;
+}
+
+.badge[data-verdict="DOWN"] {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: currentColor;
+}
+
+.chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.chip {
+  display: inline-flex;
+  gap: 0.375rem;
+  align-items: baseline;
+  font-size: 0.8125rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chip[data-state="up"] {
+  color: var(--ok);
+}
+
+.chip[data-state="down"] {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.code {
+  font-weight: 600;
+  text-transform: uppercase;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.waterfall {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.swatch {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 2px;
+  vertical-align: -0.0625rem;
+}
+
+.wfRow {
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: center;
+  font-size: 0.875rem;
+}
+
+.wfLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wfBar {
+  display: flex;
+  height: 0.875rem;
+  background: var(--surface);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.seg {
+  display: block;
+  height: 100%;
+  min-width: 1px;
+}
+
+.seg[data-phase="dns"],
+.swatch[data-phase="dns"] {
+  background: #8b5cf6;
+}
+
+.seg[data-phase="connect"],
+.swatch[data-phase="connect"] {
+  background: #0ea5e9;
+}
+
+.seg[data-phase="tls"],
+.swatch[data-phase="tls"] {
+  background: #14b8a6;
+}
+
+.seg[data-phase="ttfb"],
+.swatch[data-phase="ttfb"] {
+  background: #f59e0b;
+}
+
+.seg[data-phase="rest"],
+.swatch[data-phase="rest"] {
+  background: #94a3b8;
+}
+
+.chart {
+  width: 100%;
+  min-width: 0;
+}
+
+.rounds {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.rounds th,
+.rounds td {
+  text-align: left;
+  padding: 0.375rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.rounds th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  /* The waterfall stacks: the label above its bar. */
+  .wfRow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.25rem;
+  }
+
+  /* The rounds table becomes a list of small cards. */
+  .rounds thead {
+    display: none;
+  }
+
+  .rounds,
+  .rounds tbody,
+  .rounds tr,
+  .rounds td {
+    display: block;
+    width: 100%;
+  }
+
+  .rounds tr {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.25rem 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+
+  .rounds td {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    border: 0;
+    padding: 0.125rem 0;
+  }
+
+  .rounds td::before {
+    content: attr(data-label);
+    color: var(--muted);
+  }
+}

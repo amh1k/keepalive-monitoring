@@ -1,0 +1,10 @@
+# Dev Prometheus (docker-compose.telemetry.yml). Fed over OTLP, no scraping.
+global:
+  evaluation_interval: 15s
+
+# Keep instrument names as written (probe_batch_duration_ms_count, not ..._milliseconds_count),
+# matching alerts.yaml. service.name -> job, service.instance.id -> instance.
+otlp:
+  translation_strategy: UnderscoreEscapingWithoutSuffixes
+
+rule_files: [/etc/prometheus/alerts.yaml]
