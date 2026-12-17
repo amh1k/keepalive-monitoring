@@ -30,13 +30,19 @@ export const apiMetrics: ApiMetrics = {
   publishError: (channel) => current().publishError(channel),
 };
 
-/** Exports metrics over OTLP/HTTP every 60 s; a no-op without OTEL_EXPORTER_OTLP_ENDPOINT. */
+/** OTEL_METRIC_EXPORT_INTERVAL (ms) when a positive integer, else 60 s (D40). */
+export function exportIntervalMillis(env: NodeJS.ProcessEnv): number {
+  const ms = Number(env.OTEL_METRIC_EXPORT_INTERVAL);
+  return Number.isInteger(ms) && ms > 0 ? ms : 60_000;
+}
+
+/** Exports metrics over OTLP/HTTP every 60 s (see exportIntervalMillis); a no-op without OTEL_EXPORTER_OTLP_ENDPOINT. */
 export function setupMetrics(env: NodeJS.ProcessEnv): { shutdown(): Promise<void> } {
   if (!env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim()) return { shutdown: async () => {} };
   const provider = new MeterProvider({
     resource: resourceFromAttributes({ "service.name": "api" }),
     readers: [
-      new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter(), exportIntervalMillis: 60_000 }),
+      new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter(), exportIntervalMillis: exportIntervalMillis(env) }),
     ],
   });
   metrics.setGlobalMeterProvider(provider);

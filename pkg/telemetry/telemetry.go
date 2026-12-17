@@ -1,11 +1,12 @@
 // Package telemetry sets up OpenTelemetry metrics for the Go services: OTLP/HTTP export every
-// 60 s to OTEL_EXPORTER_OTLP_ENDPOINT, or no-ops when it is unset (spec 10.1, D40).
+// 60 s (OTEL_METRIC_EXPORT_INTERVAL overrides) to OTEL_EXPORTER_OTLP_ENDPOINT, or no-ops when it is unset (spec 10.1, D40).
 package telemetry
 
 import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,8 +21,19 @@ import (
 // EndpointEnv names the variable holding the OTLP/HTTP endpoint.
 const EndpointEnv = "OTEL_EXPORTER_OTLP_ENDPOINT"
 
-// ExportInterval is how often metrics are exported (D40).
+// ExportInterval is how often metrics are exported by default (D40).
 const ExportInterval = 60 * time.Second
+
+// IntervalEnv overrides ExportInterval in milliseconds (the OTel standard name); dev telemetry sets 10000.
+const IntervalEnv = "OTEL_METRIC_EXPORT_INTERVAL"
+
+// Interval is IntervalEnv when it holds a positive integer, else ExportInterval.
+func Interval() time.Duration {
+	if ms, err := strconv.Atoi(os.Getenv(IntervalEnv)); err == nil && ms > 0 {
+		return time.Duration(ms) * time.Millisecond
+	}
+	return ExportInterval
+}
 
 // MsBuckets are the bucket boundaries of every millisecond histogram.
 var MsBuckets = []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000}
@@ -43,7 +55,7 @@ func Setup(ctx context.Context, service string) (shutdown func(context.Context) 
 	}
 	mp := sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(res),
-		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp, sdkmetric.WithInterval(ExportInterval))),
+		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp, sdkmetric.WithInterval(Interval()))),
 	)
 	otel.SetMeterProvider(mp)
 	return mp.Shutdown, nil

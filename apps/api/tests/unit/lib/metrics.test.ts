@@ -1,6 +1,6 @@
 import { AggregationTemporality, MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { describe, expect, it } from "vitest";
-import { createApiMetrics, setupMetrics } from "../../../src/lib/metrics.js";
+import { createApiMetrics, exportIntervalMillis, setupMetrics } from "../../../src/lib/metrics.js";
 
 class TestReader extends MetricReader {
   constructor() {
@@ -31,5 +31,15 @@ describe("api metrics", () => {
 
   it("setupMetrics is a no-op without an endpoint", async () => {
     await setupMetrics({}).shutdown();
+  });
+});
+describe("exportIntervalMillis", () => {
+  it("defaults to 60 s", () => {
+    expect(exportIntervalMillis({})).toBe(60_000);
+    for (const bad of ["", "0", "-5", "abc", "1.5"]) expect(exportIntervalMillis({ OTEL_METRIC_EXPORT_INTERVAL: bad })).toBe(60_000);
+  });
+
+  it("reads OTEL_METRIC_EXPORT_INTERVAL in ms", () => {
+    expect(exportIntervalMillis({ OTEL_METRIC_EXPORT_INTERVAL: "10000" })).toBe(10_000);
   });
 });

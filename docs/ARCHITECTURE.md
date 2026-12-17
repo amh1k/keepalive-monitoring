@@ -268,6 +268,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 - **Key metrics:** schedule drift, probe batch duration, results stream lag and pending entries, result-to-verdict latency, verdict counts, outbox backlog, alert delivery latency, SSE connections.
 - **Cardinality rule:** monitor IDs are never metric labels; per-monitor data lives in TimescaleDB.
 - **Public SLOs:** schedule drift, result-to-verdict latency, alert delivery time, and a ground-truth **accuracy meter** (false alerts and detection time measured against the chaos target).
+- **Local telemetry (opt-in):** `npm run dev:telemetry` starts the dev stack plus a collector, Prometheus (http://localhost:9090, OTLP receiver, `alerts.yaml` loaded) and Grafana (http://localhost:3001, anonymous admin, "Keepalive (dev)" dashboard); apps export every 10 s (`OTEL_METRIC_EXPORT_INTERVAL`). `npm run dev:telemetry:down` stops only those three. Files: `infra/compose/docker-compose.telemetry.yml`, `infra/observability/{otelcol.dev.yaml,prometheus.dev.yml,grafana/}`.
 
 ---
 
