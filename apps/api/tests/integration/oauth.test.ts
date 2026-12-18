@@ -158,13 +158,17 @@ describeDb("oauth", () => {
     const code = randomUUID();
     fake.githubCode(code, { id: ghId(), emails: [{ email, primary: true, verified: true }] });
     expect((await callback("github", { code, state: b.state }, b.bind)).headers.location).toBe(`${ORIGIN}/app`);
-    trackUser((await userByEmail(email)).id);
-    const before = (await ownerDb().query("SELECT count(*)::int AS n FROM refresh_tokens")).rows[0].n;
+    const { id: userId } = await userByEmail(email);
+    trackUser(userId);
+    // Count only this user's sessions: other tests' requests may still be finishing.
+    const sessions = async () =>
+      (await ownerDb().query("SELECT count(*)::int AS n FROM refresh_tokens WHERE user_id = $1", [userId])).rows[0].n;
+    const before = await sessions();
     const replay = await callback("github", { code, state: b.state }, b.bind);
     expect(replay.status).toBe(302);
     expect(replay.headers.location).toBe(`${ORIGIN}/login?oauth_error=STATE_INVALID&provider=github`);
     expect(cookieValue(replay, "ka_at")).toBeUndefined();
-    expect((await ownerDb().query("SELECT count(*)::int AS n FROM refresh_tokens")).rows[0].n).toBe(before);
+    expect(await sessions()).toBe(before);
   });
 
   it("the callback is bound to the browser", async () => {
