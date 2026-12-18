@@ -97,7 +97,14 @@ export type RoundRow = {
 
 export type LatencyPoint = { bucket: string; region: string; p50: number; p95: number };
 
-export type User = { id: string; email: string | null; isGuest: boolean; guestExpiresAt: string | null };
+export type User = { id: string; email: string | null; isGuest: boolean; guestExpiresAt: string | null; hasPassword?: boolean };
+
+/** Sign in with GitHub and Google (M4 Task 16). */
+export type Provider = "github" | "google";
+export type SignInMethods = {
+  hasPassword: boolean;
+  identities: { provider: Provider; email: string | null; createdAt: string; lastUsedAt: string | null }[];
+};
 
 export type Region = { code: string; displayName: string; latitude: number; longitude: number };
 

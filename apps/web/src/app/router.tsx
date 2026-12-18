@@ -34,6 +34,7 @@ export const routes: RouteObject[] = [
           { path: "incidents", lazy: async () => ({ Component: (await import("../pages/Incidents")).default }) },
           { path: "incidents/:id", lazy: async () => ({ Component: (await import("../pages/IncidentPage")).default }) },
           { path: "channels", lazy: async () => ({ Component: (await import("../pages/Channels")).default }) },
+          { path: "settings", lazy: async () => ({ Component: (await import("../pages/Settings")).default }) },
         ],
       },
       { path: "*", element: <NotFound /> },

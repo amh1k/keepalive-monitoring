@@ -65,6 +65,9 @@ export function ownerDb(): pg.Pool {
 /** Ids of the users this test file signed up (accounts and guests), deleted by closeOwnerDb. */
 const createdUsers = new Set<string>();
 
+/** Tracks a user created without a JSON answer (e.g. a provider sign-in's redirect), so closeOwnerDb deletes it. */
+export const trackUser = (id: string) => void createdUsers.add(id);
+
 /** Deletes the tracked users, then closes the owner pool. Call it in afterAll. */
 export async function closeOwnerDb() {
   if (createdUsers.size) {

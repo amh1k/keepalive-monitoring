@@ -8,6 +8,8 @@ import {
 import { mergeSnapshot, withAsOf, type MonitorData } from "../live/merge";
 import { api, type ApiError } from "./client";
 import type {
+  Provider,
+  SignInMethods,
   Alert,
   Channel,
   CreateChannelInput,
@@ -27,6 +29,8 @@ import type {
 
 export const keys = {
   me: ["me"] as const,
+  providers: ["providers"] as const,
+  signInMethods: ["signInMethods"] as const,
   regions: ["regions"] as const,
   monitors: ["monitors"] as const,
   monitor: (id: string) => ["monitors", id] as const,
@@ -302,4 +306,29 @@ export function useAckByLink(token: string): UseMutationResult<{ id: string; sta
 
 export function useVerifyEmail(token: string): UseMutationResult<unknown, ApiError, void> {
   return useMutation({ mutationFn: () => api("/api/v2/channels/verify", { method: "POST", json: { token } }) });
+}
+
+/** The sign-in providers the API has keys for; none means no provider buttons. */
+export function useProviders(): UseQueryResult<Provider[]> {
+  return useQuery({
+    queryKey: keys.providers,
+    queryFn: async () => (await api<{ providers: Provider[] }>("/api/v2/auth/providers")).providers,
+    staleTime: 5 * 60_000,
+  });
+}
+
+export function useSignInMethods(enabled = true): UseQueryResult<SignInMethods> {
+  return useQuery({
+    queryKey: keys.signInMethods,
+    queryFn: () => api<SignInMethods>("/api/v2/auth/identities"),
+    enabled,
+  });
+}
+
+export function useUnlink(): UseMutationResult<void, ApiError, Provider> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (p) => api<void>(`/api/v2/auth/identities/${p}`, { method: "DELETE" }),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.signInMethods }),
+  });
 }

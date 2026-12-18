@@ -13,3 +13,6 @@ export const chaosHourKey = (sid: string, d: Date) => `ka:rl:chaos:${sid}:h:${Ma
 /** Emails sent on this UTC day: ka:email:YYYYMMDD. */
 export const emailDayKey = (d: Date) =>
   `ka:email:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
+
+/** A provider sign-in in progress (spec 4.10): PKCE verifier, nonce, bind-cookie hash; 10 min, read once. */
+export const oauthKey = (state: string) => `ka:oauth:${state}`;

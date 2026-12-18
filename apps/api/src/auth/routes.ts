@@ -4,6 +4,7 @@ import type { Deps } from "../app.js";
 import { HttpError } from "../lib/errors.js";
 import { clearSessionCookies, REFRESH_COOKIE, setSessionCookies } from "./cookies.js";
 import { requireUser } from "./middleware.js";
+import { addOAuthRoutes } from "./oauth/routes.js";
 import { credentialsSchema, loginSchema } from "./schemas.js";
 import * as auth from "./service.js";
 
@@ -57,6 +58,8 @@ export function authRouter(deps: Deps, limit: AuthLimiters): Router {
   r.get("/me", requireUser(deps), async (req, res) => {
     res.json({ user: await auth.me(deps, req.user!.id) });
   });
+
+  addOAuthRoutes(r, deps, limit.auth);
 
   return r;
 }

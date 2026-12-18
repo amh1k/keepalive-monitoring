@@ -1,0 +1,27 @@
+/* Sign-in methods: the provider's mark at text size, next to its name. */
+.name {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+}
+
+.name svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto !important;
+  }
+
+  .row > :first-child {
+    display: none;
+  }
+
+  .row > :nth-child(3) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}

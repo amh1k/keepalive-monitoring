@@ -23,9 +23,15 @@ export type Config = {
   webUrl: string;
   /** Guest demo sessions (D55). No targetUrl means no demo sessions. */
   demo: { targetUrl: string | null; expiredUrl: string | null; publicUrl: string; maxSessions: number };
+  /** KA_API_URL: the API's public origin, for the sign-in apps' callback URLs. No trailing slash. */
+  apiUrl: string | null;
+  /** Sign in with GitHub and Google (D69): a provider is on only when both of its values are set. */
+  oauth: { github: OAuthClient | null; google: OAuthClient | null };
   /** KA_FAST_LANE_MONTHLY_CAP: fast-lane invocations per UTC month (D60); the API only reports it. */
   fastLaneMonthlyCap: number;
 };
+
+export type OAuthClient = { clientId: string; clientSecret: string };
 
 function httpUrl(raw: string): boolean {
   try {
@@ -125,11 +131,25 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (!httpUrl(demo.publicUrl)) problems.push("KA_DEMO_PUBLIC_URL must be an http(s) URL");
   const fastLaneMonthlyCap = int("KA_FAST_LANE_MONTHLY_CAP", 100_000, 0);
 
+  const apiUrl = optionalUrl("KA_API_URL", null);
+  const client = (prefix: string): OAuthClient | null => {
+    const clientId = env[`${prefix}_CLIENT_ID`]?.trim() ?? "";
+    const clientSecret = env[`${prefix}_CLIENT_SECRET`]?.trim() ?? "";
+    if (!clientId && !clientSecret) return null;
+    if (!clientId || !clientSecret) {
+      problems.push(`${prefix}_CLIENT_ID and ${prefix}_CLIENT_SECRET must be set together`);
+      return null;
+    }
+    return { clientId, clientSecret };
+  };
+  const oauth = { github: client("KA_GITHUB"), google: client("KA_GOOGLE") };
+  if ((oauth.github || oauth.google) && !apiUrl) problems.push("KA_API_URL is required when a sign-in provider is set");
+
   if (problems.length) throw new Error(`Invalid configuration: ${problems.join("; ")}`);
   return {
     nodeEnv, port, databaseUrl, redisUrl, jwtSecret, encKeys, webOrigins,
     trustProxy, cookieSecure, ssrfAllow, maxMonitorsTotal,
     targetDenylist: parseDenylist(env.KA_TARGET_DENYLIST),
-    linkSecret, webUrl, demo, fastLaneMonthlyCap,
+    linkSecret, webUrl, demo, fastLaneMonthlyCap, apiUrl, oauth,
   };
 }

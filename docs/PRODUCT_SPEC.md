@@ -252,6 +252,13 @@ The probe decides whether a check is up from every rule of its monitor (status r
 - **Identities, not columns:** each external login is a row in `user_identities`, keyed by `(provider, provider subject)` (section 9.1). An account can have a password, a Google login and a GitHub login at the same time, and can unlink any of them except the last one.
 - **Account linking rules:** a provider login whose `(provider, subject)` is unknown creates a new account, unless the user is already signed in, in which case it is linked to that account. Accounts are **never** merged automatically because two emails match: that is a known account-takeover path. If the email already belongs to another account, the user is told to sign in to it first and link from settings.
 - **Sessions are ours:** whichever way the user signs in, Keepalive then issues its own access token (JWT cookie) and refresh token (hashed, per device, rotated). Google and GitHub tokens are used once to read the identity and are never stored.
+- **As built (M4 Task 16, D69–D73):**
+  - Routes under `/api/v2/auth`: `GET /providers` (the providers with keys), `POST /oauth/:provider/start {returnTo?, link?}` → `{url}`, `GET /oauth/:provider/callback` (always a 302 to the web: `returnTo`, default `/app`; a link lands on `/app/settings?linked=<p>`; a refusal on `/login` or `/app/settings` with `?oauth_error=<CODE>&provider=<p>`), `GET /identities` and `DELETE /identities/:provider` (members only).
+  - The browser-binding cookie `ka_oauth` is `SameSite=Lax` on path `/api/v2/auth/oauth`, the only cookie the provider's redirect back carries; the session cookies stay `Strict` (D69).
+  - **Linking is asked for, not inferred:** Settings and the guest's "Save my monitors" send `link: true` with their session; the sign-in and register pages never do, so a signed-in guest who uses "Continue with GitHub" there signs in to their GitHub account instead of converting the guest (D70).
+  - A verified email is required. Codes: `CANCELLED`, `STATE_INVALID`, `ACCOUNT_EXISTS`, `NO_VERIFIED_EMAIL`, `IDENTITY_IN_USE`, `PROVIDER_ALREADY_LINKED`, `OAUTH_FAILED`; the web shows each as a sentence.
+  - Settings → "Sign-in methods" lists the password and the linked providers, links and unlinks; the last method can't be unlinked (409 `LAST_SIGN_IN_METHOD`). Adding or changing a password there comes later (January).
+  - A provider is on only when its client id and secret are both set (`KA_GITHUB_*`, `KA_GOOGLE_*`, with `KA_API_URL` for the callback URL); off, its button isn't shown.
 - **Limits** (configurable; values are initial proposals):
 
 | Limit | Guest | Free account |

@@ -54,7 +54,7 @@ async function newRefreshToken(db: Db, userId: string, familyId: string, userAge
   return token;
 }
 
-async function startSession(deps: Deps, userId: string, isGuest: boolean, userAgent?: string): Promise<Session> {
+export async function startSession(deps: Deps, userId: string, isGuest: boolean, userAgent?: string): Promise<Session> {
   const refreshToken = await newRefreshToken(deps.prisma, userId, randomUUID(), userAgent);
   return { accessToken: signAccessToken(deps, userId, isGuest), refreshToken };
 }
@@ -171,8 +171,10 @@ export async function logout(deps: Deps, token: string | undefined): Promise<voi
 export async function me(deps: Deps, userId: string) {
   const u = await deps.prisma.users.findUnique({
     where: { id: userId },
-    select: { id: true, email: true, is_guest: true, guest_expires_at: true },
+    select: { id: true, email: true, is_guest: true, guest_expires_at: true, password_hash: true },
   });
   if (!u) throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
-  return { id: u.id, email: u.email, isGuest: u.is_guest, guestExpiresAt: u.guest_expires_at };
+  return {
+    id: u.id, email: u.email, isGuest: u.is_guest, guestExpiresAt: u.guest_expires_at, hasPassword: u.password_hash != null,
+  };
 }

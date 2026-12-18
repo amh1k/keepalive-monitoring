@@ -117,6 +117,12 @@ services:
       KA_TARGET_DENYLIST: ${KA_TARGET_DENYLIST:-}
       KA_LINK_SECRET: ${KA_LINK_SECRET:?set KA_LINK_SECRET}
       KA_WEB_URL: https://v2.${KA_DOMAIN:?set KA_DOMAIN}
+      # Sign in with GitHub and Google (Task 16): a provider is off while its two values are empty.
+      KA_API_URL: https://api-v2.${KA_DOMAIN:?set KA_DOMAIN}
+      KA_GITHUB_CLIENT_ID: ${KA_GITHUB_CLIENT_ID:-}
+      KA_GITHUB_CLIENT_SECRET: ${KA_GITHUB_CLIENT_SECRET:-}
+      KA_GOOGLE_CLIENT_ID: ${KA_GOOGLE_CLIENT_ID:-}
+      KA_GOOGLE_CLIENT_SECRET: ${KA_GOOGLE_CLIENT_SECRET:-}
       KA_DEMO_TARGET_URL: https://target.${KA_DOMAIN:?set KA_DOMAIN}
       KA_DEMO_EXPIRED_URL: https://expired.target.${KA_DOMAIN:?set KA_DOMAIN}:8443
       KA_DEMO_PUBLIC_URL: ${KA_DEMO_PUBLIC_URL:-https://www.cloudflare.com/}

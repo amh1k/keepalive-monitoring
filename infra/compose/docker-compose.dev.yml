@@ -81,6 +81,12 @@ services:
       KA_SSRF_ALLOW_CIDRS: 10.213.99.0/24
       KA_LINK_SECRET: &link_secret dev-only-link-secret-0123456789abcdef0123
       KA_WEB_URL: http://localhost:5173
+      # Sign in with GitHub and Google (Task 16): off unless set in the git-ignored infra/compose/.env.
+      KA_API_URL: http://localhost:3000
+      KA_GITHUB_CLIENT_ID: ${KA_GITHUB_CLIENT_ID:-}
+      KA_GITHUB_CLIENT_SECRET: ${KA_GITHUB_CLIENT_SECRET:-}
+      KA_GOOGLE_CLIENT_ID: ${KA_GOOGLE_CLIENT_ID:-}
+      KA_GOOGLE_CLIENT_SECRET: ${KA_GOOGLE_CLIENT_SECRET:-}
       # The chaos target by its "targets"-only alias, so probes always reach it on the allowed subnet.
       KA_DEMO_TARGET_URL: http://chaos:8080
       KA_DEMO_EXPIRED_URL: https://chaos:8443

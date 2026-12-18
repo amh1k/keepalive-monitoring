@@ -15,6 +15,7 @@ export const apiError = (status: number, code: string, message = code, details?:
 export const defaults = [
   http.get(url("/api/v2/incidents"), () => HttpResponse.json({ incidents: [] })),
   http.get(url("/api/v2/demo"), () => apiError(404, "NOT_FOUND")),
+  http.get(url("/api/v2/auth/providers"), () => HttpResponse.json({ providers: [] })),
 ];
 
 export const server = setupServer(...defaults);

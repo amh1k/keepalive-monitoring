@@ -78,9 +78,14 @@ function AppShell() {
                   )}
                 </Link>
                 {!user.isGuest && (
-                  <Link to="/app/channels" aria-current={here("/app/channels") && "page"}>
-                    Alerts
-                  </Link>
+                  <>
+                    <Link to="/app/channels" aria-current={here("/app/channels") && "page"}>
+                      Alerts
+                    </Link>
+                    <Link to="/app/settings" aria-current={here("/app/settings") && "page"}>
+                      Settings
+                    </Link>
+                  </>
                 )}
                 <button
                   type="button"

@@ -1,3 +1,4 @@
+import type { OAuthEndpoints } from "./auth/oauth/providers.js";
 import { randomUUID } from "node:crypto";
 import cookieParser from "cookie-parser";
 import cors from "cors";
@@ -22,7 +23,11 @@ import { liveRouter } from "./live/routes.js";
 import { monitorsRouter } from "./monitors/routes.js";
 import { regionsRouter } from "./regions/routes.js";
 
-export type Deps = { config: Config; prisma: PrismaClient; redis: Redis; subscriber: Redis; log: Logger };
+export type Deps = {
+  config: Config; prisma: PrismaClient; redis: Redis; subscriber: Redis; log: Logger;
+  /** Tests only: a fake GitHub and Google (D72). Production always uses OAUTH_ENDPOINTS. */
+  oauthEndpoints?: OAuthEndpoints;
+};
 
 const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const MIN = 60_000;
