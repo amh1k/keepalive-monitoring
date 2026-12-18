@@ -28,6 +28,10 @@ test("try it: results from 3 regions in under 10 s", async ({ page }) => {
   await expectNoHorizontalScroll(page);
   await page.getByRole("button", { name: TRY }).first().click();
 
+  // Without a typed URL, "Try it" lands on the guest dashboard (D66); add a monitor from there.
+  await page.waitForURL(/\/app$/);
+  await expectNoHorizontalScroll(page);
+  await page.getByRole("link", { name: "Add monitor" }).click();
   await page.waitForURL("**/app/monitors/new");
   await expectNoHorizontalScroll(page);
   await page.getByLabel("URL").fill(TARGET);

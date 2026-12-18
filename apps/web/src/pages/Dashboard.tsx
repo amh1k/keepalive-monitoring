@@ -7,6 +7,9 @@ import { useMe } from "../auth/session";
 import { RegionChips } from "../components/RegionChips";
 import { VerdictBadge } from "../components/VerdictBadge";
 import type { LiveUpdate } from "../gen/keepalive/v1/events_pb";
+import { BreakIt } from "../demo/BreakIt";
+import { DemoFeed } from "../demo/DemoFeed";
+import { demoKey, useDemo } from "../demo/useDemo";
 import { applyLiveToList } from "../live/merge";
 import { useLive } from "../live/useLive";
 import styles from "./Dashboard.module.css";
@@ -29,24 +32,42 @@ export function Dashboard() {
   const regions = useRegions();
   const list = monitors.data ?? [];
   const allRegions = (regions.data ?? []).map((r) => r.code);
+  const isGuest = me.data?.isGuest ?? false;
+  // Guests get the break-it demo (D66); members never ask for it.
+  const demo = useDemo(isGuest);
+  const chaos = demo.data?.monitors.chaos ?? null;
 
   useLive(
-    list.map((m) => m.id),
+    chaos ? [...list.map((m) => m.id), chaos] : list.map((m) => m.id),
     {
       onUpdate: useCallback(
-        (u: LiveUpdate) => qc.setQueryData<MonitorSummary[]>(keys.monitors, (old) => (old ? applyLiveToList(old, u) : old)),
-        [qc],
+        (u: LiveUpdate) => {
+          // A round for the demo target: the demo state (rounds, incident, feed) is the source of truth.
+          if (u.monitorId === chaos) void qc.invalidateQueries({ queryKey: demoKey });
+          qc.setQueryData<MonitorSummary[]>(keys.monitors, (old) => (old ? applyLiveToList(old, u) : old));
+        },
+        [qc, chaos],
       ),
-      onReady: useCallback(() => void qc.invalidateQueries({ queryKey: keys.monitors, exact: true }), [qc]),
+      onReady: useCallback(() => {
+        void qc.invalidateQueries({ queryKey: keys.monitors, exact: true });
+        void qc.invalidateQueries({ queryKey: demoKey });
+      }, [qc]),
     },
   );
 
-  const isGuest = me.data?.isGuest ?? false;
   const limit = isGuest ? GUEST_LIMIT : MEMBER_LIMIT;
-  const atLimit = list.length >= limit;
+  // The API does not count demo monitors toward the limit, so neither does the button.
+  const demoIds = new Set(demo.data ? Object.values(demo.data.monitors) : []);
+  const atLimit = list.filter((m) => !demoIds.has(m.id)).length >= limit;
 
   return (
     <section className={styles.page}>
+      {demo.data && (
+        <div className={styles.demo}>
+          <BreakIt demo={demo.data} />
+          <DemoFeed demo={demo.data} />
+        </div>
+      )}
       <div className={styles.head}>
         <h1>Monitors</h1>
         {atLimit ? (

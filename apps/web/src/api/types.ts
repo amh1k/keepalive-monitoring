@@ -208,3 +208,34 @@ export type Delivery = {
 
 export type PolicyEvent = "DOWN" | "RECOVERED";
 export type Policy = { channelId: string; events: PolicyEvent[] };
+
+/* ---------- M4: the guest demo (apps/api/src/demo/views.ts) ---------- */
+
+export type DemoRegionCell = { ok: boolean; errorClass: string | null; totalMs: number | null };
+
+export type DemoRound = { scheduledAt: string; verdict: VerdictName | null; regions: Record<string, DemoRegionCell> };
+
+export type DemoFeedRow = {
+  id: string;
+  event: "DOWN" | "RECOVERED";
+  status: string;
+  createdAt: string;
+  deliveredAt: string | null;
+  summary: string;
+};
+
+export type DemoState = {
+  sessionId: string;
+  expiresAt: string;
+  mode: string;
+  modeSince: string;
+  monitors: { chaos: string; sleepy: string; public: string };
+  /** The chaos monitor, newest first, at most 8, from modeSince − 60 s. */
+  rounds: DemoRound[];
+  /** The chaos monitor's newest incident that is unresolved or resolved after modeSince. */
+  incident: { id: string; status: string; openedAt: string; resolvedAt: string | null; summary: string | null } | null;
+  /** Demo-feed rows, newest first, at most 20. */
+  feed: DemoFeedRow[];
+  limits: { nextClickAt: string | null; clicksLeftThisHour: number };
+  fastLane: boolean;
+};

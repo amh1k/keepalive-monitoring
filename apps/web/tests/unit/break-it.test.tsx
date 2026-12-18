@@ -1,0 +1,150 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DemoState } from "../../src/api/types";
+import { FakeEventSource } from "../fakeEventSource";
+import { CHAOS, demoRound, demoState, isoAt, MID, regions, summary, T } from "../fixtures";
+import { renderApp } from "../render";
+import { apiError, guest, member, server, url } from "../server";
+
+let demo: DemoState;
+let posts: unknown[];
+
+function stub(user: object, chaos: () => Response = () => HttpResponse.json({ demo })) {
+  posts = [];
+  server.use(
+    http.get(url("/api/v2/auth/me"), () => HttpResponse.json({ user })),
+    http.get(url("/api/v2/regions"), () => HttpResponse.json({ regions })),
+    http.get(url("/api/v2/monitors"), () => HttpResponse.json({ monitors: [summary(MID, "Shop")] })),
+    http.get(url("/api/v2/demo"), () => HttpResponse.json({ demo })),
+    http.post(url("/api/v2/demo/chaos"), async ({ request }) => {
+      posts.push(await request.json());
+      return chaos();
+    }),
+  );
+}
+
+async function exhibit() {
+  renderApp("/app");
+  return screen.findByRole("region", { name: "Break the demo target" });
+}
+
+describe("break-it exhibit", () => {
+  beforeEach(() => {
+    FakeEventSource.reset();
+    vi.stubGlobal("EventSource", FakeEventSource);
+    demo = demoState({ modeSince: isoAt(Date.now() - 200_000) });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("a click sets the mode and the switchboard waits for the next click", async () => {
+    stub(guest, () => {
+      demo = { ...demo, mode: "down_all", modeSince: isoAt(Date.now()), limits: { nextClickAt: isoAt(Date.now() + 2000), clicksLeftThisHour: 29 } };
+      return HttpResponse.json({ demo });
+    });
+    const ex = await exhibit();
+    const board = within(ex).getByRole("group", { name: "Modes" });
+    await userEvent.click(within(board).getByRole("button", { name: /Fail everywhere/ }));
+    await waitFor(() => expect(posts).toEqual([{ mode: "down_all" }]));
+    await waitFor(() => expect(within(board).getByRole("button", { name: /Fail everywhere/ })).toHaveAttribute("aria-pressed", "true"));
+    for (const b of within(board).getAllByRole("button", { name: /Fail|Slow|Flaky|Break TLS|Restore/ })) expect(b).toBeDisabled();
+    expect(within(ex).getByText(/Next click in [12] s · 29 left this hour/)).toBeInTheDocument();
+    await waitFor(() => expect(within(board).getByRole("button", { name: /Restore/ })).toBeEnabled(), { timeout: 4000 });
+  });
+
+  it("the region picker chooses which city fails", async () => {
+    stub(guest);
+    const ex = await exhibit();
+    await userEvent.click(within(ex).getByRole("button", { name: "IAD" }));
+    await userEvent.click(within(ex).getByRole("button", { name: /Fail in one region/ }));
+    await waitFor(() => expect(posts).toEqual([{ mode: "down_region:iad" }]));
+  });
+
+  it("the hourly limit says when to try again", async () => {
+    stub(guest, () => apiError(429, "CHAOS_HOURLY_LIMIT", "At most 30 clicks an hour"));
+    const ex = await exhibit();
+    await userEvent.click(within(ex).getByRole("button", { name: /Slow down/ }));
+    const next = new Date((Math.floor(Date.now() / 3_600_000) + 1) * 3_600_000).toISOString().slice(11, 16);
+    expect(await within(ex).findByText(`30 clicks an hour; try again at ${next} UTC`)).toBeInTheDocument();
+  });
+
+  it("busy fast lane", async () => {
+    demo = { ...demo, fastLane: false };
+    stub(guest);
+    const ex = await exhibit();
+    expect(within(ex).getByText("Demo is busy: results in up to 20 s")).toBeInTheDocument();
+  });
+
+  it("the exhibit draws rounds as cells", async () => {
+    const t = Date.now();
+    demo = {
+      ...demo, mode: "down_region:sin", modeSince: isoAt(t - 45_000),
+      rounds: [demoRound(t - 10_000, "DEGRADED", ["sin"]), demoRound(t - 20_000, "DEGRADED", ["sin"]), demoRound(t - 30_000, "UP"), demoRound(t - 40_000, "UP")],
+    };
+    stub(guest);
+    const ex = await exhibit();
+    const cols = within(ex).getAllByTestId("tape-col");
+    expect(cols).toHaveLength(4);
+    const newest = cols[3]!;
+    expect(newest).toHaveAttribute("data-newest", "true");
+    expect(cols.filter((c) => c.dataset.newest === "true")).toHaveLength(1);
+    expect(within(newest).getByTestId("tape-sin")).toHaveClass("fail");
+    expect(within(newest).getByTestId("tape-fra")).toHaveClass("ok");
+    expect(within(newest).getByTestId("tape-verdict")).toHaveClass("deg");
+    expect(within(cols[0]!).getByTestId("tape-verdict")).toHaveClass("ok");
+    // The ledger stamps what it saw.
+    const expected = within(ex).getByRole("list", { name: "Expected" });
+    expect(within(expected).getByText("Singapore fails").closest("li")).toHaveAttribute("data-done", "true");
+  });
+
+  it("reduced motion shows a still frame", async () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} }));
+    const t = Date.now();
+    demo = { ...demo, rounds: [demoRound(t - 10_000, "UP"), demoRound(t - 20_000, "UP")] };
+    stub(guest);
+    const ex = await exhibit();
+    expect(within(ex).getAllByTestId("tape-col")).toHaveLength(2);
+    expect(ex.querySelector(".drop")).toBeNull();
+  });
+
+  it("a live result for the demo target refetches the demo", async () => {
+    let gets = 0;
+    stub(guest);
+    server.use(http.get(url("/api/v2/demo"), () => {
+      gets++;
+      return HttpResponse.json({ demo });
+    }));
+    await exhibit();
+    await waitFor(() => expect(FakeEventSource.all).toHaveLength(1));
+    expect(FakeEventSource.last.url).toContain(CHAOS);
+    const before = gets;
+    FakeEventSource.last.emit("live", { monitorId: CHAOS, verdict: "VERDICT_UP", verdictSinceMs: String(T), regions: {}, results: [] });
+    await waitFor(() => expect(gets).toBe(before + 1));
+  });
+
+  it("demo monitors don't count toward the guest limit", async () => {
+    stub(guest);
+    server.use(
+      http.get(url("/api/v2/monitors"), () =>
+        HttpResponse.json({
+          monitors: [summary(demo.monitors.chaos, "Demo target"), summary(demo.monitors.sleepy, "Sleepy"), summary(demo.monitors.public, "Public site"), summary(MID, "Shop")],
+        }),
+      ),
+    );
+    renderApp("/app");
+    await screen.findByTestId(`monitor-row-${MID}`);
+    await screen.findByRole("region", { name: "Break the demo target" });
+    expect(screen.getByRole("link", { name: "Add monitor" })).toHaveAttribute("href", "/app/monitors/new");
+  });
+
+  it("members see no break-it", async () => {
+    stub(member);
+    server.use(http.get(url("/api/v2/demo"), () => apiError(404, "NOT_FOUND")));
+    renderApp("/app");
+    await screen.findByTestId(`monitor-row-${MID}`);
+    expect(screen.queryByRole("region", { name: "Break the demo target" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Demo feed" })).toBeNull();
+  });
+});
+

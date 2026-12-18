@@ -39,7 +39,10 @@ export function useDemoAvailable(timeoutMs = 3000): DemoState {
 
 type Source = "hero" | "cta";
 
-/** "Try it": reuse the session or start a guest one, then open the new-monitor form with the URL filled in. */
+/**
+ * "Try it": reuse the session or start a guest one. With a typed URL, open the new-monitor form with
+ * it filled in; without one, land on the guest dashboard with the break-it demo (D66).
+ */
 function useTryIt() {
   const startGuest = useStartGuest();
   const navigate = useNavigate();
@@ -51,7 +54,7 @@ function useTryIt() {
     setError(null);
     try {
       await startGuest();
-      await navigate("/app/monitors/new", { state: target ? { target } : null });
+      await navigate(target ? "/app/monitors/new" : "/app", { state: target ? { target } : null });
     } catch (e) {
       setError({ from, message: formMessage(e) });
       setStarting(false);

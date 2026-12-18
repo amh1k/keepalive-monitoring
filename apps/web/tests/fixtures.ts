@@ -1,4 +1,4 @@
-import type { Alert, Channel, Delivery, Incident, IncidentDetail, LatestResult, MonitorDetail, MonitorSummary } from "../src/api/types";
+import type { Alert, Channel, Delivery, DemoRound, DemoState, Incident, IncidentDetail, LatestResult, MonitorDetail, MonitorSummary } from "../src/api/types";
 
 export const MID = "11111111-1111-4111-8111-111111111111";
 export const MID2 = "22222222-2222-4222-8222-222222222222";
@@ -108,4 +108,27 @@ export function alertRow(over: Partial<Alert> = {}): Alert {
 
 export function delivery(over: Partial<Delivery> = {}): Delivery {
   return { id: "d1", outboxId: AID, attempt: 1, delivered: true, httpStatus: 204, latencyMs: 388, error: null, at: isoAt(T), ...over };
+}
+
+/* ---------- M4: the guest demo ---------- */
+
+export const CHAOS = "99999999-9999-4999-8999-999999999999";
+
+/** A round with fra/iad/sin; `fail` lists the failing regions. */
+export function demoRound(at: number, verdict: DemoRound["verdict"], fail: string[] = [], over: Partial<Record<string, Partial<DemoRound["regions"][string]>>> = {}): DemoRound {
+  const regions: DemoRound["regions"] = {};
+  for (const r of ["fra", "iad", "sin"]) {
+    regions[r] = { ok: !fail.includes(r), errorClass: fail.includes(r) ? "HTTP_5XX" : null, totalMs: 120, ...over[r] };
+  }
+  return { scheduledAt: isoAt(at), verdict, regions };
+}
+
+export function demoState(over: Partial<DemoState> = {}): DemoState {
+  return {
+    sessionId: "5b0c3f0e-0000-4000-8000-000000000000", expiresAt: isoAt(T + 86_400_000),
+    mode: "healthy", modeSince: isoAt(T),
+    monitors: { chaos: CHAOS, sleepy: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", public: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
+    rounds: [], incident: null, feed: [],
+    limits: { nextClickAt: null, clicksLeftThisHour: 30 }, fastLane: true, ...over,
+  };
 }

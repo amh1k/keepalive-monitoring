@@ -118,3 +118,10 @@
     text-align: left;
   }
 }
+
+/* The guest demo: the break-it exhibit and its feed, above the monitors. */
+.demo {
+  display: grid;
+  gap: 22px;
+  margin-bottom: 28px;
+}

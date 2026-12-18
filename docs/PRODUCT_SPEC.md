@@ -310,6 +310,8 @@ Landing page  ──"Try it live (no signup)"──►  Guest dashboard (already
 - A visible **demo Discord feed** panel showing the alerts that land in a public demo Discord channel, so the recruiter sees the alert arrive without needing Discord. Alerts for guest monitors go *only* to this panel and the guest's own channels; never to anyone else.
 
 
+**As built (M4, D66):** "Try it" without a typed URL starts a guest session and lands on the guest dashboard (`/app`), where the break-it exhibit and the demo feed sit above the guest's monitors; with a typed URL it opens the new-monitor form with the URL filled in, as in M3. The demo feed is a terminal-style log of the guest's demo alerts (time, event, fixed text, delivery time or status), newest first, with a link to the public Discord channel when `VITE_DEMO_DISCORD_INVITE` is set. Members never see either.
+
 **Demo feed (D62):** alerts for the demo target go to one public Discord channel (`KA_DEMO_DISCORD_WEBHOOK_URL`) and to the in-app feed, never to a guest's own channels. The messages use fixed text: `DOWN · Demo target` / `RECOVERED · Demo target`, the target host from `KA_DEMO_TARGET_URL`, the diagnosis; never the payload's monitor name, and no ack link. The trusted env URL skips the official-host rule but not the dial-time guard. The notifier keeps that webhook under 25 messages per minute; a row over the limit is deferred without using an attempt.
 
 ### 5.2 "Break something" panel
@@ -328,6 +330,19 @@ Controls a **per-session instance** of the chaos target (section 6.9), so two re
 Each button triggers an **immediate round** on the session's demo monitor through the scheduler's fast lane (section 6.5.1), followed by fast rounds every 10 s until the verdict settles (at most 6), so the reaction shows up in seconds instead of waiting for the next scheduled check. Clicks are limited to one per 5 s per session (the buttons are disabled in between); only if the global monthly fast-lane budget is used up do rounds fall back to the 20 s batch window, and the panel says so. Each button shows a small **"expected result"** caption before clicking, and a **"what just happened"** card after the system reacts, linking to the relevant trace in the under-the-hood view. Explaining as it goes is what turns the demo into a portfolio piece.
 
 **API (M4, D58, D59):** `GET /api/v2/demo` (mode, recent rounds of the demo target with per-region cells, the current incident, the demo feed, click limits and `fastLane`) and `POST /api/v2/demo/chaos {mode}` with modes `healthy`, `down_all`, `down_region:fra|iad|sin`, `slow:1500`, `flaky:30`, `tls_expired`; the session is always the caller's. Limits: 1 click per 5 s (429 `CHAOS_TOO_FAST` with `retryAfterMs`) and 30 per hour (429 `CHAOS_HOURLY_LIMIT`). Each click sets `ka:chaos:<id>` (48 h), records `chaos_truth`, swaps the target to the expired-TLS host for `tls_expired` (and back), then asks the scheduler for a fast-lane round plus follow-ups every 10 s: 3 for most modes, 2 for `slow`, 6 for `flaky`. Redis or database failures answer 503 and leave the mode unchanged.
+
+**The panel as built (M4):** one framed exhibit with three parts. The **switchboard** lists the modes (Fail in one region with a FRA/IAD/SIN picker, Fail everywhere, Slow down, Flaky, Break TLS, Restore), each with its expected result; after a click every switch is disabled until `limits.nextClickAt`, with a countdown and the clicks left this hour, and a 429 `CHAOS_HOURLY_LIMIT` says "30 clicks an hour; try again at hh:mm UTC". The **tape** draws the demo target's rounds as columns of square cells (Frankfurt, Virginia, Singapore, verdict, incident, alert), newest on the right under the playhead; new columns drop in, and with reduced motion or "Pause motion" the latest rounds show as a still frame. The **ledger** pairs "Expected" with "What happened": each expected step gets the time it was observed, counting only rounds at or after the click. While a scenario settles (90 s after a click) the panel polls `GET /demo` every 2 s, then every 60 s; a live result for the demo target also refetches it. When `fastLane` is false the footer says "Demo is busy: results in up to 20 s".
+
+| Mode | Expected steps | Observed when |
+|---|---|---|
+| `down_region:<r>` | `<City>` fails; verdict DEGRADED; no incident; no alert | `r` fails in a round; a DEGRADED round; 3 rounds with no incident; 3 rounds with no feed row (then: "this is the false alarm other tools would have sent") |
+| `down_all` | all three fail; verdict DOWN; incident opens; one alert in the feed | a round with 3 failures; a DOWN round; an unresolved incident ("already open since hh:mm" if it predates the click); a feed DOWN row DELIVERED |
+| `healthy` | all three pass; incident resolves; RECOVERED in the feed | a round with no failures; `resolvedAt` after the click; a feed RECOVERED row DELIVERED. With no incident: "nothing to recover" |
+| `slow:1500` | every region about 1.5 s slower; verdict stays UP | `totalMs` ≥ 1,500 in all three regions of a round; an UP round |
+| `flaky:30` | now and then one city fails; no incident | after 6 rounds, the count of single-region failures; no incident in 6 rounds |
+| `tls_expired` | TLS_EXPIRED everywhere; incident with the diagnosis; alert in the feed | all three regions `TLS_EXPIRED`; an incident, its summary shown; a feed DOWN row DELIVERED |
+
+"Simulate deploy + regression" is not in M4's panel (deploy markers are M5).
 
 ### 5.3 Demo reliability requirements
 - Demo target and core infra are monitored by **an external free uptime service** as well. (Dogfooding alone isn't enough: if we're down we can't tell ourselves.)

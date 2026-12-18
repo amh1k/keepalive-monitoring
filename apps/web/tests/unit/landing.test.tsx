@@ -53,7 +53,8 @@ describe("landing", () => {
     );
     const { router } = renderApp("/");
     await userEvent.click(tryButton());
-    await waitFor(() => expect(router.state.location.pathname).toBe("/app/monitors/new"));
+    // Without a typed URL, "Try it" lands on the guest dashboard (D66).
+    await waitFor(() => expect(router.state.location.pathname).toBe("/app"));
     expect(guestCalls).not.toHaveBeenCalled();
   });
 
@@ -75,7 +76,7 @@ describe("landing", () => {
     const { router } = renderApp("/");
     await waitFor(() => expect(screen.getAllByRole("link", { name: "Sign in" })[0]).toBeInTheDocument());
     await userEvent.click(tryButton());
-    await waitFor(() => expect(router.state.location.pathname).toBe("/app/monitors/new"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/app"));
     expect(guestCalls).toHaveBeenCalledTimes(1);
   });
 
