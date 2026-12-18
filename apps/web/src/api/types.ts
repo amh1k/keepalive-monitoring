@@ -122,3 +122,89 @@ export type CreateMonitorInput = {
   maxLatencyMs?: number | null;
   tags?: string[];
 };
+
+/* ---------- M4: incidents (apps/api/src/incidents/views.ts) ---------- */
+
+export type IncidentStatus = "OPEN" | "ACKNOWLEDGED" | "RESOLVED";
+
+export type Incident = {
+  id: string;
+  monitorId: string;
+  monitorName: string;
+  status: IncidentStatus;
+  firstFailureAt: string;
+  openedAt: string;
+  acknowledgedAt: string | null;
+  resolvedAt: string | null;
+  errorClass: string | null;
+  failingRegions: string[];
+  summary: string | null;
+  timeToDetectMs: number;
+  durationMs: number | null;
+};
+
+export type TimelineEvent = { id: string; at: string; kind: string; actor: "system" | "user" | "link"; data: Record<string, unknown> };
+
+export type AlertStatus = "PENDING" | "SENDING" | "DELIVERED" | "FAILED";
+
+export type IncidentAlert = {
+  id: string;
+  channelId: string;
+  channelName: string;
+  channelType: string;
+  event: "DOWN" | "RECOVERED";
+  status: AlertStatus;
+  attempts: number;
+  lastError: string | null;
+  deliveredAt: string | null;
+};
+
+export type IncidentDetail = Incident & { timeline: TimelineEvent[]; alerts: IncidentAlert[] };
+
+/** GET /ack/:token: only what the link may show (D54). */
+export type LinkIncident = Pick<Incident, "id" | "monitorName" | "status" | "openedAt" | "summary">;
+
+/* ---------- M4: channels, alerts, policies (apps/api/src/channels, alerts) ---------- */
+
+export type ChannelType = "DISCORD" | "SLACK" | "EMAIL" | "WEBHOOK";
+
+export type Channel = {
+  id: string;
+  type: ChannelType;
+  name: string;
+  enabled: boolean;
+  verified: boolean;
+  isDemoFeed: boolean;
+  /** Masked: the full URL or address is never sent back (D67). */
+  target: string;
+  createdAt: string;
+};
+
+export type CreateChannelInput =
+  | { type: "DISCORD" | "SLACK" | "WEBHOOK"; name: string; config: { url: string } }
+  | { type: "EMAIL"; name: string; config: { to: string } };
+
+export type Alert = {
+  id: string;
+  channelId: string;
+  event: "DOWN" | "RECOVERED" | "TEST";
+  status: AlertStatus;
+  attempts: number;
+  lastError: string | null;
+  createdAt: string;
+  deliveredAt: string | null;
+};
+
+export type Delivery = {
+  id: string;
+  outboxId: string | null;
+  attempt: number;
+  delivered: boolean;
+  httpStatus: number | null;
+  latencyMs: number | null;
+  error: string | null;
+  at: string;
+};
+
+export type PolicyEvent = "DOWN" | "RECOVERED";
+export type Policy = { channelId: string; events: PolicyEvent[] };

@@ -8,6 +8,14 @@ import {
 import { mergeSnapshot, withAsOf, type MonitorData } from "../live/merge";
 import { api, type ApiError } from "./client";
 import type {
+  Alert,
+  Channel,
+  CreateChannelInput,
+  Delivery,
+  Incident,
+  IncidentDetail,
+  LinkIncident,
+  Policy,
   CheckPoint,
   CreateMonitorInput,
   LatencyPoint,
@@ -25,6 +33,14 @@ export const keys = {
   checks: (id: string) => ["monitors", id, "checks"] as const,
   rounds: (id: string) => ["monitors", id, "rounds"] as const,
   latency: (id: string) => ["monitors", id, "latency"] as const,
+  /** Every incident query starts with this, so one invalidation reaches lists, counts and pages. */
+  incidentsAll: ["incidents"] as const,
+  incidents: (f: IncidentFilter) => ["incidents", "list", f.status, f.monitorId ?? null] as const,
+  incident: (id: string) => ["incidents", "one", id] as const,
+  channels: ["channels"] as const,
+  deliveries: (channelId: string) => ["channels", channelId, "deliveries"] as const,
+  alert: (id: string) => ["alerts", id] as const,
+  policies: (monitorId: string) => ["monitors", monitorId, "policies"] as const,
 };
 
 /** The REST safety net (D22, D26): every 60 s while visible, restarted by every load, and on focus. */
@@ -138,4 +154,152 @@ export function useDeleteMonitor(id: string): UseMutationResult<void, ApiError, 
       await qc.invalidateQueries({ queryKey: keys.monitors, exact: true });
     },
   });
+}
+
+/* ---------- M4: incidents ---------- */
+
+export type IncidentFilter = { status: "open" | "all"; monitorId?: string };
+
+
+export function useIncidents(f: IncidentFilter, enabled = true): UseQueryResult<Incident[]> {
+  return useQuery({
+    queryKey: keys.incidents(f),
+    queryFn: async () => {
+      const q = new URLSearchParams({ status: f.status, ...(f.monitorId ? { monitorId: f.monitorId } : {}) });
+      return (await api<{ incidents: Incident[] }>(`/api/v2/incidents?${q}`)).incidents;
+    },
+    enabled,
+    ...SAFETY_NET,
+  });
+}
+
+export function useIncident(id: string): UseQueryResult<IncidentDetail> {
+  return useQuery({
+    queryKey: keys.incident(id),
+    queryFn: async () => (await api<{ incident: IncidentDetail }>(`/api/v2/incidents/${encodeURIComponent(id)}`)).incident,
+    ...SAFETY_NET,
+  });
+}
+
+export function useAcknowledge(id: string): UseMutationResult<Incident, ApiError, void> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () =>
+      (await api<{ incident: Incident }>(`/api/v2/incidents/${encodeURIComponent(id)}/ack`, { method: "POST" })).incident,
+    onSuccess: async (inc) => {
+      qc.setQueryData<IncidentDetail>(keys.incident(id), (old) => (old ? { ...old, ...inc } : old));
+      await qc.invalidateQueries({ queryKey: keys.incidentsAll });
+    },
+  });
+}
+
+/* ---------- M4: channels, alerts, policies ---------- */
+
+
+const ch = (id: string) => `/api/v2/channels/${encodeURIComponent(id)}`;
+
+export function useChannels(enabled = true): UseQueryResult<Channel[]> {
+  return useQuery({
+    queryKey: keys.channels,
+    queryFn: async () => (await api<{ channels: Channel[] }>("/api/v2/channels")).channels,
+    enabled,
+  });
+}
+
+export function useCreateChannel(): UseMutationResult<{ channel: Channel; signingSecret?: string }, ApiError, CreateChannelInput> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input) => api<{ channel: Channel; signingSecret?: string }>("/api/v2/channels", { method: "POST", json: input }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.channels, exact: true }),
+  });
+}
+
+export function useUpdateChannel(id: string): UseMutationResult<Channel, ApiError, { name?: string; enabled?: boolean }> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (patch) => (await api<{ channel: Channel }>(ch(id), { method: "PATCH", json: patch })).channel,
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.channels, exact: true }),
+  });
+}
+
+export function useDeleteChannel(id: string): UseMutationResult<void, ApiError, void> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<void>(ch(id), { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.channels, exact: true }),
+  });
+}
+
+export function useSendTest(id: string): UseMutationResult<{ alertId: string }, ApiError, void> {
+  return useMutation({ mutationFn: () => api<{ alertId: string }>(`${ch(id)}/test`, { method: "POST" }) });
+}
+
+const settled = (a: Alert | undefined) => a?.status === "DELIVERED" || a?.status === "FAILED";
+
+/** One alert, polled every second until it is DELIVERED or FAILED. */
+export function useAlert(id: string | null): UseQueryResult<Alert> {
+  return useQuery({
+    queryKey: keys.alert(id ?? ""),
+    queryFn: async () => (await api<{ alert: Alert }>(`/api/v2/alerts/${encodeURIComponent(id!)}`)).alert,
+    enabled: id != null,
+    refetchInterval: (q) => (settled(q.state.data) ? false : 1000),
+  });
+}
+
+export function useRetryAlert(): UseMutationResult<Alert, ApiError, string> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id) => (await api<{ alert: Alert }>(`/api/v2/alerts/${encodeURIComponent(id)}/retry`, { method: "POST" })).alert,
+    onSuccess: (a) => qc.setQueryData(keys.alert(a.id), a),
+  });
+}
+
+export function useDeliveries(channelId: string | null): UseQueryResult<Delivery[]> {
+  return useQuery({
+    queryKey: keys.deliveries(channelId ?? ""),
+    queryFn: async () => (await api<{ deliveries: Delivery[] }>(`${ch(channelId!)}/deliveries`)).deliveries,
+    enabled: channelId != null,
+  });
+}
+
+export function usePolicies(monitorId: string, enabled = true): UseQueryResult<Policy[]> {
+  return useQuery({
+    queryKey: keys.policies(monitorId),
+    queryFn: async () => (await api<{ policies: Policy[] }>(`${base(monitorId)}/policies`)).policies,
+    enabled,
+  });
+}
+
+export function useSavePolicies(monitorId: string): UseMutationResult<Policy[], ApiError, Policy[]> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (policies) =>
+      (await api<{ policies: Policy[] }>(`${base(monitorId)}/policies`, { method: "PUT", json: { policies } })).policies,
+    onSuccess: (p) => qc.setQueryData(keys.policies(monitorId), p),
+  });
+}
+
+/* ---------- M4: signed links (no session) ---------- */
+
+export function useAckLink(token: string): UseQueryResult<LinkIncident, ApiError> {
+  return useQuery({
+    queryKey: ["ack", token],
+    queryFn: async () => (await api<{ incident: LinkIncident }>(`/api/v2/ack/${encodeURIComponent(token)}`)).incident,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useAckByLink(token: string): UseMutationResult<{ id: string; status: string; acknowledgedAt: string | null }, ApiError, void> {
+  return useMutation({
+    mutationFn: async () =>
+      (await api<{ incident: { id: string; status: string; acknowledgedAt: string | null } }>(
+        `/api/v2/ack/${encodeURIComponent(token)}`,
+        { method: "POST" },
+      )).incident,
+  });
+}
+
+export function useVerifyEmail(token: string): UseMutationResult<unknown, ApiError, void> {
+  return useMutation({ mutationFn: () => api("/api/v2/channels/verify", { method: "POST", json: { token } }) });
 }

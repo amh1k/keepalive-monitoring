@@ -5,6 +5,7 @@ import { ApiError } from "../api/client";
 import {
   keys,
   useChecks,
+  useIncidents,
   useDeleteMonitor,
   useLatency,
   useMonitor,
@@ -13,6 +14,9 @@ import {
   useRounds,
 } from "../api/queries";
 import type { CheckPoint, MonitorSummary } from "../api/types";
+import { useMe } from "../auth/session";
+import { PolicyPicker } from "../components/PolicyPicker";
+import { formatDuration, StatusCell } from "../components/StatusCell";
 import { LatencyChart } from "../components/LatencyChart";
 import { PhaseWaterfall } from "../components/PhaseWaterfall";
 import { RegionChips } from "../components/RegionChips";
@@ -37,6 +41,9 @@ export function MonitorPage() {
   const pause = usePauseMonitor(id);
   const resume = useResumeMonitor(id);
   const del = useDeleteMonitor(id);
+  const me = useMe();
+  const isMember = me.data != null && !me.data.isGuest;
+  const open = useIncidents({ status: "open", monitorId: id }, monitor.isSuccess);
 
   const onUpdate = useCallback(
     (u: LiveUpdate) => {
@@ -113,6 +120,14 @@ export function MonitorPage() {
         {actionError && <p role="alert" className={styles.error}>{actionError.message}</p>}
       </header>
 
+      {(open.data ?? []).slice(0, 1).map((inc) => (
+        <p key={inc.id} className={styles.incident} data-testid="open-incident">
+          <StatusCell status={inc.status} />
+          <Link to={`/app/incidents/${inc.id}`}>{inc.summary ?? "An incident is open"}</Link>
+          <span className={styles.since}>{formatDuration(Date.now() - Date.parse(inc.openedAt))}</span>
+        </p>
+      ))}
+
       <section aria-labelledby="regions-h">
         <h2 id="regions-h">Regions</h2>
         <RegionChips regions={m.regions} status={m.state?.regionStatus} />
@@ -146,6 +161,8 @@ export function MonitorPage() {
         <h2 id="rounds-h">Recent rounds</h2>
         <RoundsTable rounds={rounds.data ?? []} />
       </section>
+
+      {isMember && <PolicyPicker monitorId={m.id} monitorName={m.name} />}
     </article>
   );
 }

@@ -107,3 +107,14 @@
   color: var(--on-accent);
   border-color: var(--accent);
 }
+
+.incident {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line, var(--border));
+  border-left: 2px solid var(--alert, var(--danger));
+}

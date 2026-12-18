@@ -1,4 +1,4 @@
-import type { LatestResult, MonitorDetail, MonitorSummary } from "../src/api/types";
+import type { Alert, Channel, Delivery, Incident, IncidentDetail, LatestResult, MonitorDetail, MonitorSummary } from "../src/api/types";
 
 export const MID = "11111111-1111-4111-8111-111111111111";
 export const MID2 = "22222222-2222-4222-8222-222222222222";
@@ -58,3 +58,54 @@ export const regions = [
   { code: "iad", displayName: "Virginia", latitude: 38.9, longitude: -77.4 },
   { code: "sin", displayName: "Singapore", latitude: 1.35, longitude: 103.8 },
 ];
+
+/* ---------- M4: incidents, channels, alerts ---------- */
+
+export const IID = "33333333-3333-4333-8333-333333333333";
+export const IID2 = "44444444-4444-4444-8444-444444444444";
+export const CID = "55555555-5555-4555-8555-555555555555";
+export const CID2 = "66666666-6666-4666-8666-666666666666";
+export const AID = "77777777-7777-4777-8777-777777777777";
+
+export function incident(over: Partial<Incident> = {}): Incident {
+  return {
+    id: IID, monitorId: MID, monitorName: "Shop", status: "OPEN",
+    firstFailureAt: isoAt(T - 100_000), openedAt: isoAt(T), acknowledgedAt: null, resolvedAt: null,
+    errorClass: "HTTP_5XX", failingRegions: ["fra", "iad", "sin"],
+    summary: "Down in all 3 regions with HTTP_5XX. The server answers, but with 5xx errors: the application is failing.",
+    timeToDetectMs: 100_000, durationMs: null, ...over,
+  };
+}
+
+export function incidentDetail(over: Partial<IncidentDetail> = {}): IncidentDetail {
+  return {
+    ...incident(),
+    timeline: [
+      { id: "1", at: isoAt(T), kind: "OPENED", actor: "system", data: {} },
+      { id: "2", at: isoAt(T + 1000), kind: "ALERT_QUEUED", actor: "system", data: { channelName: "#ops", event: "DOWN" } },
+      { id: "3", at: isoAt(T + 2000), kind: "ALERT_DELIVERED", actor: "system", data: { channelName: "#ops", event: "DOWN" } },
+      { id: "4", at: isoAt(T + 60_000), kind: "ACKNOWLEDGED", actor: "user", data: {} },
+      { id: "5", at: isoAt(T + 90_000), kind: "ACKNOWLEDGED", actor: "link", data: {} },
+    ],
+    alerts: [],
+    ...over,
+  };
+}
+
+export function channel(over: Partial<Channel> = {}): Channel {
+  return {
+    id: CID, type: "DISCORD", name: "#ops-alerts", enabled: true, verified: true, isDemoFeed: false,
+    target: "discord.com/api/webhooks/1234…/••••", createdAt: isoAt(T - 86_400_000), ...over,
+  };
+}
+
+export function alertRow(over: Partial<Alert> = {}): Alert {
+  return {
+    id: AID, channelId: CID, event: "TEST", status: "PENDING", attempts: 0, lastError: null,
+    createdAt: isoAt(T), deliveredAt: null, ...over,
+  };
+}
+
+export function delivery(over: Partial<Delivery> = {}): Delivery {
+  return { id: "d1", outboxId: AID, attempt: 1, delivered: true, httpStatus: 204, latencyMs: 388, error: null, at: isoAt(T), ...over };
+}

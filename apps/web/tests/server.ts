@@ -1,14 +1,23 @@
-import { HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { API_URL } from "../src/api/client";
-
-export const server = setupServer();
 
 /** An absolute API URL for an MSW handler. */
 export const url = (path: string) => `${API_URL}${path}`;
 
 export const apiError = (status: number, code: string, message = code, details?: unknown) =>
   HttpResponse.json({ error: details === undefined ? { code, message } : { code, message, details } }, { status });
+
+/**
+ * Defaults every test starts with (server.resetHandlers restores them): the app shell asks for the
+ * open-incident count and the dashboard for the demo state on every /app page.
+ */
+export const defaults = [
+  http.get(url("/api/v2/incidents"), () => HttpResponse.json({ incidents: [] })),
+  http.get(url("/api/v2/demo"), () => apiError(404, "NOT_FOUND")),
+];
+
+export const server = setupServer(...defaults);
 
 export const guest = { id: "u-guest", email: null, isGuest: true, guestExpiresAt: "2026-12-16T12:00:00.000Z" };
 export const member = { id: "u-guest", email: "ada@example.com", isGuest: false, guestExpiresAt: null };
