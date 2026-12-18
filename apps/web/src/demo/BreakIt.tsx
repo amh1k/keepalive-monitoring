@@ -44,7 +44,9 @@ function Column({ round, next, demo, newest, drop }: { round: DemoRound; next: D
   const at = Date.parse(round.scheduledAt);
   const until = next ? Date.parse(next.scheduledAt) : Infinity;
   const inc = demo.incident;
-  const open = inc != null && Date.parse(inc.openedAt) <= at + 20_000 && (inc.resolvedAt == null || Date.parse(inc.resolvedAt) > at);
+  // A round "owns" what happened between its start and the next round's: the incident is open from the
+  // round whose results opened it, and clear from the round whose results resolved it.
+  const open = inc != null && Date.parse(inc.openedAt) < until && (inc.resolvedAt == null || Date.parse(inc.resolvedAt) >= until);
   const alert = demo.feed.find((f) => {
     const t = Date.parse(f.createdAt);
     return f.status === "DELIVERED" && t >= at && t < until;

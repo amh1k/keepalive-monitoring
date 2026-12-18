@@ -284,23 +284,21 @@
   content: "";
   position: absolute;
   top: -6px;
-  bottom: 16px;
+  bottom: -6px;
   left: 50%;
   width: 1px;
   background: var(--accent);
   pointer-events: none;
 }
 
+/* The newest round's time, under the tape and right-aligned so it never runs past the frame. */
 .ph {
   position: absolute;
-  bottom: 0;
-  left: 50%;
-  transform: translateX(-50%);
+  top: calc(100% + 6px);
+  right: 0;
   font: 11px var(--mono);
   color: var(--accent);
   white-space: nowrap;
-  background: var(--panel);
-  padding: 0 3px;
 }
 
 .empty {

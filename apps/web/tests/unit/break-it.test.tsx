@@ -98,6 +98,32 @@ describe("break-it exhibit", () => {
     expect(within(expected).getByText("Singapore fails").closest("li")).toHaveAttribute("data-done", "true");
   });
 
+  it("the incident row starts at the round that opened it", async () => {
+    const t = Date.now();
+    demo = {
+      ...demo, mode: "down_all", modeSince: isoAt(t - 45_000),
+      rounds: [demoRound(t - 10_000, "DOWN", ["fra", "iad", "sin"]), demoRound(t - 20_000, "DOWN", ["fra", "iad", "sin"]), demoRound(t - 30_000, "DOWN", ["fra", "iad", "sin"])],
+      // Opened by the second bad round (t − 20 s), evaluated 2 s after it was scheduled.
+      incident: { id: "i1", status: "OPEN", openedAt: isoAt(t - 18_000), resolvedAt: null, summary: null },
+    };
+    stub(guest);
+    const ex = await exhibit();
+    const cells = within(ex).getAllByTestId("tape-incident");
+    expect(cells.map((c) => c.classList.contains("ack"))).toEqual([false, true, true]);
+  });
+
+  it("the resolving round shows no open incident", async () => {
+    const t = Date.now();
+    demo = {
+      ...demo, mode: "healthy", modeSince: isoAt(t - 45_000),
+      rounds: [demoRound(t - 10_000, "UP"), demoRound(t - 20_000, "DOWN", ["fra", "iad", "sin"])],
+      incident: { id: "i1", status: "RESOLVED", openedAt: isoAt(t - 60_000), resolvedAt: isoAt(t - 8_000), summary: null },
+    };
+    stub(guest);
+    const ex = await exhibit();
+    expect(within(ex).getAllByTestId("tape-incident").map((c) => c.classList.contains("ack"))).toEqual([true, false]);
+  });
+
   it("reduced motion shows a still frame", async () => {
     vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} }));
     const t = Date.now();
