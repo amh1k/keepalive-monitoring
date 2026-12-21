@@ -32,12 +32,14 @@ export const alertPayloadSchema: z.ZodType<AlertPayload> = z.object({
   resolvedAt: iso.nullable(),
 });
 
-export type TestPayload = { v: 1; event: "TEST"; kind: "test" | "verify_email"; channelName: string; link?: string };
+export type TestPayload = {
+  v: 1; event: "TEST"; kind: "test" | "verify_email" | "confirm_account"; channelName: string; link?: string;
+};
 
 export const testPayloadSchema: z.ZodType<TestPayload> = z.object({
   v: z.literal(1),
   event: z.literal("TEST"),
-  kind: z.enum(["test", "verify_email"]),
+  kind: z.enum(["test", "verify_email", "confirm_account"]),
   channelName: z.string(),
   link: z.string().url().optional(),
 });

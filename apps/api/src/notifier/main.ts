@@ -2,6 +2,7 @@
 import "dotenv/config";
 import { metrics } from "@opentelemetry/api";
 import pg from "pg";
+import { openAccountAddress } from "../lib/accountmail.js";
 import { createLogger } from "../lib/log.js";
 import { setupMetrics } from "../lib/metrics.js";
 import { createRedis, createSubscriber } from "../lib/redis.js";
@@ -27,6 +28,7 @@ const notifier = new Notifier({
   store,
   senders: createSenders(config, redis),
   resolve: createChannelResolver(config.encKeys),
+  accountAddress: (row) => openAccountAddress(config.encKeys, row.payload),
   metrics: createNotifierMetrics(metrics.getMeter("notifier"), () => store.counts()),
   log,
 });

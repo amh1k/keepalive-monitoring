@@ -5,7 +5,8 @@ export type OutboxRow = {
   id: string;
   idempotencyKey: string;
   userId: string;
-  channelId: string;
+  /** Null for account confirmation mail, which has no channel. */
+  channelId: string | null;
   incidentId: string | null;
   eventType: "DOWN" | "RECOVERED" | "TEST";
   payload: unknown;

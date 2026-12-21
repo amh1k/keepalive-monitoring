@@ -17,6 +17,12 @@ const a = (href: string, text: string) => `<a href="${escapeHtml(href)}">${escap
 
 export function renderEmail(p: AlertPayload | TestPayload, links: Links | null): { subject: string; text: string; html: string } {
   if (!isAlert(p)) {
+    if (p.kind === "confirm_account" && p.link) {
+      // Fixed text: nothing the person typed (final review C2).
+      const text = `Confirm your email address to finish creating your Keepalive account:\n\n${p.link}\n\nThe link works for 24 hours. If you didn't sign up, ignore this email: no account is created.`;
+      const html = `<p>Confirm your email address to finish creating your Keepalive account.</p><p>${a(p.link, "Confirm my email")}</p><p>The link works for 24 hours. If you didn't sign up, ignore this email: no account is created.</p>`;
+      return { subject: "Confirm your Keepalive account", text, html };
+    }
     if (p.kind === "verify_email" && p.link) {
       // No text the user chose: someone could otherwise mail any address their own words from our domain.
       const text = `Confirm that this address should receive Keepalive alerts:\n\n${p.link}\n\nThe link works for 24 hours. If you didn't ask for this, ignore this email.`;
@@ -59,7 +65,7 @@ export function emailSender(
       if (!to) return { kind: "failed", error: "invalid channel config" };
       const key = emailDayKey(ctx.now());
       try {
-        if (p.event === "TEST" && "kind" in p && p.kind === "verify_email") {
+        if (p.event === "TEST" && "kind" in p && (p.kind === "verify_email" || p.kind === "confirm_account")) {
           const vk = verifyEmailDayKey(ctx.now());
           const v = await redis.incr(vk);
           if (v === 1) await redis.expire(vk, DAY_KEY_TTL_S);

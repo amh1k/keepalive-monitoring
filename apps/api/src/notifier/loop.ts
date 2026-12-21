@@ -15,6 +15,8 @@ export type NotifierDeps = {
   resolve(ch: ChannelRow): ResolvedChannel;
   metrics: NotifierMetrics;
   log: Logger;
+  /** Opens the sealed address of account mail (a row without a channel). */
+  accountAddress?(row: OutboxRow): string | null;
 };
 
 const isVerifyEmail = (row: OutboxRow) =>
@@ -39,9 +41,10 @@ export class Notifier {
     // different channels in parallel.
     const byChannel = new Map<string, OutboxRow[]>();
     for (const r of rows) {
-      const list = byChannel.get(r.channelId);
+      const key = r.channelId ?? `row:${r.id}`;
+      const list = byChannel.get(key);
       if (list) list.push(r);
-      else byChannel.set(r.channelId, [r]);
+      else byChannel.set(key, [r]);
     }
     await pool([...byChannel.values()], MAX_IN_FLIGHT, async (list) => {
       for (const row of list) await this.process(row);
@@ -58,6 +61,7 @@ export class Notifier {
     if (await store.alreadyDelivered(row.idempotencyKey)) {
       return { outcome: { kind: "skipped", reason: "already delivered" }, type: "UNKNOWN", attempted: false };
     }
+    if (row.channelId == null) return this.decideAccountMail(row);
     const ch = await store.channel(row.channelId);
     if (!ch) return { outcome: { kind: "skipped", reason: "channel deleted" }, type: "UNKNOWN", attempted: false };
     const type = ch.type;
@@ -85,6 +89,24 @@ export class Notifier {
       outcome = { kind: "retry", error: e instanceof Error ? e.message || e.name : String(e) };
     }
     return { outcome, type, attempted: true };
+  }
+
+  /** Account confirmation mail: the EMAIL sender at the sealed address. */
+  private async decideAccountMail(row: OutboxRow): Promise<{ outcome: Outcome | null; type: string; attempted: boolean }> {
+    const to = this.deps.accountAddress?.(row) ?? null;
+    if (!to) return { outcome: { kind: "failed", error: "invalid account mail" }, type: "EMAIL", attempted: false };
+    if (!(await this.deps.store.renew(row))) return { outcome: null, type: "EMAIL", attempted: false };
+    const channel: ResolvedChannel = {
+      id: "account", userId: row.userId, type: "EMAIL", name: "account", enabled: true, isDemoFeed: false,
+      verifiedAt: null, encKeyId: 0, config: { to },
+    };
+    let outcome: Outcome;
+    try {
+      outcome = await this.deps.senders.EMAIL.send(row, channel, AbortSignal.timeout(SEND_TIMEOUT_MS));
+    } catch (e) {
+      outcome = { kind: "retry", error: e instanceof Error ? e.message || e.name : String(e) };
+    }
+    return { outcome, type: "EMAIL", attempted: true };
   }
 
   private async process(row: OutboxRow): Promise<void> {

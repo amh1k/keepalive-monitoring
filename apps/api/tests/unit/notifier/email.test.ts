@@ -76,6 +76,28 @@ describe("email", () => {
     expect(v.text).toContain(link);
   });
 
+  it("the account confirmation email has a fixed text and the link", () => {
+    const link = "http://localhost:5173/confirm-account/abc.def";
+    const v = renderEmail({ v: 1, event: "TEST", kind: "confirm_account", channelName: "account", link }, null);
+    expect(v.subject).toBe("Confirm your Keepalive account");
+    expect(v.text).toContain(link);
+    expect(v.html).toContain(`href="${link}"`);
+    expect(v.text).toContain("24 hours");
+  });
+
+  it("account confirmations share the confirmation cap", async () => {
+    const r = await receiver((_q, res) => res.writeHead(200, { "content-type": "application/json" }).end('{"id":"e"}'));
+    open.push(r);
+    const counts = new Map<string, number>();
+    const perKey = { incr: async (k: string) => (counts.set(k, (counts.get(k) ?? 0) + 1), counts.get(k)!), expire: async () => 1 };
+    const s = createSenders(config({ KA_RESEND_API_KEY: "k", KA_RESEND_API_URL: r.url }), perKey);
+    const mail = (i: number) =>
+      row("TEST", { v: 1, event: "TEST", kind: "confirm_account", channelName: "account", link: "http://x/confirm-account/t" }, `acct:${i}`);
+    const to = channel("EMAIL", { to: "a@example.com" });
+    for (let i = 0; i < 20; i++) expect((await s.EMAIL.send(mail(i), to, signal())).kind).toBe("delivered");
+    expect(await s.EMAIL.send(mail(20), to, signal())).toMatchObject({ kind: "failed", error: "EMAIL_VERIFY_DAILY_CAP" });
+  });
+
   it("confirmation emails use at most 20 of the day's emails, so alerts still go out", async () => {
     const r = await receiver((_q, res) => res.writeHead(200, { "content-type": "application/json" }).end('{"id":"e"}'));
     open.push(r);

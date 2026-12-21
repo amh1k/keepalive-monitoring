@@ -74,6 +74,41 @@ describe("Notifier.runOnce", () => {
   });
 });
 
+describe("account mail (no channel)", () => {
+  it("goes to the EMAIL sender at the sealed address, never to a channel", async () => {
+    const r: OutboxRow = {
+      ...row(1, "x"), channelId: null,
+      payload: { v: 1, event: "TEST", kind: "confirm_account", channelName: "account", link: "http://x/confirm-account/t" },
+    };
+    const finished: Array<[string, Outcome]> = [];
+    const sent: string[] = [];
+    const email: Sender = { async send(_r, ch) { sent.push(ch.config.to!); return { kind: "delivered", latencyMs: 1 }; } };
+    const other: Sender = { async send() { throw new Error("wrong sender"); } };
+    const store = fakeStore([r], finished);
+    (store as unknown as { channel: () => never }).channel = () => { throw new Error("no channel lookup"); };
+    const n = new Notifier({
+      store, senders: { DISCORD: other, SLACK: other, EMAIL: email, WEBHOOK: other },
+      resolve: () => { throw new Error("no resolve"); }, accountAddress: () => "me@example.io",
+      metrics: { finished() {} }, log: silent,
+    });
+    await n.runOnce();
+    expect(sent).toEqual(["me@example.io"]);
+    expect(finished[0]![1]).toMatchObject({ kind: "delivered" });
+  });
+
+  it("fails without a send when the address can't be opened", async () => {
+    const r: OutboxRow = { ...row(2, "x"), channelId: null };
+    const finished: Array<[string, Outcome]> = [];
+    const s: Sender = { async send() { throw new Error("sent"); } };
+    const n = new Notifier({
+      store: fakeStore([r], finished), senders: { DISCORD: s, SLACK: s, EMAIL: s, WEBHOOK: s },
+      resolve: () => { throw new Error("no resolve"); }, accountAddress: () => null, metrics: { finished() {} }, log: silent,
+    });
+    await n.runOnce();
+    expect(finished[0]![1]).toEqual({ kind: "failed", error: "invalid account mail" });
+  });
+});
+
 describe("Notifier.run (final review C1, I1)", () => {
   const senders = (s: Sender) => ({ DISCORD: s, SLACK: s, EMAIL: s, WEBHOOK: s });
   const resolve = (c: ChannelRow) => ({ ...c, config: { url: "https://x" } });

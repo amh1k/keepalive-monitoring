@@ -12,7 +12,7 @@ const MAX_ERROR = 1024;
 const clip = (s: string) => (s.length > MAX_ERROR ? s.slice(0, MAX_ERROR) : s);
 
 type DbOutbox = {
-  id: string; idempotency_key: string; user_id: string; channel_id: string; incident_id: string | null;
+  id: string; idempotency_key: string; user_id: string; channel_id: string | null; incident_id: string | null;
   event_type: OutboxRow["eventType"]; payload: unknown; traceparent: string | null; status: string;
   attempts: number; claimed_by: string; created_at: Date;
 };
@@ -69,7 +69,7 @@ export class OutboxStore {
        ), due AS (
          SELECT id, next_attempt_at AS due_at FROM (
            SELECT id, next_attempt_at,
-                  row_number() OVER (PARTITION BY channel_id ORDER BY next_attempt_at, id) AS rn
+                  row_number() OVER (PARTITION BY coalesce(channel_id, id) ORDER BY next_attempt_at, id) AS rn
            FROM cand
          ) ranked
          WHERE rn <= $4
