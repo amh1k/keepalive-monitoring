@@ -52,3 +52,20 @@
     padding: 18px;
   }
 }
+
+/* "Check your inbox" after sign-up. */
+.sent p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.sent b {
+  font-family: var(--mono);
+  font-weight: 500;
+  word-break: break-all;
+}
+
+.quiet {
+  color: var(--muted);
+}

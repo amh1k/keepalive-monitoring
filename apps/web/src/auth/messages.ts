@@ -6,6 +6,8 @@ export function formMessage(e: unknown): string {
   switch (e.code) {
     case "INVALID_CREDENTIALS":
       return "The email or password is wrong.";
+    case "EMAIL_NOT_CONFIRMED":
+      return "Confirm your email first. Open the link we sent you, or send it again below.";
     case "EMAIL_TAKEN":
       return "An account with this email already exists. Sign in instead.";
     case "RATE_LIMITED":

@@ -6,8 +6,11 @@ import type { User } from "../api/types";
 import { CredentialsForm } from "./CredentialsForm";
 import { ProviderButtons } from "./ProviderButtons";
 
-/** "Save my monitors": turns the guest into a full account; its monitors are kept. */
-export function UpgradeForm(): ReactNode {
+/**
+ * "Save my monitors": gives the guest a pending email and mails the link; the guest becomes an account,
+ * monitors and all, when it is clicked (email verification design).
+ */
+export function UpgradeForm({ onSent }: { onSent?(): void }): ReactNode {
   const qc = useQueryClient();
   return (
     <>
@@ -20,6 +23,7 @@ export function UpgradeForm(): ReactNode {
         const { user } = await api<{ user: User }>("/api/v2/auth/upgrade", { method: "POST", json: values });
         qc.setQueryData(keys.me, user);
         await qc.invalidateQueries({ queryKey: keys.me });
+        onSent?.();
       }}
       />
     </>

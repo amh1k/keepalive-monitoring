@@ -24,3 +24,8 @@
   cursor: pointer;
   text-decoration: underline;
 }
+
+.address {
+  font-family: var(--mono);
+  font-weight: 500;
+}

@@ -1,4 +1,5 @@
 import { Link, Outlet, useLocation, useNavigate } from "react-router";
+import { EmailBanner } from "../components/EmailBanner";
 import { GuestBanner } from "../components/GuestBanner";
 import { useMe, useSignOut } from "../auth/session";
 import { useIncidents } from "../api/queries";
@@ -26,7 +27,9 @@ function PublicLayout() {
   return (
     <div className={`${styles.shell} sodium`} data-paused={paused || undefined}>
       <SiteNav user={user} />
-      {user?.isGuest && <GuestBanner user={user} />}
+      {/* Sign-up says the same as the banner, in full. */}
+      {user?.isGuest && pathname !== "/register" && <GuestBanner user={user} />}
+      {user && !user.isGuest && user.emailConfirmed === false && <EmailBanner user={user} />}
       <main className={styles.publicMain}>
         <Outlet />
       </main>
@@ -105,6 +108,7 @@ function AppShell() {
         </div>
       </header>
       {user?.isGuest && <GuestBanner user={user} />}
+      {user && !user.isGuest && user.emailConfirmed === false && <EmailBanner user={user} />}
       <main className={styles.main}>
         <Outlet />
       </main>

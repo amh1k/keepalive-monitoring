@@ -15,6 +15,7 @@ export const routes: RouteObject[] = [
       { path: "/login", lazy: async () => ({ Component: (await import("../pages/Login")).default }) },
       { path: "/register", lazy: async () => ({ Component: (await import("../pages/Register")).default }) },
       { path: "/ack/:token", lazy: async () => ({ Component: (await import("../pages/AckPage")).default }) },
+      { path: "/confirm-account/:token", lazy: async () => ({ Component: (await import("../pages/ConfirmAccount")).default }) },
       { path: "/verify-email/:token", lazy: async () => ({ Component: (await import("../pages/VerifyEmail")).default }) },
       {
         path: "/app",
@@ -34,6 +35,7 @@ export const routes: RouteObject[] = [
           { path: "incidents", lazy: async () => ({ Component: (await import("../pages/Incidents")).default }) },
           { path: "incidents/:id", lazy: async () => ({ Component: (await import("../pages/IncidentPage")).default }) },
           { path: "channels", lazy: async () => ({ Component: (await import("../pages/Channels")).default }) },
+          { path: "keep-monitors", lazy: async () => ({ Component: (await import("../pages/KeepMonitors")).default }) },
           { path: "settings", lazy: async () => ({ Component: (await import("../pages/Settings")).default }) },
         ],
       },

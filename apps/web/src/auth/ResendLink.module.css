@@ -1,0 +1,32 @@
+.resend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.button {
+  font: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.button:disabled {
+  opacity: 0.45;
+  cursor: progress;
+}
+
+.note {
+  font: 13px var(--mono);
+  color: var(--muted);
+}
+
+.err {
+  font: 13px var(--mono);
+  color: var(--alert);
+}

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useState } from "react";
 import type { User } from "../api/types";
+import { ResendLink } from "../auth/ResendLink";
 import styles from "./GuestBanner.module.css";
 
 /** Lazy so the form libraries (zod, react-hook-form) load only once a guest opens it. */
@@ -15,15 +16,24 @@ export function GuestBanner({ user }: { user: User }) {
         <p>
           You are using a guest account. Its monitors are deleted 24 hours after your last visit
           {expires ? ` (now ${expires.toLocaleString()})` : ""}.{" "}
-          {!open && (
+          {!open && !user.pendingEmail && (
             <button type="button" className={styles.linkButton} onClick={() => setOpen(true)}>
               Save my monitors
             </button>
           )}
         </p>
+        {user.pendingEmail && !open && (
+          <p>
+            We sent a link to <b className={styles.address}>{user.pendingEmail}</b>. Open it to keep your monitors as an
+            account. <ResendLink />{" "}
+            <button type="button" className={styles.linkButton} onClick={() => setOpen(true)}>
+              Use another address
+            </button>
+          </p>
+        )}
         {open && (
           <Suspense fallback={<p>Loading…</p>}>
-            <UpgradeForm />
+            <UpgradeForm onSent={() => setOpen(false)} />
           </Suspense>
         )}
       </div>

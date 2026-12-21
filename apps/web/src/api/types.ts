@@ -97,7 +97,16 @@ export type RoundRow = {
 
 export type LatencyPoint = { bucket: string; region: string; p50: number; p95: number };
 
-export type User = { id: string; email: string | null; isGuest: boolean; guestExpiresAt: string | null; hasPassword?: boolean };
+/** Guest monitors that didn't fit into the account, waiting for the member to pick (guest-to-account design). */
+export type PendingMerge = { room: number; monitors: { id: string; name: string; type: string; target: string | null }[] };
+
+export type User = {
+  id: string; email: string | null; isGuest: boolean; guestExpiresAt: string | null; hasPassword?: boolean;
+  /** The address waiting for its confirmation link. */
+  pendingEmail?: string | null;
+  emailConfirmed?: boolean;
+  pendingMerge?: PendingMerge | null;
+};
 
 /** Sign in with GitHub and Google (M4 Task 16). */
 export type Provider = "github" | "google";

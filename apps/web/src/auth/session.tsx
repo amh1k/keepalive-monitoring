@@ -76,5 +76,7 @@ export function RequireUser({ children }: { children: ReactNode }): ReactNode {
     const next = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/login?next=${next}`} replace />;
   }
+  // Guest monitors that didn't fit wait for a choice: that screen comes first (guest-to-account design).
+  if (me.data.pendingMerge && location.pathname !== "/app/keep-monitors") return <Navigate to="/app/keep-monitors" replace />;
   return children;
 }

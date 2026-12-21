@@ -1,11 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import { keys } from "../api/queries";
 import type { User } from "../api/types";
+import type { Credentials } from "../auth/credentials";
 import { CredentialsForm } from "../auth/CredentialsForm";
 import { appReturnTo, oauthMessage } from "../auth/oauth";
 import { ProviderButtons } from "../auth/ProviderButtons";
+import { ResendLink } from "../auth/ResendLink";
 import { safeNext } from "../auth/session";
 import ex from "../landing/exhibit.module.css";
 import styles from "./Auth.module.css";
@@ -16,6 +19,8 @@ export function Login() {
   const [params] = useSearchParams();
   const next = safeNext(params.get("next"));
   const oauthError = params.get("oauth_error");
+  /** Set when the password was right but the email was never confirmed: what the resend sends. */
+  const [unconfirmed, setUnconfirmed] = useState<Credentials | null>(null);
   return (
     <section className={styles.page}>
       <h1>Sign in</h1>
@@ -30,11 +35,20 @@ export function Login() {
           mode="login"
           submitLabel="Sign in"
           onSubmit={async (values) => {
-            const { user } = await api<{ user: User }>("/api/v2/auth/login", { method: "POST", json: values });
+            setUnconfirmed(null);
+            let user: User;
+            try {
+              ({ user } = await api<{ user: User }>("/api/v2/auth/login", { method: "POST", json: values }));
+            } catch (e) {
+              if (e instanceof ApiError && e.code === "EMAIL_NOT_CONFIRMED") setUnconfirmed(values);
+              throw e;
+            }
             qc.setQueryData(keys.me, user);
-            await navigate(next, { replace: true });
+            // Guest monitors that didn't fit wait for a choice first (guest-to-account design).
+            await navigate(user.pendingMerge ? "/app/keep-monitors" : next, { replace: true });
           }}
         />
+        {unconfirmed && <ResendLink credentials={unconfirmed} />}
       </div>
       <p className={styles.alt}>
         No account? <Link to={`/register${params.size ? `?${params}` : ""}`}>Create one</Link>

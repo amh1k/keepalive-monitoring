@@ -1,0 +1,84 @@
+/* The one-time choice after a guest signs into a full account: a plain ledger of rows, one checkbox each. */
+.page {
+  max-width: 40rem;
+  margin: 48px auto;
+  padding: 0 18px;
+  display: grid;
+  gap: 16px;
+}
+
+.page h1 {
+  font-family: var(--display);
+  font-weight: var(--display-weight);
+  font-size: 28px;
+  line-height: 1.1;
+  letter-spacing: var(--display-track);
+  margin: 0;
+}
+
+.lead {
+  margin: 0;
+  color: var(--ink);
+  font-size: 16px;
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line-2);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 12rem) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 12px 4px;
+  border-bottom: 1px solid var(--line-2);
+  cursor: pointer;
+}
+
+.row input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+
+.on .name {
+  color: var(--accent);
+}
+
+.name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.target {
+  font: 13px var(--mono);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.count {
+  margin: 0;
+  font: 13px var(--mono);
+  color: var(--muted);
+}
+
+.over {
+  color: var(--alert);
+}
+
+@media (max-width: 640px) {
+  .row {
+    grid-template-columns: 20px minmax(0, 1fr);
+  }
+
+  .target {
+    grid-column: 2;
+  }
+}
