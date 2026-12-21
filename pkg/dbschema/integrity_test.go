@@ -19,6 +19,8 @@ func TestInvalidRowsAreRefused(t *testing.T) {
 		// Accounts
 		{"member account without an email", checkViolation, "users_member_email",
 			`INSERT INTO users (is_guest, password_hash) VALUES (false, 'h')`, none},
+		{"outbox row without a channel that isn't account mail", checkViolation, "outbox_channel_or_account",
+			`INSERT INTO outbox (idempotency_key, user_id, event_type, payload) VALUES ('k', $1, 'TEST', '{"kind":"test"}')`, userA},
 		{"guest without an expiry", checkViolation, "users_guest_expiry",
 			`INSERT INTO users (is_guest) VALUES (true)`, none},
 		{"email without an @", checkViolation, "users_email_shape",
