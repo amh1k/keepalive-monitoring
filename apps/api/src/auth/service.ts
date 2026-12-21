@@ -6,7 +6,8 @@ import { createDemoForGuest } from "../demo/service.js";
 import { HttpError } from "../lib/errors.js";
 import { randomToken, sha256 } from "../lib/tokens.js";
 import { BCRYPT_COST, emailTaken, notConfirmed, pendingWithPassword, setPending } from "./confirm.js";
-import { ACCESS_TTL_S, REFRESH_TTL_S } from "./cookies.js";
+import { ACCESS_COOKIE, ACCESS_TTL_S, REFRESH_COOKIE, REFRESH_TTL_S } from "./cookies.js";
+import { pendingMerge } from "./merge.js";
 
 /** Refresh-token reuse within this window counts as two tabs racing (D16). */
 const RACE_WINDOW_S = 10;
@@ -106,6 +107,22 @@ export async function upgrade(deps: Deps, userId: string, email: string, passwor
   await setPending(deps, userId, email, password);
 }
 
+/**
+ * The guest this browser holds, if any: from the access token, or (once that has expired) from a live refresh
+ * token, without rotating it. Used when the browser signs into an account, so the guest's work comes along.
+ */
+export async function guestFromCookies(deps: Deps, cookies: Record<string, unknown> | undefined): Promise<string | undefined> {
+  const at = cookies?.[ACCESS_COOKIE];
+  const claims = typeof at === "string" ? verifyAccessToken(deps, at) : undefined;
+  if (claims) return claims.guest ? claims.sub : undefined;
+  const rt = cookies?.[REFRESH_COOKIE];
+  if (typeof rt !== "string") return undefined;
+  const rows = await deps.prisma.$queryRaw<{ id: string }[]>`
+    SELECT u.id FROM refresh_tokens t JOIN users u ON u.id = t.user_id
+    WHERE t.token_hash = ${sha256(rt)} AND t.used_at IS NULL AND t.revoked_at IS NULL AND t.expires_at > now() AND u.is_guest`;
+  return rows[0]?.id;
+}
+
 const tokenInvalid = () => new HttpError(401, "TOKEN_INVALID", "The session is invalid or has expired");
 
 /** Rotates a refresh token. See M2 plan Task 8, "Refresh, step by step". */
@@ -169,5 +186,7 @@ export async function me(deps: Deps, userId: string) {
     /** The address waiting for its link, if any. */
     pendingEmail: u.pending_email,
     emailConfirmed: !u.is_guest && u.email != null && u.email_verified_at != null,
+    /** Guest monitors that didn't fit, waiting for the member's choice. */
+    pendingMerge: u.is_guest ? null : await pendingMerge(deps, u.id),
   };
 }

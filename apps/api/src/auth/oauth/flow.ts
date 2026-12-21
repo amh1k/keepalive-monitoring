@@ -4,6 +4,7 @@ import { endDemo } from "../../demo/service.js";
 import { isUniqueViolation } from "../../lib/db.js";
 import { oauthKey } from "../../lib/rediskeys.js";
 import { randomToken, sha256 } from "../../lib/tokens.js";
+import { adoptGuest } from "../merge.js";
 import { type Session, startSession } from "../service.js";
 import { authorizeUrl, exchange, OAuthError, type Provider, type ProviderIdentity } from "./providers.js";
 
@@ -12,6 +13,7 @@ export const OAUTH_COOKIE_PATH = "/api/v2/auth/oauth";
 export const OAUTH_TTL_S = 600;
 
 const SETTINGS = "/app/settings";
+const KEEP_MONITORS = "/app/keep-monitors";
 
 type Pending = {
   provider: Provider;
@@ -19,7 +21,10 @@ type Pending = {
   nonce: string;
   bindHash: string;
   returnTo: string;
+  /** A member linking a provider from Settings. */
   linkUserId: string | null;
+  /** The guest this browser held at the start: it becomes the account, or its monitors move into it. */
+  guestId?: string | null;
 };
 
 export function pkcePair(): { verifier: string; challenge: string } {
@@ -35,12 +40,14 @@ export function safeReturnTo(v: unknown): string | null {
   return v;
 }
 
-export async function startFlow(deps: Deps, p: Provider, linkUserId: string | null, returnTo: string): Promise<{ url: string; bindToken: string }> {
+export async function startFlow(
+  deps: Deps, p: Provider, linkUserId: string | null, returnTo: string, guestId: string | null = null,
+): Promise<{ url: string; bindToken: string }> {
   const state = randomToken(32);
   const bindToken = randomToken(32);
   const nonce = randomToken(16);
   const { verifier, challenge } = pkcePair();
-  const pending: Pending = { provider: p, verifier, nonce, bindHash: sha256(bindToken).toString("hex"), returnTo, linkUserId };
+  const pending: Pending = { provider: p, verifier, nonce, bindHash: sha256(bindToken).toString("hex"), returnTo, linkUserId, guestId };
   await deps.redis.set(oauthKey(state), JSON.stringify(pending), "EX", OAUTH_TTL_S);
   return { url: authorizeUrl(deps, p, { state, challenge, nonce }), bindToken };
 }
@@ -81,7 +88,8 @@ export async function finishFlow(
     throw e;
   }
 
-  const r = await resolveAccount(deps, p, ident, pending.linkUserId).catch((e: unknown) => {
+  const guestId = pending.guestId ?? null;
+  const r = await resolveAccount(deps, p, ident, pending.linkUserId, guestId).catch((e: unknown) => {
     if (e instanceof OAuthError) throw new OAuthError(e.code, base, e.message);
     if (isUniqueViolation(e)) throw new OAuthError(pending!.linkUserId ? "IDENTITY_IN_USE" : "ACCOUNT_EXISTS", base);
     throw e;
@@ -94,22 +102,39 @@ export async function finishFlow(
       deps.log.error("demo set not ended", { err: String(err) });
     }
   }
+  // Signing into an account that already exists: the guest's monitors come along (or wait for a choice).
+  const merge = guestId && guestId !== r.userId ? await adoptGuest(deps, guestId, r.userId) : "none";
   const session = await startSession(deps, r.userId, false, userAgent);
-  const path = r.linkedMember ? `${SETTINGS}?linked=${p}` : pending.returnTo;
+  const path = r.linkedMember ? `${SETTINGS}?linked=${p}` : merge === "pending" ? KEEP_MONITORS : pending.returnTo;
   return { session, redirect: `${deps.config.webUrl}${path}` };
 }
 
 type Resolved = { userId: string; convertedGuest: boolean; linkedMember: boolean };
 
 /** Spec 4.10's rules, in one transaction. Emails never merge accounts. */
-async function resolveAccount(deps: Deps, p: Provider, ident: ProviderIdentity, linkUserId: string | null): Promise<Resolved> {
+async function resolveAccount(
+  deps: Deps, p: Provider, ident: ProviderIdentity, linkUserId: string | null, guestId: string | null,
+): Promise<Resolved> {
   return deps.prisma.$transaction(async (tx) => {
-    const emailOwner = async (exceptId: string | null) =>
-      (
-        await tx.$queryRaw<{ id: string }[]>`
-          SELECT id FROM users WHERE lower(email) = ${ident.email}
-            AND (${exceptId}::uuid IS NULL OR id <> ${exceptId}::uuid) LIMIT 1`
+    /**
+     * Whether another account holds the provider's (verified) email. A password account that never confirmed
+     * it doesn't (email verification design): it is detached, keeping the address as pending_email.
+     */
+    const emailOwner = async (exceptId: string | null) => {
+      const o = (
+        await tx.$queryRaw<{ id: string; verified: boolean }[]>`
+          SELECT id, email_verified_at IS NOT NULL AS verified FROM users WHERE lower(email) = ${ident.email}
+            AND (${exceptId}::uuid IS NULL OR id <> ${exceptId}::uuid) LIMIT 1 FOR UPDATE`
       )[0];
+      if (o && !o.verified) {
+        await tx.$executeRaw`UPDATE users SET pending_email = email, email = NULL WHERE id = ${o.id}::uuid`;
+        return undefined;
+      }
+      return o;
+    };
+    // Guests waiting on this address by password lose it: the provider proved who owns it.
+    const releasePending = () =>
+      tx.$executeRaw`UPDATE users SET pending_email = NULL WHERE is_guest AND lower(pending_email) = ${ident.email}`;
 
     const known = (
       await tx.$queryRaw<{ user_id: string }[]>`
@@ -118,6 +143,7 @@ async function resolveAccount(deps: Deps, p: Provider, ident: ProviderIdentity, 
 
     if (known) {
       if (linkUserId && linkUserId !== known.user_id) throw new OAuthError("IDENTITY_IN_USE");
+      // A guest signing into this account: finishFlow moves its monitors (guest-to-account design).
       await tx.$executeRaw`
         UPDATE user_identities SET last_used_at = now() WHERE provider = ${p} AND provider_subject = ${ident.subject}`;
       return { userId: known.user_id, convertedGuest: false, linkedMember: linkUserId != null };
@@ -137,19 +163,27 @@ async function resolveAccount(deps: Deps, p: Provider, ident: ProviderIdentity, 
           VALUES (${p}, ${ident.subject}, ${linkUserId}::uuid, ${ident.email})`;
         return { userId: linkUserId, convertedGuest: false, linkedMember: true };
       }
-      // "Save my monitors" with a provider: the guest becomes a member with the provider's email.
-      if (await emailOwner(linkUserId)) throw new OAuthError("ACCOUNT_EXISTS");
-      await tx.$executeRaw`
-        UPDATE users SET email = ${ident.email}, email_verified_at = now(), is_guest = false, guest_expires_at = NULL,
-          updated_at = now()
-        WHERE id = ${linkUserId}::uuid AND is_guest`;
-      await tx.$executeRaw`
-        INSERT INTO user_identities (provider, provider_subject, user_id, email)
-        VALUES (${p}, ${ident.subject}, ${linkUserId}::uuid, ${ident.email})`;
-      return { userId: linkUserId, convertedGuest: true, linkedMember: false };
+    }
+
+    if (guestId) {
+      // A guest with a new identity ("Save my monitors" or "Continue with"): the guest becomes the member.
+      const g = (await tx.$queryRaw<{ x: number }[]>`SELECT 1 AS x FROM users WHERE id = ${guestId}::uuid AND is_guest FOR UPDATE`)[0];
+      if (g) {
+        if (await emailOwner(guestId)) throw new OAuthError("ACCOUNT_EXISTS");
+        await releasePending();
+        await tx.$executeRaw`
+          UPDATE users SET email = ${ident.email}, email_verified_at = now(), is_guest = false, guest_expires_at = NULL,
+            pending_email = NULL, updated_at = now()
+          WHERE id = ${guestId}::uuid AND is_guest`;
+        await tx.$executeRaw`
+          INSERT INTO user_identities (provider, provider_subject, user_id, email)
+          VALUES (${p}, ${ident.subject}, ${guestId}::uuid, ${ident.email})`;
+        return { userId: guestId, convertedGuest: true, linkedMember: false };
+      }
     }
 
     if (await emailOwner(null)) throw new OAuthError("ACCOUNT_EXISTS");
+    await releasePending();
     const created = await tx.$queryRaw<{ id: string }[]>`
       INSERT INTO users (email, email_verified_at) VALUES (${ident.email}, now()) RETURNING id`;
     const userId = created[0]!.id;

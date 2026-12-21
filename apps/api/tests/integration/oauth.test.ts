@@ -356,6 +356,71 @@ describeDb("oauth", () => {
     expect((await ownerDb().query("SELECT is_guest FROM users WHERE id = $1", [g.id])).rows[0].is_guest).toBe(true);
   });
 
+  /** "Continue with GitHub" from the sign-in page while a guest: the guest's cookie, no link. */
+  async function githubAsGuest(email: string, id: number, cookie: string) {
+    const r = await client(t.app).post("/api/v2/auth/oauth/github/start").set("Cookie", cookie).send({});
+    expect(r.status).toBe(200);
+    const url = new URL(r.body.url);
+    const code = randomUUID();
+    fake.githubCode(code, { id, emails: [{ email, primary: true, verified: true }] });
+    const res = await callback("github", { code, state: url.searchParams.get("state")! }, cookieValue(r, "ka_oauth")!);
+    const u = await userByEmail(email);
+    if (u) trackUser(u.id);
+    return res;
+  }
+  const guestMonitor = async (g: { id: string }, name = "Mine") =>
+    (await ownerDb().query(`INSERT INTO monitors (user_id, type, name, target) VALUES ($1, 'HTTP', $2, 'https://example.com') RETURNING id`,
+      [g.id, name])).rows[0].id as string;
+
+  it("a guest continuing with a new GitHub identity becomes the account", async () => {
+    const g = await signInGuest(t.app);
+    await guestMonitor(g);
+    const email = uniqueEmail("guest-continue");
+    const res = await githubAsGuest(email, ghId(), g.cookie);
+    expect(res.headers.location).toBe(`${ORIGIN}/app`);
+    expect((await userByEmail(email)).id).toBe(g.id);
+  });
+
+  it("a guest signing into an existing GitHub account brings its monitors", async () => {
+    const id = ghId();
+    const email = uniqueEmail("gh-owner");
+    await githubSignIn(email, id);
+    const owner = await userByEmail(email);
+    const g = await signInGuest(t.app);
+    const mon = await guestMonitor(g);
+    const res = await githubAsGuest(uniqueEmail("ignored"), id, g.cookie);
+    expect(res.headers.location).toBe(`${ORIGIN}/app`);
+    expect(verifyAccessToken(t.deps, cookieValue(res, "ka_at")!)?.sub).toBe(owner.id);
+    expect((await ownerDb().query("SELECT user_id FROM monitors WHERE id = $1", [mon])).rows[0].user_id).toBe(owner.id);
+    expect((await ownerDb().query("SELECT 1 FROM users WHERE id = $1", [g.id])).rows).toHaveLength(0);
+  });
+
+  it("over the limit, a provider sign-in lands on the choice", async () => {
+    const id = ghId();
+    const email = uniqueEmail("gh-full");
+    await githubSignIn(email, id);
+    const owner = await userByEmail(email);
+    for (let i = 0; i < 20; i++) await guestMonitor({ id: owner.id }, `a${i}`);
+    const g = await signInGuest(t.app);
+    await guestMonitor(g);
+    const res = await githubAsGuest(uniqueEmail("ignored"), id, g.cookie);
+    expect(res.headers.location).toBe(`${ORIGIN}/app/keep-monitors`);
+    expect((await ownerDb().query("SELECT 1 FROM users WHERE id = $1", [g.id])).rows).toHaveLength(1);
+  });
+
+  it("an unconfirmed password account doesn't block a provider sign-in for its address", async () => {
+    const email = uniqueEmail("squat");
+    const legacy = (await ownerDb().query(`INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`, [email])).rows[0].id;
+    trackUser(legacy);
+    const { res } = await githubSignIn(email);
+    expect(loginError(res)).toBeNull();
+    const now = await userByEmail(email);
+    expect(now.id).not.toBe(legacy);
+    expect(now.email_verified_at).not.toBeNull();
+    const old = (await ownerDb().query("SELECT email, pending_email FROM users WHERE id = $1", [legacy])).rows[0];
+    expect(old).toEqual({ email: null, pending_email: email });
+  });
+
   it("link needs a session", async () => {
     const r = await client(t.app).post("/api/v2/auth/oauth/github/start").send({ link: true });
     expect(r.status).toBe(401);

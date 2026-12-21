@@ -19,6 +19,9 @@ export const verifyEmailDayKey = (d: Date) =>
 export const confirmSendsHourKey = (userId: string, d: Date) =>
   `ka:rl:confirm:${userId}:${d.toISOString().slice(0, 13).replace(/[-T]/g, "")}`;
 
+/** A guest waiting for its member to choose which monitors to keep (guest-to-account design): the guest's id, 24 h. */
+export const mergeKey = (memberId: string) => `ka:merge:${memberId}`;
+
 export const verifySendsKey = (userId: string, d: Date) =>
   `ka:rl:verify:${userId}:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
 /** Demo sessions started from one address on one UTC day. */

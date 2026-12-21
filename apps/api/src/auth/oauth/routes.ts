@@ -4,7 +4,7 @@ import type { Deps } from "../../app.js";
 import { HttpError } from "../../lib/errors.js";
 import { ACCESS_COOKIE, setSessionCookies } from "../cookies.js";
 import { requireUser } from "../middleware.js";
-import { verifyAccessToken } from "../service.js";
+import { guestFromCookies, verifyAccessToken } from "../service.js";
 import { finishFlow, OAUTH_COOKIE, OAUTH_COOKIE_PATH, OAUTH_TTL_S, safeReturnTo, startFlow } from "./flow.js";
 import { listSignInMethods, unlink } from "./identities.js";
 import { clientFor, OAuthError, type Provider, PROVIDERS } from "./providers.js";
@@ -34,15 +34,17 @@ export function addOAuthRoutes(r: Router, deps: Deps, limit: RequestHandler): vo
     const body = startSchema.parse(req.body ?? {});
     const returnTo = body.returnTo === undefined ? "/app" : safeReturnTo(body.returnTo);
     if (!returnTo) throw new HttpError(400, "VALIDATION_FAILED", "returnTo must be a path under /app");
+    // Decided here, never in the callback, which can't see the Strict session cookies (D70).
+    // A guest's browser carries its guest along, link or not (guest-to-account design).
+    const guestId = (await guestFromCookies(deps, req.cookies)) ?? null;
     let linkUserId: string | null = null;
-    if (body.link) {
-      // Decided here, never in the callback, which can't see the Strict session cookie (D70).
+    if (body.link && !guestId) {
       const token: unknown = req.cookies?.[ACCESS_COOKIE];
       const claims = typeof token === "string" ? verifyAccessToken(deps, token) : undefined;
       if (!claims) throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
       linkUserId = claims.sub;
     }
-    const { url, bindToken } = await startFlow(deps, p, linkUserId, returnTo);
+    const { url, bindToken } = await startFlow(deps, p, linkUserId, returnTo, guestId);
     res.cookie(OAUTH_COOKIE, bindToken, { ...cookieOpts, maxAge: OAUTH_TTL_S * 1000 });
     res.json({ url });
   });
