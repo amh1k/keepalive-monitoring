@@ -85,12 +85,12 @@ export async function login(deps: Deps, email: string, password: string, userAge
   return startSession(deps, user.id, false, userAgent);
 }
 
-export async function createGuest(deps: Deps, userAgent?: string): Promise<Session> {
+export async function createGuest(deps: Deps, userAgent?: string, ip?: string): Promise<Session> {
   const rows = await deps.prisma.$queryRaw<{ id: string }[]>`
     INSERT INTO users (is_guest, guest_expires_at) VALUES (true, now() + ${GUEST_TTL}::interval) RETURNING id`;
   // The populated dashboard (D55). Without it the guest still works, so a failure is only logged.
   try {
-    await createDemoForGuest(deps, rows[0]!.id);
+    await createDemoForGuest(deps, rows[0]!.id, ip);
   } catch (err) {
     deps.log.error("demo set not created", { err: String(err) });
   }

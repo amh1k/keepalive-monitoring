@@ -49,7 +49,8 @@ export class Notifier {
     return rows.length;
   }
 
-  private async decide(row: OutboxRow): Promise<{ outcome: Outcome; type: string; attempted: boolean }> {
+  /** `outcome: null` means the claim was lost before sending: nothing is sent or written. */
+  private async decide(row: OutboxRow): Promise<{ outcome: Outcome | null; type: string; attempted: boolean }> {
     const { store, senders, resolve } = this.deps;
     if (row.attempts > MAX_ATTEMPTS) {
       return { outcome: { kind: "failed", error: "too many attempts" }, type: "UNKNOWN", attempted: false };
@@ -74,6 +75,9 @@ export class Notifier {
     }
     const sender = senders[type];
     if (!sender) return { outcome: { kind: "failed", error: `unsupported channel type ${type}` }, type, attempted: true };
+    // Restart the lease from now, still only if this claim holds: a row that waited behind its channel's
+    // earlier rows must not be claimed and sent again by another notifier (final review I1).
+    if (!(await store.renew(row))) return { outcome: null, type, attempted: false };
     let outcome: Outcome;
     try {
       outcome = await sender.send(row, resolved, AbortSignal.timeout(SEND_TIMEOUT_MS));
@@ -87,6 +91,10 @@ export class Notifier {
     const { store, metrics, log } = this.deps;
     try {
       const { outcome, type, attempted } = await this.decide(row);
+      if (!outcome) {
+        log.warn("outbox row was claimed again before it was sent", { outbox_id: row.id });
+        return;
+      }
       const res = await store.finish(row, outcome, type, { attempted });
       if (res === "stale") {
         log.warn("outbox row was claimed again before this attempt finished", { outbox_id: row.id, outcome: outcome.kind });
@@ -135,12 +143,12 @@ export class Notifier {
       })();
     }
 
-    const graceAfterAbort = () =>
-      new Promise<void>((resolve) => {
-        const start = () => setTimeout(resolve, SHUTDOWN_GRACE_MS).unref();
-        if (signal.aborted) start();
-        else signal.addEventListener("abort", start, { once: true });
-      });
+    // One promise for the whole run: a listener added per pass would pile up (final review C1).
+    const graceAfterAbort = new Promise<void>((resolve) => {
+      const start = () => setTimeout(resolve, SHUTDOWN_GRACE_MS).unref();
+      if (signal.aborted) start();
+      else signal.addEventListener("abort", start, { once: true });
+    });
 
     while (!signal.aborted) {
       poked = false;
@@ -149,7 +157,7 @@ export class Notifier {
         (n) => void (processed = n),
         (e) => this.deps.log.error("outbox claim failed", { err: String(e) }),
       );
-      await Promise.race([batch, graceAfterAbort()]);
+      await Promise.race([batch, graceAfterAbort]);
       if (signal.aborted) break;
       if (processed >= CLAIM_LIMIT || poked) continue;
       await new Promise<void>((resolve) => {

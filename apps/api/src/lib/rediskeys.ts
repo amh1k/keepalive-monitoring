@@ -11,6 +11,15 @@ export const chaosGapKey = (sid: string) => `ka:rl:chaos:${sid}:gap`;
 /** Break-it clicks in the current Unix hour. */
 export const chaosHourKey = (sid: string, d: Date) => `ka:rl:chaos:${sid}:h:${Math.floor(d.getTime() / 3_600_000)}`;
 /** Emails sent on this UTC day: ka:email:YYYYMMDD. */
+/** Confirmation emails' own share of the day (final review C2). */
+export const verifyEmailDayKey = (d: Date) =>
+  `ka:email:verify:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
+/** Confirmation emails one user may trigger per UTC day (final review C2). */
+export const verifySendsKey = (userId: string, d: Date) =>
+  `ka:rl:verify:${userId}:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
+/** Demo sessions started from one address on one UTC day. */
+export const demoIpKey = (ip: string, d: Date) =>
+  `ka:rl:demo-ip:${ip}:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
 export const emailDayKey = (d: Date) =>
   `ka:email:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
 

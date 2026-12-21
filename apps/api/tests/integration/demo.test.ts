@@ -4,13 +4,17 @@ import request from "supertest";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { MonitorEvent_Op, MonitorEventSchema, type MonitorEvent } from "../../src/gen/keepalive/v1/events_pb.js";
 import { chaosGapKey, chaosHourKey, chaosKey, fastLaneKey } from "../../src/lib/rediskeys.js";
+import { sweepEndedDemos } from "../../src/demo/service.js";
 import { MONITOR_EVENTS_CHANNEL } from "../../src/monitors/events.js";
 import {
   CLOSED_PORT, closeOwnerDb, makeApp, ownerDb, type Session, signInGuest, signUp, type TestApp, uniqueEmail,
 } from "./helpers.js";
 import { describeDb, env } from "./setup.js";
 
-const DEMO = { KA_DEMO_TARGET_URL: "http://chaos.test", KA_DEMO_EXPIRED_URL: "https://chaos.test:8443", KA_MAX_DEMO_SESSIONS: "100000" };
+const DEMO = {
+  KA_DEMO_TARGET_URL: "http://chaos.test", KA_DEMO_EXPIRED_URL: "https://chaos.test:8443", KA_MAX_DEMO_SESSIONS: "100000",
+  KA_DEMO_SESSIONS_PER_IP: "100000",
+};
 
 describeDb("demo", () => {
   let t: TestApp;
@@ -102,12 +106,61 @@ describeDb("demo", () => {
       expect(await sessionOf(b.id)).toBeUndefined();
       expect(await demoMonitors(b.id)).toHaveLength(0);
       const res = await b.c.get("/api/v2/demo").set("Cookie", b.cookie);
-      expect(res.status).toBe(404);
-      expect(res.body.error.code).toBe("NO_DEMO_SESSION");
+      expect(res.status).toBe(503);
+      expect(res.body.error.code).toBe("DEMO_BUSY");
       expect((await b.c.get("/api/v2/auth/me").set("Cookie", b.cookie)).status).toBe(200);
     } finally {
       await capped.close();
     }
+  });
+
+  it("one address starts at most 3 demos a day", async () => {
+    const limited = await makeApp({ ...DEMO, KA_DEMO_SESSIONS_PER_IP: "3" });
+    try {
+      // Four guests from one address; the test client otherwise gives each request its own.
+      const ip = `10.250.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
+      const guests = [];
+      for (let i = 0; i < 4; i++) guests.push(await signInGuest(limited.app, ip));
+      for (const g of guests.slice(0, 3)) expect(await sessionOf(g.id)).toBeTruthy();
+      const fourth = guests[3]!;
+      expect(await sessionOf(fourth.id)).toBeUndefined();
+      const res = await fourth.c.get("/api/v2/demo").set("Cookie", fourth.cookie);
+      expect(res.status).toBe(429);
+      expect(res.body.error.code).toBe("DEMO_DAILY_LIMIT");
+    } finally {
+      await limited.close();
+    }
+  });
+
+  it("an ended session says so, and its demo monitors are removed", async () => {
+    const { g, sid } = await guestWithDemo();
+    await ownerDb().query("UPDATE chaos_sessions SET expires_at = now() - interval '1 second' WHERE id = $1", [sid]);
+    events.length = 0;
+    const swept = await sweepEndedDemos(t.deps);
+    expect(swept).toBeGreaterThanOrEqual(3);
+    const rows = await demoMonitors(g.id);
+    expect(rows).toHaveLength(3);
+    for (const m of rows) expect(m.deleted_at).not.toBeNull();
+    const feed = await ownerDb().query("SELECT 1 FROM notification_channels WHERE user_id = $1 AND is_demo_feed", [g.id]);
+    expect(feed.rowCount).toBe(0);
+    await settle();
+    const deleted = new Set(events.filter((e) => e.op === MonitorEvent_Op.DELETED).map((e) => e.monitorId));
+    for (const m of rows) expect(deleted.has(m.id)).toBe(true);
+    const res = await g.c.get("/api/v2/demo").set("Cookie", g.cookie);
+    expect(res.status).toBe(410);
+    expect(res.body.error.code).toBe("DEMO_ENDED");
+    // A second sweep finds nothing more for this guest.
+    await sweepEndedDemos(t.deps);
+    expect((await demoMonitors(g.id)).every((m) => m.deleted_at)).toBe(true);
+  });
+
+  it("clicks don't stretch a session past its 24 hours", async () => {
+    const { g, sid } = await guestWithDemo();
+    const before = (await ownerDb().query("SELECT expires_at FROM chaos_sessions WHERE id = $1", [sid])).rows[0].expires_at;
+    await ownerDb().query("UPDATE chaos_sessions SET expires_at = expires_at - interval '23 hours' WHERE id = $1", [sid]);
+    expect((await click(g, "down_all")).status).toBe(200);
+    const after = (await ownerDb().query("SELECT expires_at FROM chaos_sessions WHERE id = $1", [sid])).rows[0].expires_at;
+    expect(after.getTime()).toBeLessThan(before.getTime() - 22 * 3600_000);
   });
 
   it("demo monitors are read-only", async () => {

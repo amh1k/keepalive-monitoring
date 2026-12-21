@@ -120,6 +120,14 @@
 }
 
 /* The guest demo: the break-it exhibit and its feed, above the monitors. */
+.demoNote {
+  margin: 0 0 28px;
+  padding: 14px 16px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  max-width: 70ch;
+}
+
 .demo {
   display: grid;
   gap: 22px;

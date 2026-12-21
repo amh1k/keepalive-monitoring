@@ -74,6 +74,18 @@ describe("dashboard", () => {
     expect(screen.getByRole("region", { name: "Guest account" })).toBeInTheDocument();
   });
 
+  it.each([
+    [503, "DEMO_BUSY", "The demo has reached its limit of active guest sessions."],
+    [429, "DEMO_DAILY_LIMIT", "This network has started its 3 demos for today."],
+    [410, "DEMO_ENDED", "Your 24-hour demo has ended and its demo monitors were removed."],
+  ])("a guest without a demo sees why (%s %s)", async (status, code, message) => {
+    stub(guest, []);
+    server.use(http.get(url("/api/v2/demo"), () => HttpResponse.json({ error: { code, message } }, { status })));
+    renderApp("/app");
+    const note = await screen.findByRole("status", { name: "Demo" });
+    expect(note).toHaveTextContent(message);
+  });
+
   it("add monitor is a link below the limit", async () => {
     stub(member, [summary(MID, "A")]);
     renderApp("/app");

@@ -68,4 +68,25 @@ describe("email", () => {
     expect(v.text).toContain(link);
     expect(v.html).toContain(`href="${link}"`);
   });
+
+  it("the confirmation email carries no text the user chose", () => {
+    const link = "http://localhost:5173/verify-email/abc.def";
+    const v = renderEmail({ v: 1, event: "TEST", kind: "verify_email", channelName: "Win a prize at evil.example", link }, null);
+    for (const part of [v.subject, v.text, v.html]) expect(part).not.toContain("evil.example");
+    expect(v.text).toContain(link);
+  });
+
+  it("confirmation emails use at most 20 of the day's emails, so alerts still go out", async () => {
+    const r = await receiver((_q, res) => res.writeHead(200, { "content-type": "application/json" }).end('{"id":"e"}'));
+    open.push(r);
+    const counts = new Map<string, number>();
+    const perKey = { incr: async (k: string) => (counts.set(k, (counts.get(k) ?? 0) + 1), counts.get(k)!), expire: async () => 1 };
+    const s = createSenders(config({ KA_RESEND_API_KEY: "k", KA_RESEND_API_URL: r.url }), perKey);
+    const verify = (i: number) =>
+      row("TEST", { v: 1, event: "TEST", kind: "verify_email", channelName: "c", link: "http://x/verify-email/t" }, `test:v${i}`);
+    const to = channel("EMAIL", { to: "a@example.com" });
+    for (let i = 0; i < 20; i++) expect((await s.EMAIL.send(verify(i), to, signal())).kind).toBe("delivered");
+    expect(await s.EMAIL.send(verify(20), to, signal())).toMatchObject({ kind: "failed", error: "EMAIL_VERIFY_DAILY_CAP" });
+    expect((await s.EMAIL.send(row("DOWN"), to, signal())).kind).toBe("delivered");
+  });
 });

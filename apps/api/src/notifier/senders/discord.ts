@@ -86,7 +86,8 @@ export function discordSender(ctx: SendContext, demo: { url: string | null; host
       let url: string;
       if (channel.isDemoFeed) {
         // The trusted env URL skips the official-host rule, not the dial-time guard.
-        if (!demo.url) return { kind: "failed", error: "demo feed not configured" };
+        // No public channel configured: the in-app feed is the feed, so the row counts as done (final review I3).
+        if (!demo.url) return { kind: "skipped", reason: "demo feed off" };
         const t = demo.bucket.take();
         if (!t.ok) return { kind: "deferred", delayMs: t.waitMs };
         url = demo.url;

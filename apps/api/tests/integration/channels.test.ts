@@ -220,4 +220,26 @@ describeDb("channels", () => {
     expect((await s.c.delete(`/api/v2/channels/${ch.id}`).set("Cookie", s.cookie)).status).toBe(204);
     expect(await row(ch.id)).toBeUndefined();
   });
+
+  it("an account can trigger 3 confirmation emails a day", async () => {
+    const s = await signUp(t.app, "verify-cap");
+    const res = await create(s, { type: "EMAIL", name: "Mail", config: { to: "a1@example.com" } });
+    expect(res.status).toBe(201);
+    const id = res.body.channel.id;
+    const patch = (to: string) => s.c.patch(`/api/v2/channels/${id}`).set("Cookie", s.cookie).send({ config: { to } });
+    expect((await patch("a2@example.com")).status).toBe(200);
+    expect((await patch("a3@example.com")).status).toBe(200);
+    const fourth = await patch("a4@example.com");
+    expect(fourth.status).toBe(429);
+    expect(fourth.body.error.code).toBe("VERIFY_LIMIT");
+    expect(await testRows(id)).toHaveLength(3);
+    // The refused change didn't happen.
+    const again = await s.c.get("/api/v2/channels").set("Cookie", s.cookie);
+    expect(again.body.channels.find((c: { id: string }) => c.id === id).target).not.toContain("a4");
+    // A new email channel counts too.
+    const other = await create(s, { type: "EMAIL", name: "Mail 2", config: { to: "b@example.com" } });
+    expect(other.status).toBe(429);
+    // Other channel types are unaffected.
+    expect((await create(s, { type: "WEBHOOK", name: "Hook", config: { url: HOOK } })).status).toBe(201);
+  });
 });

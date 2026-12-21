@@ -170,7 +170,9 @@ export function Landing() {
         <div className={styles.heroForm}>
           <TryForm from="hero" disabled={down} starting={starting} onTry={onTry} />
         </div>
-        <p className={styles.hint}>No account needed. A guest session keeps your monitors for 24 hours.</p>
+        <p className={styles.hint}>
+          No account needed. The demo lasts 24 hours, then its monitors are removed. Sign up to keep them.
+        </p>
         {down && (
           <p className={styles.notice} role="status">
             The live demo is temporarily unavailable.

@@ -16,6 +16,8 @@ import styles from "./Dashboard.module.css";
 
 export const GUEST_LIMIT = 3;
 export const MEMBER_LIMIT = 20;
+/** Why a guest has no demo: all sessions in use, this address's daily demos used, or the 24 hours are over. */
+const DEMO_NOTICES = new Set(["DEMO_BUSY", "DEMO_DAILY_LIMIT", "DEMO_ENDED"]);
 
 const hostOf = (target: string) => {
   try {
@@ -67,6 +69,11 @@ export function Dashboard() {
           <BreakIt demo={demo.data} />
           <DemoFeed demo={demo.data} />
         </div>
+      )}
+      {demo.error && DEMO_NOTICES.has(demo.error.code) && (
+        <p className={styles.demoNote} role="status" aria-label="Demo">
+          {demo.error.message}
+        </p>
       )}
       <div className={styles.head}>
         <h1>Monitors</h1>

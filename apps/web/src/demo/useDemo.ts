@@ -11,7 +11,8 @@ export function useDemo(enabled = true): UseQueryResult<DemoState, ApiError> {
     queryKey: demoKey,
     queryFn: async () => (await api<{ demo: DemoState }>("/api/v2/demo")).demo,
     enabled,
-    retry: (n, e) => !(e instanceof ApiError && e.status < 500) && n < 2,
+    // A full demo (503 DEMO_BUSY) is an answer, not an outage: no quick retries; the 60 s refetch tries again.
+    retry: (n, e) => !(e instanceof ApiError && (e.status < 500 || e.code === "DEMO_BUSY")) && n < 2,
     refetchInterval: (q) => demoRefetchInterval(q.state.data, Date.now()),
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,

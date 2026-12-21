@@ -12,7 +12,7 @@ export function demoRouter(deps: Deps): Router {
   const r = Router();
   r.use(requireUser(deps));
   r.get("/", async (req, res) => {
-    res.json({ demo: await getDemo(deps, req.user!.id) });
+    res.json({ demo: await getDemo(deps, req.user!.id, req.ip) });
   });
   r.post("/chaos", async (req, res) => {
     const { mode } = chaosSchema.parse(req.body ?? {});

@@ -1,7 +1,7 @@
 import type { Deps } from "../app.js";
 import { MonitorEvent_Op } from "../gen/keepalive/v1/events_pb.js";
 import { HttpError } from "../lib/errors.js";
-import { chaosGapKey, chaosHourKey, chaosKey, fastLaneKey } from "../lib/rediskeys.js";
+import { chaosGapKey, chaosHourKey, chaosKey, demoIpKey, fastLaneKey } from "../lib/rediskeys.js";
 import { AAD_CHANNEL_CONFIG, encrypt } from "../lib/secrets.js";
 import { publishMonitorEvent } from "../monitors/events.js";
 import { CHAOS_TTL_S, CLICK_GAP_MS, CLICKS_PER_HOUR, followUpsFor, type PanelMode, SESSION_TTL_H } from "./modes.js";
@@ -13,17 +13,40 @@ type User = { id: string; isGuest: boolean };
 const DEMO_LOCK = 7201010;
 
 const noDemo = () => new HttpError(404, "NO_DEMO_SESSION", "This account has no demo session");
+const busy = () => new HttpError(503, "DEMO_BUSY", "The demo has reached its limit of active guest sessions. Try again later, or sign up free.");
+const dailyLimit = () => new HttpError(429, "DEMO_DAILY_LIMIT", "This network has started its 3 demos for today. Try again tomorrow, or sign up free.");
+const ended = () => new HttpError(410, "DEMO_ENDED", "Your 24-hour demo has ended and its demo monitors were removed. Sign up to keep monitoring.");
 const unavailable = () => new HttpError(503, "DEMO_UNAVAILABLE", "The demo is unavailable, try again shortly");
 
-/** D55: the session, three is_demo monitors, the demo-feed channel and one policy. Null when off or full. */
-export async function createDemoForGuest(deps: Deps, userId: string): Promise<{ monitorIds: string[] } | null> {
-  const { targetUrl, publicUrl, maxSessions } = deps.config.demo;
-  if (!targetUrl) return null;
-  const made = await deps.prisma.$transaction(async (tx) => {
+export type DemoRefusal = "off" | "busy" | "ip_limit";
+
+/** Started demos from this address today; null when Redis can't say (the address limit is then skipped). */
+async function startedFromIp(deps: Deps, ip: string | undefined): Promise<number | null> {
+  if (!ip) return null;
+  try {
+    return Number((await deps.redis.get(demoIpKey(ip, new Date()))) ?? 0);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * D55: the session, three is_demo monitors, the demo-feed channel and one policy. Refused when the demo is
+ * off, all KA_MAX_DEMO_SESSIONS are in use, or `ip` started KA_DEMO_SESSIONS_PER_IP today (final review I2).
+ */
+export async function createDemoForGuest(
+  deps: Deps, userId: string, ip?: string,
+): Promise<{ monitorIds: string[] } | { refused: DemoRefusal }> {
+  const { targetUrl, publicUrl, maxSessions, sessionsPerIp } = deps.config.demo;
+  if (!targetUrl) return { refused: "off" };
+  const made = await deps.prisma.$transaction(async (tx): Promise<string[] | DemoRefusal> => {
+    // Under the lock, so parallel sign-ins can't overshoot either limit.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${DEMO_LOCK})`;
+    const fromIp = await startedFromIp(deps, ip);
+    if (fromIp != null && fromIp >= sessionsPerIp) return "ip_limit";
     const [{ n }] = await tx.$queryRaw<{ n: number }[]>`
       SELECT count(*)::int AS n FROM chaos_sessions WHERE expires_at > now() AND user_id IS NOT NULL`;
-    if (n >= maxSessions) return null;
+    if (n >= maxSessions) return "busy";
     const [{ id: sid }] = await tx.$queryRaw<{ id: string }[]>`
       INSERT INTO chaos_sessions (user_id, expires_at)
       VALUES (${userId}::uuid, now() + make_interval(hours => ${SESSION_TTL_H}::int)) RETURNING id`;
@@ -59,7 +82,18 @@ export async function createDemoForGuest(deps: Deps, userId: string): Promise<{ 
     });
     return ids;
   });
-  if (!made) return null;
+  if (typeof made === "string") {
+    deps.log.info("demo session refused", { reason: made });
+    return { refused: made };
+  }
+  if (ip) {
+    try {
+      const key = demoIpKey(ip, new Date());
+      if ((await deps.redis.incr(key)) === 1) await deps.redis.expire(key, 2 * 24 * 3600);
+    } catch (err) {
+      deps.log.warn("demo address count not recorded", { err: String(err) });
+    }
+  }
   for (const id of made) await publishMonitorEvent(deps, id, MonitorEvent_Op.CREATED);
   return { monitorIds: made };
 }
@@ -72,6 +106,51 @@ async function activeSession(deps: Deps, userId: string): Promise<SessionRow> {
     WHERE user_id = ${userId}::uuid AND expires_at > now() ORDER BY created_at DESC LIMIT 1`;
   if (!rows[0]) throw noDemo();
   return rows[0];
+}
+
+/**
+ * The guest's session; a guest who never got one (full, or the address limit) tries again here, so a
+ * reload works once a slot frees. One whose session ended gets DEMO_ENDED: an ended demo isn't restarted.
+ */
+async function sessionOrStart(deps: Deps, userId: string, ip?: string): Promise<SessionRow> {
+  try {
+    return await activeSession(deps, userId);
+  } catch (e) {
+    if (!(e instanceof HttpError) || e.code !== "NO_DEMO_SESSION") throw e;
+  }
+  const users = await deps.prisma.$queryRaw<{ is_guest: boolean }[]>`SELECT is_guest FROM users WHERE id = ${userId}::uuid`;
+  if (!users[0]?.is_guest) throw noDemo();
+  const had = await deps.prisma.$queryRaw<{ one: number }[]>`
+    SELECT 1 AS one FROM chaos_sessions WHERE user_id = ${userId}::uuid LIMIT 1`;
+  if (had[0]) throw ended();
+  const res = await createDemoForGuest(deps, userId, ip);
+  if ("refused" in res) {
+    if (res.refused === "busy") throw busy();
+    if (res.refused === "ip_limit") throw dailyLimit();
+    throw noDemo();
+  }
+  return activeSession(deps, userId);
+}
+
+/**
+ * Ends what expired sessions left behind: their demo monitors are soft-deleted (and announced, so the
+ * scheduler stops them) and the guest's demo feed goes. Returns the number of monitors removed.
+ */
+export async function sweepEndedDemos(deps: Deps): Promise<number> {
+  const deleted = await deps.prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      UPDATE monitors m SET deleted_at = now()
+      FROM chaos_sessions s
+      WHERE m.chaos_session_id = s.id AND s.expires_at <= now() AND m.is_demo AND m.deleted_at IS NULL
+      RETURNING m.id`;
+    await tx.$executeRaw`
+      DELETE FROM notification_channels c
+      WHERE c.is_demo_feed
+        AND NOT EXISTS (SELECT 1 FROM chaos_sessions s WHERE s.user_id = c.user_id AND s.expires_at > now())`;
+    return rows;
+  });
+  for (const m of deleted) await publishMonitorEvent(deps, m.id, MonitorEvent_Op.DELETED);
+  return deleted.length;
 }
 
 async function demoMonitors(deps: Deps, userId: string, sid: string) {
@@ -105,8 +184,8 @@ async function limitsAndBudget(deps: Deps, sid: string, now: Date) {
   }
 }
 
-export async function getDemo(deps: Deps, userId: string): Promise<DemoState> {
-  const s = await activeSession(deps, userId);
+export async function getDemo(deps: Deps, userId: string, ip?: string): Promise<DemoState> {
+  const s = await sessionOrStart(deps, userId, ip);
   const monitors = await demoMonitors(deps, userId, s.id);
   const [truth] = await deps.prisma.$queryRaw<{ mode: string; at: Date }[]>`
     SELECT mode, at FROM chaos_truth WHERE session_id = ${s.id}::uuid ORDER BY at DESC LIMIT 1`;
@@ -206,9 +285,6 @@ export async function setChaosMode(deps: Deps, user: User, mode: PanelMode): Pro
         const want = mode === "tls_expired" && expiredUrl ? `${expiredUrl}/t/${sid}` : `${targetUrl}/t/${sid}`;
         if (m.target !== want) await tx.$executeRaw`UPDATE monitors SET target = ${want} WHERE id = ${m.id}::uuid`;
       }
-      await tx.$executeRaw`
-        UPDATE chaos_sessions SET expires_at = GREATEST(expires_at, now() + make_interval(hours => ${SESSION_TTL_H}::int))
-        WHERE id = ${sid}::uuid`;
       return m?.id;
     });
   } catch (e) {

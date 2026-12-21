@@ -41,12 +41,17 @@ describeDb("notifier", () => {
 
   it("two notifiers never claim the same row", async () => {
     const w = await makeWorld();
-    const ch = await makeChannel(w);
     const ids = new Set<string>();
-    for (let i = 0; i < 30; i++) ids.add((await addRow(w, ch, { event: "TEST" })).id);
+    // 15 channels × 2 rows: a claim takes at most 2 rows of one channel (final review I1).
+    for (let c = 0; c < 15; c++) {
+      const ch = await makeChannel(w);
+      for (let i = 0; i < 2; i++) ids.add((await addRow(w, ch, { event: "TEST" })).id);
+    }
     const [a, b] = await Promise.all([newStore("A").claim(), newStore("B").claim()]);
-    expect([a.length, b.length].sort((x, y) => x - y)).toEqual([10, 20]);
-    const all = [...a, ...b].map((r) => r.id);
+    // Which claim wins the race varies (one may lock every candidate); whatever is left goes to the next claim.
+    const rest = await newStore("B").claim();
+    expect(a.length + b.length + rest.length).toBe(30);
+    const all = [...a, ...b, ...rest].map((r) => r.id);
     expect(new Set(all).size).toBe(30);
     for (const id of all) expect(ids.has(id)).toBe(true);
     for (const id of all) {
@@ -205,6 +210,32 @@ describeDb("notifier", () => {
     await notifier(newStore(), s).runOnce();
     expect(s.calls).toHaveLength(0);
     expect(await outbox(down.id)).toMatchObject({ status: "DELIVERED", last_error: "skipped: already recovered" });
+  });
+
+  it("a claim takes at most 2 rows of one channel", async () => {
+    const w = await makeWorld();
+    const busy = await makeChannel(w);
+    const other = await makeChannel(w);
+    for (let i = 0; i < 6; i++) await addRow(w, busy, { event: "TEST", dueIn: `-${10 - i} seconds` });
+    const o = await addRow(w, other, { event: "TEST" });
+    const rows = await newStore().claim();
+    expect(rows.filter((r) => r.channelId === busy).length).toBe(2);
+    expect(rows.map((r) => r.id)).toContain(o.id);
+    // The 4 rows left behind would be claimed by later tests' runOnce.
+    await ownerDb().query("DELETE FROM outbox WHERE channel_id = $1", [busy]);
+  });
+
+  it("a row whose claim moved on is not renewed", async () => {
+    const w = await makeWorld();
+    const ch = await makeChannel(w);
+    await addRow(w, ch, { event: "TEST" });
+    const a = newStore("A");
+    const [row] = await a.claim();
+    expect(await a.renew(row!)).toBe(true);
+    await ownerDb().query("UPDATE outbox SET next_attempt_at = now() - interval '1 second' WHERE id = $1", [row!.id]);
+    const [again] = await newStore("B").claim();
+    expect(again!.id).toBe(row!.id);
+    expect(await a.renew(row!)).toBe(false);
   });
 
   it("one channel's rows go out in order", async () => {

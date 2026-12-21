@@ -30,7 +30,7 @@ export function authRouter(deps: Deps, limit: AuthLimiters): Router {
   });
 
   r.post("/guest", limit.guest, async (req, res) => {
-    const s = await auth.createGuest(deps, req.get("user-agent"));
+    const s = await auth.createGuest(deps, req.get("user-agent"), req.ip);
     setSessionCookies(res, deps.config, s.accessToken, s.refreshToken);
     res.status(201).json({ user: await auth.me(deps, auth.verifyAccessToken(deps, s.accessToken)!.sub) });
   });

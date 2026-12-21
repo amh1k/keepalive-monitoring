@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Deps } from "../app.js";
 import { publishOutboxNudge } from "../alerts/nudge.js";
+import { verifySendsKey } from "../lib/rediskeys.js";
 import { channelConfigSchemas, type ChannelConfig, type ChannelType, isOfficialDiscordUrl, isOfficialSlackUrl } from "../lib/channels.js";
 import { HttpError } from "../lib/errors.js";
 import { signLink, verifyLink, VERIFY_LINK_TTL_S } from "../lib/links.js";
@@ -82,6 +83,35 @@ async function queueTest(deps: Deps, tx: Tx, userId: string, channelId: string, 
 }
 
 /** D64: the link the notifier mails to the address. */
+/** Confirmation emails an account may trigger per UTC day (final review C2). */
+export const VERIFY_SENDS_PER_DAY = 3;
+
+/**
+ * Takes one of the account's confirmation sends for today, or answers 429. `run` does the change; when it
+ * fails, the send is given back. Fails closed: without Redis, no confirmation email is queued.
+ */
+async function withVerifySend<T>(deps: Deps, userId: string, run: () => Promise<T>): Promise<T> {
+  const key = verifySendsKey(userId, new Date());
+  let n: number;
+  try {
+    n = await deps.redis.incr(key);
+    if (n === 1) await deps.redis.expire(key, 2 * 24 * 3600);
+  } catch {
+    throw new HttpError(503, "UNAVAILABLE", "Try again in a moment");
+  }
+  const giveBack = () => deps.redis.decr(key).catch(() => undefined);
+  if (n > VERIFY_SENDS_PER_DAY) {
+    await giveBack();
+    throw new HttpError(429, "VERIFY_LIMIT", `You can send ${VERIFY_SENDS_PER_DAY} confirmation emails a day. Try again tomorrow.`);
+  }
+  try {
+    return await run();
+  } catch (e) {
+    await giveBack();
+    throw e;
+  }
+}
+
 async function queueVerification(deps: Deps, tx: Tx, userId: string, channelId: string, name: string, to: string) {
   const token = signLink(deps.config.linkSecret, "verify-email", `${channelId}:${addressTag(to)}`, VERIFY_LINK_TTL_S);
   await queueTest(deps, tx, userId, channelId, {
@@ -105,7 +135,7 @@ export async function createChannel(
   await checkConfig(deps, input.type, input.config);
   const signingSecret = input.type === "WEBHOOK" ? randomBytes(32).toString("base64url") : undefined;
 
-  const row = await deps.prisma.$transaction(async (tx) => {
+  const write = () => deps.prisma.$transaction(async (tx) => {
     // Serialises creates per user, so parallel requests can't overshoot the limit.
     const users = await tx.$queryRaw<{ is_guest: boolean }[]>`
       SELECT is_guest FROM users WHERE id = ${user.id}::uuid FOR UPDATE`;
@@ -130,6 +160,7 @@ export async function createChannel(
     if (input.type === "EMAIL") await queueVerification(deps, tx, user.id, created.id, input.name, input.config.to);
     return created as ChannelRow;
   });
+  const row = input.type === "EMAIL" ? await withVerifySend(deps, user.id, write) : await write();
   if (input.type === "EMAIL") await publishOutboxNudge(deps.redis, deps.log);
   const channel = channelView(deps.config.encKeys, row);
   return signingSecret ? { channel, signingSecret } : { channel };
@@ -151,7 +182,7 @@ export async function updateChannel(deps: Deps, user: User, id: string, patch: U
     if (cur.type === "EMAIL") newAddress = config.to!.toLowerCase() !== (decryptConfig(deps.config.encKeys, cur).to ?? "").toLowerCase();
   }
   const name = patch.name ?? cur.name;
-  await deps.prisma.$transaction(async (tx) => {
+  const write = () => deps.prisma.$transaction(async (tx) => {
     const { count } = await tx.notification_channels.updateMany({
       where: { id, user_id: user.id, is_demo_feed: false },
       data: {
@@ -164,6 +195,8 @@ export async function updateChannel(deps: Deps, user: User, id: string, patch: U
     if (count !== 1) throw notFound();
     if (newAddress) await queueVerification(deps, tx, user.id, id, name, config!.to!);
   });
+  if (newAddress) await withVerifySend(deps, user.id, write);
+  else await write();
   if (newAddress) await publishOutboxNudge(deps.redis, deps.log);
   return channelView(deps.config.encKeys, await loadOwned(deps, user.id, id));
 }

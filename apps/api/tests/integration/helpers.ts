@@ -133,8 +133,8 @@ export async function signUp(app: TestApp["app"], prefix = "user"): Promise<Sess
 }
 
 /** Starts a new guest session. */
-export async function signInGuest(app: TestApp["app"]): Promise<Session> {
-  const c = client(app);
+export async function signInGuest(app: TestApp["app"], ip?: string): Promise<Session> {
+  const c = client(app, ip);
   const res = await c.post("/api/v2/auth/guest");
   if (res.status !== 201) throw new Error(`guest: ${res.status} ${JSON.stringify(res.body)}`);
   return { cookie: sessionCookies(res), id: res.body.user.id, c };

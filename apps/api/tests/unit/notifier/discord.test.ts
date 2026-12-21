@@ -62,6 +62,12 @@ describe("discord", () => {
     expect(body).not.toContain("/ack/");
   });
 
+  it("with no demo webhook configured, demo rows finish as skipped, not failed", async () => {
+    const s = createSenders(config({}), noRedis);
+    const out = await s.DISCORD.send(row("DOWN"), channel("DISCORD", { demo: true }, { isDemoFeed: true }), signal());
+    expect(out).toEqual({ kind: "skipped", reason: "demo feed off" });
+  });
+
   it("the demo webhook defers the 26th message in a minute", async () => {
     const r = await receiver();
     open.push(r);

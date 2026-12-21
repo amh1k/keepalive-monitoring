@@ -23,14 +23,15 @@ function fakeStore(rows: OutboxRow[], finished: Array<[string, Outcome]>) {
     alreadyDelivered: async () => false,
     recoveredDelivered: async () => false,
     channel: async (id: string) => ch(id),
+    renew: async () => true,
     finish: async (r: OutboxRow, o: Outcome) => (finished.push([r.id, o]), "applied" as const),
     counts: async () => ({ PENDING: 0, SENDING: 0, FAILED: 0 }),
   } as unknown as OutboxStore;
 }
 
 describe("Notifier.runOnce", () => {
-  it("sends different channels in parallel, at most 5, and one channel in order", async () => {
-    const rows = [...Array.from({ length: 8 }, (_, i) => row(i, `c${i}`)), row(8, "c0"), row(9, "c0")];
+  it("sends different channels in parallel, at most 10, and one channel in order", async () => {
+    const rows = [...Array.from({ length: 12 }, (_, i) => row(i, `c${i}`)), row(12, "c0"), row(13, "c0")];
     let inFlight = 0;
     let peak = 0;
     const order: string[] = [];
@@ -49,10 +50,10 @@ describe("Notifier.runOnce", () => {
       store: fakeStore(rows, finished), senders: { DISCORD: sender, SLACK: sender, EMAIL: sender, WEBHOOK: sender },
       resolve: (c) => ({ ...c, config: { url: "https://x" } }), metrics: { finished() {} }, log: silent,
     });
-    expect(await n.runOnce()).toBe(10);
-    expect(peak).toBe(5);
-    expect(order).toEqual(["r0", "r8", "r9"]);
-    expect(finished).toHaveLength(10);
+    expect(await n.runOnce()).toBe(14);
+    expect(peak).toBe(10);
+    expect(order).toEqual(["r0", "r12", "r13"]);
+    expect(finished).toHaveLength(14);
   });
 
   it("a sender that throws counts as a retry; a poison row fails without a send", async () => {
@@ -70,5 +71,36 @@ describe("Notifier.runOnce", () => {
       r1: { kind: "retry", error: "boom" },
       r2: { kind: "failed", error: "too many attempts" },
     });
+  });
+});
+
+describe("Notifier.run (final review C1, I1)", () => {
+  const senders = (s: Sender) => ({ DISCORD: s, SLACK: s, EMAIL: s, WEBHOOK: s });
+  const resolve = (c: ChannelRow) => ({ ...c, config: { url: "https://x" } });
+
+  it("idle passes don't pile up abort listeners", async () => {
+    let claims = 0;
+    const store = { ...fakeStore([], []), claim: async () => (claims++, []) } as unknown as OutboxStore;
+    const n = new Notifier({ store, senders: senders({ send: async () => ({ kind: "delivered", latencyMs: 1 }) }), resolve, metrics: { finished() {} }, log: silent });
+    const ctl = new AbortController();
+    const running = n.run(ctl.signal, { pollMs: 0 });
+    while (claims < 300) await new Promise((r) => setTimeout(r, 1));
+    const { getEventListeners } = await import("node:events");
+    expect(getEventListeners(ctl.signal, "abort").length).toBeLessThanOrEqual(2);
+    ctl.abort();
+    await running;
+  });
+
+  it("a row whose lease can't be renewed is not sent", async () => {
+    const sent: string[] = [];
+    const finished: Array<[string, Outcome]> = [];
+    const store = { ...fakeStore([row(1, "a"), row(2, "b")], finished), renew: async (r: OutboxRow) => r.id !== "r2" } as unknown as OutboxStore;
+    const n = new Notifier({
+      store, senders: senders({ send: async (r) => (sent.push(r.id), { kind: "delivered", latencyMs: 1 }) }), resolve,
+      metrics: { finished() {} }, log: silent,
+    });
+    await n.runOnce();
+    expect(sent).toEqual(["r1"]);
+    expect(finished.map(([id]) => id)).toEqual(["r1"]);
   });
 });

@@ -3,7 +3,7 @@
 import type pg from "pg";
 import type { ChannelType } from "../lib/channels.js";
 import { AAD_CHANNEL_CONFIG, AAD_CHANNEL_SECRET, decrypt, type KeyRing } from "../lib/secrets.js";
-import { CLAIM_LIMIT, LEASE_MS, MAX_ATTEMPTS, retryDelay } from "./backoff.js";
+import { CLAIM_LIMIT, LEASE_MS, MAX_ATTEMPTS, retryDelay, PER_CHANNEL_CLAIM } from "./backoff.js";
 import type { ChannelRow, OutboxRow, Outcome, ResolvedChannel } from "./types.js";
 
 const CHANNEL_TTL_MS = 30_000;
@@ -46,15 +46,35 @@ export class OutboxStore {
     private readonly now: () => Date = () => new Date(),
   ) {}
 
+  /** Restarts a claimed row's lease just before sending; false when another claim has taken it. */
+  async renew(row: OutboxRow): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `UPDATE outbox SET next_attempt_at = now() + make_interval(secs => $4::double precision / 1000)
+       WHERE id = $1 AND claimed_by = $2 AND attempts = $3 AND status = 'SENDING'`,
+      [row.id, row.claimedBy, row.attempts, LEASE_MS],
+    );
+    return rowCount === 1;
+  }
+
   /** DATABASE 5.5: due PENDING rows and SENDING rows whose lease ran out, oldest due first. */
   async claim(limit = CLAIM_LIMIT): Promise<OutboxRow[]> {
     const { rows } = await this.pool.query<DbOutbox & { due_at: Date }>(
-      `WITH due AS (
-         SELECT id, next_attempt_at AS due_at FROM outbox
+      // At most PER_CHANNEL_CLAIM rows per channel (window functions can't sit beside FOR UPDATE, hence two steps).
+      `WITH cand AS (
+         SELECT id, channel_id, next_attempt_at FROM outbox
          WHERE status IN ('PENDING', 'SENDING') AND next_attempt_at <= now()
          ORDER BY next_attempt_at
-         LIMIT $2
+         LIMIT $2 * 10
          FOR UPDATE SKIP LOCKED
+       ), due AS (
+         SELECT id, next_attempt_at AS due_at FROM (
+           SELECT id, next_attempt_at,
+                  row_number() OVER (PARTITION BY channel_id ORDER BY next_attempt_at, id) AS rn
+           FROM cand
+         ) ranked
+         WHERE rn <= $4
+         ORDER BY next_attempt_at
+         LIMIT $2
        )
        UPDATE outbox o
        SET status = 'SENDING', attempts = o.attempts + 1,
@@ -62,7 +82,7 @@ export class OutboxStore {
        FROM due WHERE o.id = due.id
        RETURNING o.id, o.idempotency_key, o.user_id, o.channel_id, o.incident_id, o.event_type, o.payload,
                  o.traceparent, o.status, o.attempts, o.claimed_by, o.created_at, due.due_at`,
-      [this.notifierId, limit, LEASE_MS],
+      [this.notifierId, limit, LEASE_MS, PER_CHANNEL_CLAIM],
     );
     // RETURNING doesn't keep the CTE's order.
     return rows

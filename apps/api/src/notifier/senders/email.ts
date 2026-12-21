@@ -1,5 +1,8 @@
 // Email through Resend (D64). The outbox key is Resend's Idempotency-Key, so a resend after a crash is dropped.
-import { emailDayKey } from "../../lib/rediskeys.js";
+import { emailDayKey, verifyEmailDayKey } from "../../lib/rediskeys.js";
+
+/** Confirmation emails may use at most this many of the day's emails; the rest stay for alerts (final review C2). */
+export const VERIFY_EMAIL_DAILY_CAP = 20;
 import type { AlertPayload, TestPayload } from "../payload.js";
 import type { Sender } from "../types.js";
 import { invalidPayload, isAlert, type Links, linksFor, parsePayload, post, regionsLine, type SendContext, utc } from "./common.js";
@@ -15,8 +18,9 @@ const a = (href: string, text: string) => `<a href="${escapeHtml(href)}">${escap
 export function renderEmail(p: AlertPayload | TestPayload, links: Links | null): { subject: string; text: string; html: string } {
   if (!isAlert(p)) {
     if (p.kind === "verify_email" && p.link) {
-      const text = `Confirm that this address should receive Keepalive alerts for "${p.channelName}":\n\n${p.link}\n\nThe link works for 24 hours. If you didn't ask for this, ignore this email.`;
-      const html = `<p>Confirm that this address should receive Keepalive alerts for “${escapeHtml(p.channelName)}”.</p><p>${a(p.link, "Confirm this address")}</p><p>The link works for 24 hours. If you didn't ask for this, ignore this email.</p>`;
+      // No text the user chose: someone could otherwise mail any address their own words from our domain.
+      const text = `Confirm that this address should receive Keepalive alerts:\n\n${p.link}\n\nThe link works for 24 hours. If you didn't ask for this, ignore this email.`;
+      const html = `<p>Confirm that this address should receive Keepalive alerts.</p><p>${a(p.link, "Confirm this address")}</p><p>The link works for 24 hours. If you didn't ask for this, ignore this email.</p>`;
       return { subject: "Confirm your Keepalive alert address", text, html };
     }
     const text = "Test from Keepalive: this channel works.";
@@ -55,6 +59,12 @@ export function emailSender(
       if (!to) return { kind: "failed", error: "invalid channel config" };
       const key = emailDayKey(ctx.now());
       try {
+        if (p.event === "TEST" && "kind" in p && p.kind === "verify_email") {
+          const vk = verifyEmailDayKey(ctx.now());
+          const v = await redis.incr(vk);
+          if (v === 1) await redis.expire(vk, DAY_KEY_TTL_S);
+          if (v > VERIFY_EMAIL_DAILY_CAP) return { kind: "failed", error: "EMAIL_VERIFY_DAILY_CAP" };
+        }
         const n = await redis.incr(key);
         if (n === 1) await redis.expire(key, DAY_KEY_TTL_S);
         if (n > cfg.emailDailyCap) return { kind: "failed", error: "EMAIL_DAILY_CAP" };

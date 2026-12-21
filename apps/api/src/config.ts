@@ -22,7 +22,7 @@ export type Config = {
   /** KA_WEB_URL: the web app's origin, for links in alerts and emails. No trailing slash. */
   webUrl: string;
   /** Guest demo sessions (D55). No targetUrl means no demo sessions. */
-  demo: { targetUrl: string | null; expiredUrl: string | null; publicUrl: string; maxSessions: number };
+  demo: { targetUrl: string | null; expiredUrl: string | null; publicUrl: string; maxSessions: number; sessionsPerIp: number };
   /** KA_API_URL: the API's public origin, for the sign-in apps' callback URLs. No trailing slash. */
   apiUrl: string | null;
   /** Sign in with GitHub and Google (D69): a provider is on only when both of its values are set. */
@@ -127,6 +127,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     expiredUrl: optionalUrl("KA_DEMO_EXPIRED_URL", null),
     publicUrl: env.KA_DEMO_PUBLIC_URL?.trim() || "https://www.cloudflare.com/",
     maxSessions: int("KA_MAX_DEMO_SESSIONS", 50, 0),
+    // Demo sessions one address may start per UTC day.
+    sessionsPerIp: int("KA_DEMO_SESSIONS_PER_IP", 3, 0),
   };
   if (!httpUrl(demo.publicUrl)) problems.push("KA_DEMO_PUBLIC_URL must be an http(s) URL");
   const fastLaneMonthlyCap = int("KA_FAST_LANE_MONTHLY_CAP", 100_000, 0);

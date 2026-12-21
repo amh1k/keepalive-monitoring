@@ -127,6 +127,7 @@ services:
       KA_DEMO_EXPIRED_URL: https://expired.target.${KA_DOMAIN:?set KA_DOMAIN}:8443
       KA_DEMO_PUBLIC_URL: ${KA_DEMO_PUBLIC_URL:-https://www.cloudflare.com/}
       KA_MAX_DEMO_SESSIONS: ${KA_MAX_DEMO_SESSIONS:-50} # D55
+      KA_DEMO_SESSIONS_PER_IP: ${KA_DEMO_SESSIONS_PER_IP:-3}
       KA_FAST_LANE_MONTHLY_CAP: ${KA_FAST_LANE_MONTHLY_CAP:-100000} # D60
       OTEL_EXPORTER_OTLP_ENDPOINT: *otel_endpoint
     ports: ["127.0.0.1:3000:3000"]

@@ -68,7 +68,7 @@ describe("config", () => {
     expect(() => loadConfig({ ...valid, KA_WEB_URL: "ftp://x" })).toThrow(/KA_WEB_URL/);
     const c = loadConfig(valid);
     expect(c.webUrl).toBe("https://v2.example.org");
-    expect(c.demo).toEqual({ targetUrl: null, expiredUrl: null, publicUrl: "https://www.cloudflare.com/", maxSessions: 50 });
+    expect(c.demo).toEqual({ targetUrl: null, expiredUrl: null, publicUrl: "https://www.cloudflare.com/", maxSessions: 50, sessionsPerIp: 3 });
     expect(c.fastLaneMonthlyCap).toBe(100_000);
     const d = loadConfig({
       ...valid,

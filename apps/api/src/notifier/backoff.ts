@@ -4,7 +4,9 @@ export const MAX_ATTEMPTS = 8;
 export const LEASE_MS = 60_000;
 export const SEND_TIMEOUT_MS = 10_000;
 export const CLAIM_LIMIT = 20;
-export const MAX_IN_FLIGHT = 5;
+export const MAX_IN_FLIGHT = 10;
+/** Rows one channel may hold in a claim: a slow receiver delays a batch by at most this × SEND_TIMEOUT_MS (final review I1). */
+export const PER_CHANNEL_CLAIM = 2;
 
 /** Wait after failed attempt n (1-based); a 429's Retry-After wins when longer. */
 export function retryDelay(attempts: number, retryAfterMs?: number): number {
