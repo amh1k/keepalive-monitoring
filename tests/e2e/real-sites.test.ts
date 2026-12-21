@@ -63,11 +63,10 @@ describe.skipIf(!REAL).concurrent("real sites", () => {
     }
   });
 
-  // Open finding (2026-12-21): from the local stack's probes every badssl.com host fails the handshake
-  // with a bare EOF (TLS_HANDSHAKE, tlsMs null), while Go 1.26 on the host gets the real x509 error
-  // (expired) from the same address. Until that is explained (container network or probe TLS config),
-  // these expect the failure; drop `.fails` once the probes see the certificate.
-  it.fails.each([
+  // On 2026-12-21 one run saw a bare EOF from every badssl.com host (TLS_HANDSHAKE); the same probes got the
+  // real x509 errors minutes later, so it was the site dropping connections, not our TLS code. If these fail
+  // with TLS_HANDSHAKE, rerun before suspecting the probe.
+  it.each([
     ["https://expired.badssl.com/", "TLS_EXPIRED"],
     ["https://wrong.host.badssl.com/", "TLS_HOSTNAME"],
     ["https://untrusted-root.badssl.com/", "TLS_UNTRUSTED"],
