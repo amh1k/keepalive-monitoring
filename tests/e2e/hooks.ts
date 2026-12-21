@@ -58,8 +58,8 @@ export class Session {
     return (text ? JSON.parse(text) : undefined) as T;
   }
 
-  static async guest(): Promise<Session> {
-    const s = new Session();
+  static async guest<T extends Session>(this: new () => T): Promise<T> {
+    const s = new this();
     s.userId = (await s.json("/api/v2/auth/guest", { method: "POST" })).user.id;
     return s;
   }
@@ -80,6 +80,14 @@ export class Session {
 export async function setChaos(id: string, mode: string | null): Promise<void> {
   if (mode === null) await compose("exec", "-T", "redis", "redis-cli", "DEL", `ka:chaos:${id}`);
   else await compose("exec", "-T", "redis", "redis-cli", "SET", `ka:chaos:${id}`, mode, "EX", "900");
+}
+
+/** Locally only: forgets the API's per-IP rate-limit counters (as tests/browser/global-setup.ts does). */
+export async function resetRateLimits(): Promise<void> {
+  await compose(
+    "exec", "-T", "redis", "redis-cli", "EVAL",
+    "for _,k in ipairs(redis.call('KEYS', ARGV[1])) do redis.call('DEL', k) end", "0", "ka:rl:*",
+  );
 }
 
 export async function waitFor<T>(what: string, timeoutMs: number, fn: () => Promise<T | undefined>, everyMs = 1000): Promise<T> {

@@ -107,10 +107,13 @@ export async function closedRounds(monitorId: string): Promise<Round[]> {
 
 export type LiveEvents = { next(timeoutMs: number): Promise<{ event: string; data: any }>; close(): void };
 
-/** Opens the SSE stream for one monitor; next() resolves with the following event. */
-export async function liveEvents(monitorId: string): Promise<LiveEvents> {
+/** Opens the SSE stream for one monitor (as `call`, default the shared jar); next() resolves with the following event. */
+export async function liveEvents(
+  monitorId: string,
+  call: (path: string, init: RequestInit) => Promise<Response> = api,
+): Promise<LiveEvents> {
   const ac = new AbortController();
-  const res = await api(`/api/v2/live?monitors=${monitorId}`, { signal: ac.signal });
+  const res = await call(`/api/v2/live?monitors=${monitorId}`, { signal: ac.signal });
   if (res.status !== 200 || !res.body) throw new Error(`live: ${res.status}`);
   const queue: { event: string; data: any }[] = [];
   const waiters: (() => void)[] = [];
