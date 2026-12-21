@@ -64,14 +64,13 @@ export class Session {
     return s;
   }
 
+  /** Signs up, then clicks the confirmation link the notifier mailed (captured by the hooksink). */
   static async member(): Promise<Session> {
     const s = new Session();
-    s.userId = (
-      await s.json("/api/v2/auth/register", {
-        method: "POST",
-        json: { email: `e2e-alerts-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`, password: "e2e-password-123" },
-      })
-    ).user.id;
+    const email = `e2e-alerts-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
+    s.userId = (await s.json("/api/v2/auth/register", { method: "POST", json: { email, password: "e2e-password-123" } })).user.id;
+    const token = await confirmationToken(email);
+    await s.json("/api/v2/auth/confirm-email", { method: "POST", json: { token } });
     return s;
   }
 }
@@ -102,3 +101,15 @@ export async function waitFor<T>(what: string, timeoutMs: number, fn: () => Prom
 
 /** The JSON body of a recorded request. */
 export const bodyOf = (r: SinkRequest) => JSON.parse(r.body);
+
+/** The token of the account confirmation mail sent to `email`, as Resend (the hooksink) received it. */
+export async function confirmationToken(email: string, timeoutMs = 30_000): Promise<string> {
+  return waitFor(`the confirmation mail to ${email}`, timeoutMs, async () => {
+    for (const r of await sink.requests("/resend/emails")) {
+      const b = JSON.parse(r.body) as { to?: string[]; text?: string };
+      const m = b.to?.includes(email) ? /confirm-account\/([A-Za-z0-9_.-]+)/.exec(b.text ?? "") : null;
+      if (m) return m[1];
+    }
+    return undefined;
+  }, 500);
+}
