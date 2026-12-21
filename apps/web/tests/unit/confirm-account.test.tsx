@@ -133,4 +133,31 @@ describe("keeping guest monitors", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/app"));
     expect(body).toEqual({ keep: ["m1"] });
   });
+
+  it("deleting every guest monitor takes a second press", async () => {
+    let body: unknown;
+    server.use(
+      ...appBasics,
+      http.get(url("/api/v2/auth/me"), () => HttpResponse.json({ user: { ...member, pendingMerge: body ? null : merge } })),
+      http.post(url("/api/v2/auth/merge"), async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ user: { ...member, pendingMerge: null } });
+      }),
+    );
+    renderApp("/app/keep-monitors");
+    const n = merge.monitors.length;
+    await userEvent.click(await screen.findByRole("button", { name: `Delete all ${n}` }));
+    expect(body).toBeUndefined();
+    await userEvent.click(screen.getByRole("button", { name: `Yes, delete all ${n}` }));
+    await waitFor(() => expect(body).toEqual({ keep: [] }));
+  });
+
+  it("only sign out is offered while the choice waits", async () => {
+    server.use(...appBasics, http.get(url("/api/v2/auth/me"), () => HttpResponse.json({ user: { ...member, pendingMerge: merge } })));
+    renderApp("/app/keep-monitors");
+    await screen.findByText(/Your account has room for 1 more/);
+    const nav = screen.getByRole("navigation", { name: "App" });
+    expect(within(nav).queryByRole("link", { name: /Dashboard|Incidents|Alerts|Settings/ })).toBeNull();
+    expect(within(nav).getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+  });
 });

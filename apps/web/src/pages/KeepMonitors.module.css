@@ -1,19 +1,7 @@
 /* The one-time choice after a guest signs into a full account: a plain ledger of rows, one checkbox each. */
+/* Wider than the sign-in card: each row carries a name and a URL. */
 .page {
-  max-width: 40rem;
-  margin: 48px auto;
-  padding: 0 18px;
-  display: grid;
-  gap: 16px;
-}
-
-.page h1 {
-  font-family: var(--display);
-  font-weight: var(--display-weight);
-  font-size: 28px;
-  line-height: 1.1;
-  letter-spacing: var(--display-track);
-  margin: 0;
+  width: min(600px, 100% - 32px);
 }
 
 .lead {
@@ -82,3 +70,4 @@
     grid-column: 2;
   }
 }
+

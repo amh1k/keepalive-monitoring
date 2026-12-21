@@ -7,6 +7,8 @@ import type { User } from "../api/types";
 import { useMe } from "../auth/session";
 import s from "../components/app.module.css";
 import { cx } from "../landing/motion";
+import ex from "../landing/exhibit.module.css";
+import a from "./Auth.module.css";
 import k from "./KeepMonitors.module.css";
 
 /**
@@ -18,8 +20,14 @@ export function KeepMonitors() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [picked, setPicked] = useState<string[]>([]);
+  // Deleting every guest monitor is the one choice that loses everything: it takes a second press.
+  const [sure, setSure] = useState(false);
   const save = useMutation<{ user: User }, ApiError, string[]>({
-    mutationFn: (keep) => api<{ user: User }>("/api/v2/auth/merge", { method: "POST", json: { keep } }),
+    mutationFn: (keep) =>
+      api<{ user: User }>("/api/v2/auth/merge", {
+        method: "POST",
+        json: { keep },
+      }),
     onSuccess: async ({ user }) => {
       qc.setQueryData(keys.me, user);
       await qc.invalidateQueries({ queryKey: ["monitors"] });
@@ -30,45 +38,61 @@ export function KeepMonitors() {
   if (!merge) return <Navigate to="/app" replace />;
   const { room, monitors } = merge;
   const over = picked.length > room;
-  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const toggle = (id: string) => {
+    setSure(false);
+    setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  };
   const deleting = monitors.length - picked.length;
+  const none = picked.length === 0;
+  const label = none
+    ? sure
+      ? `Yes, delete all ${monitors.length}`
+      : `Delete all ${monitors.length}`
+    : `Keep ${picked.length}, delete ${deleting}`;
+  const submit = () => (none && !sure ? setSure(true) : save.mutate(picked));
 
   return (
-    <section className={k.page}>
-      <span className={s.kicker}>Guest monitors</span>
+    <section className={cx(a.page, k.page)}>
       <h1>Bring your guest monitors</h1>
-      <p className={k.lead}>
-        Your account has room for {room} more. Pick the guest monitors to keep; the rest will be deleted.
-      </p>
-      <ul className={k.list}>
-        {monitors.map((m) => (
-          <li key={m.id}>
-            <label className={cx(k.row, picked.includes(m.id) && k.on)}>
-              <input type="checkbox" checked={picked.includes(m.id)} onChange={() => toggle(m.id)} />
-              <span className={k.name}>{m.name}</span>
-              <span className={k.target}>{m.target ?? m.type}</span>
-            </label>
-          </li>
-        ))}
-      </ul>
-      <p className={cx(k.count, over && k.over)} aria-live="polite">
-        {picked.length} picked, room for {room}.
-      </p>
-      <div>
-        <button
-          type="button"
-          className={cx(s.btn, s.primary)}
-          disabled={over || save.isPending}
-          onClick={() => save.mutate(picked)}
-        >
-          {picked.length === 0 ? `Delete all ${monitors.length}` : `Keep ${picked.length}, delete ${deleting}`}
-        </button>
-      </div>
-      {save.error && (
-        <p role="alert" className={s.err}>
-          {save.error.message}
+      <div className={cx(ex.ex, a.panel)}>
+        <p className={k.lead}>
+          Your account has room for {room} more. Pick the guest monitors to
+          keep; the rest will be deleted.
         </p>
-      )}
+        <ul className={k.list}>
+          {monitors.map((m) => (
+            <li key={m.id}>
+              <label className={cx(k.row, picked.includes(m.id) && k.on)}>
+                <input
+                  type="checkbox"
+                  checked={picked.includes(m.id)}
+                  onChange={() => toggle(m.id)}
+                />
+                <span className={k.name}>{m.name}</span>
+                <span className={k.target}>{m.target ?? m.type}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+        <p className={cx(k.count, over && k.over)} aria-live="polite">
+          {picked.length} picked, room for {room}.
+        </p>
+        <div>
+          <button
+            type="button"
+            className={cx(s.btn, none ? s.line : s.primary)}
+            disabled={over || save.isPending}
+            onClick={submit}
+          >
+            {label}
+          </button>
+        </div>
+        {save.error && (
+          <p role="alert" className={s.err}>
+            {save.error.message}
+          </p>
+        )}
+      </div>
     </section>
   );
 }

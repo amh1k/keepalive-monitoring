@@ -29,7 +29,9 @@ function PublicLayout() {
       <SiteNav user={user} />
       {/* Sign-up says the same as the banner, in full. */}
       {user?.isGuest && pathname !== "/register" && <GuestBanner user={user} />}
-      {user && !user.isGuest && user.emailConfirmed === false && <EmailBanner user={user} />}
+      {user && !user.isGuest && user.emailConfirmed === false && (
+        <EmailBanner user={user} />
+      )}
       <main className={styles.publicMain}>
         <Outlet />
       </main>
@@ -56,7 +58,8 @@ function AppShell() {
   const user = me.data ?? null;
   const open = useIncidents({ status: "open" }, user != null);
   const openCount = open.data?.length ?? 0;
-  const here = (path: string, exact = false) => (exact ? pathname === path : pathname.startsWith(path)) || undefined;
+  const here = (path: string, exact = false) =>
+    (exact ? pathname === path : pathname.startsWith(path)) || undefined;
 
   return (
     <div className={`${styles.shell} sodium`} data-paused={paused || undefined}>
@@ -69,25 +72,42 @@ function AppShell() {
           <nav className={styles.nav} aria-label="App">
             {user ? (
               <>
-                <Link to="/app" aria-current={here("/app", true) && "page"}>
-                  Dashboard
-                </Link>
-                <Link to="/app/incidents" aria-current={here("/app/incidents") && "page"}>
-                  Incidents{" "}
-                  {openCount > 0 && (
-                    <span className={styles.count} aria-label={`${openCount} open`}>
-                      {openCount}
-                    </span>
-                  )}
-                </Link>
-                {!user.isGuest && (
+                {/* While a guest-monitor choice waits, every page leads back to it: offer only Sign out. */}
+                {!user.pendingMerge && (
                   <>
-                    <Link to="/app/channels" aria-current={here("/app/channels") && "page"}>
-                      Alerts
+                    <Link to="/app" aria-current={here("/app", true) && "page"}>
+                      Dashboard
                     </Link>
-                    <Link to="/app/settings" aria-current={here("/app/settings") && "page"}>
-                      Settings
+                    <Link
+                      to="/app/incidents"
+                      aria-current={here("/app/incidents") && "page"}
+                    >
+                      Incidents{" "}
+                      {openCount > 0 && (
+                        <span
+                          className={styles.count}
+                          aria-label={`${openCount} open`}
+                        >
+                          {openCount}
+                        </span>
+                      )}
                     </Link>
+                    {!user.isGuest && (
+                      <>
+                        <Link
+                          to="/app/channels"
+                          aria-current={here("/app/channels") && "page"}
+                        >
+                          Alerts
+                        </Link>
+                        <Link
+                          to="/app/settings"
+                          aria-current={here("/app/settings") && "page"}
+                        >
+                          Settings
+                        </Link>
+                      </>
+                    )}
                   </>
                 )}
                 <button
@@ -108,7 +128,9 @@ function AppShell() {
         </div>
       </header>
       {user?.isGuest && <GuestBanner user={user} />}
-      {user && !user.isGuest && user.emailConfirmed === false && <EmailBanner user={user} />}
+      {user && !user.isGuest && user.emailConfirmed === false && (
+        <EmailBanner user={user} />
+      )}
       <main className={styles.main}>
         <Outlet />
       </main>
