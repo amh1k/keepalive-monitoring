@@ -539,17 +539,19 @@ CREATE TABLE users (
   email            text,                                  -- NULL for guests
   email_verified_at timestamptz,                          -- set by the email link, or by a provider's verified email
   password_hash    text,                                  -- NULL for guests and Google/GitHub-only accounts
+  pending_email    text,                                  -- address waiting for its confirmation link (see below)
   is_guest         boolean     NOT NULL DEFAULT false,
   guest_expires_at timestamptz,                           -- pushed forward on activity (24 h)
   created_at       timestamptz NOT NULL DEFAULT now(),
   updated_at       timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT users_guest_expiry    CHECK (is_guest = (guest_expires_at IS NOT NULL)),
-  CONSTRAINT users_member_email    CHECK (is_guest OR email IS NOT NULL),
+  CONSTRAINT users_member_email    CHECK (is_guest OR email IS NOT NULL OR pending_email IS NOT NULL),
   CONSTRAINT users_email_shape     CHECK (email IS NULL OR (length(email) <= 254 AND position('@' IN email) > 1))
 );
 CREATE UNIQUE INDEX users_email_key       ON users (lower(email)) WHERE email IS NOT NULL;
 CREATE INDEX        users_guest_expiry_idx ON users (guest_expires_at) WHERE is_guest;
 CREATE TRIGGER users_updated_at BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE INDEX        users_pending_email_idx ON users (lower(pending_email)) WHERE pending_email IS NOT NULL;
 
 -- External logins. One account can have a password, a Google login and a GitHub login at once.
 CREATE TABLE user_identities (
@@ -610,6 +612,12 @@ CREATE INDEX api_tokens_user_idx ON api_tokens (user_id);
 ### 4.3 Monitor configuration
 
 ```sql
+
+**Email confirmation (migration `20261221000200`).** A password sign-up, and a guest's "Save my monitors" with a
+password, set `pending_email` and `password_hash` on a guest; the guest becomes a member (`email`, `email_verified_at`,
+`is_guest = false`) only when the confirmation link is clicked. A pending address reserves nothing: several guests may
+hold it, and the first click clears the others. A member whose address was never confirmed loses it to a provider
+sign-in for the same address: its `email` moves to `pending_email` (the `users_member_email` check allows that).
 CREATE TABLE regions (
   code         text             PRIMARY KEY CHECK (code ~ '^[a-z]{3}$'),
   provider     text             NOT NULL DEFAULT 'aws',
@@ -1092,8 +1100,8 @@ CREATE INDEX notification_policies_channel_idx ON notification_policies (channel
 CREATE TABLE outbox (
   id              uuid          PRIMARY KEY DEFAULT gen_random_uuid(),
   idempotency_key text          NOT NULL UNIQUE,
-  user_id         uuid          NOT NULL,
-  channel_id      uuid          NOT NULL,
+  user_id         uuid          NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  channel_id      uuid,                                   -- NULL only for account confirmation mail
   incident_id     uuid,                                   -- NULL for regressions, tests ...
   event_type      notify_event  NOT NULL,
   payload         jsonb         NOT NULL,                 -- everything needed to render the message
@@ -1107,7 +1115,8 @@ CREATE TABLE outbox (
   delivered_at    timestamptz,
   FOREIGN KEY (channel_id, user_id)  REFERENCES notification_channels (id, user_id) ON DELETE CASCADE,
   FOREIGN KEY (incident_id, user_id) REFERENCES incidents (id, user_id)             ON DELETE CASCADE,
-  CONSTRAINT outbox_delivered CHECK ((status = 'DELIVERED') = (delivered_at IS NOT NULL))
+  CONSTRAINT outbox_delivered CHECK ((status = 'DELIVERED') = (delivered_at IS NOT NULL)),
+  CONSTRAINT outbox_channel_or_account CHECK (channel_id IS NOT NULL OR payload->>'kind' = 'confirm_account')
 );
 -- The notifier's only hot query. The partial index holds just the rows still in flight, so it stays
 -- tiny while DELIVERED rows accumulate.
@@ -1122,7 +1131,7 @@ CREATE TABLE alert_deliveries (
   outbox_id       uuid,                                   -- no FK: outbox rows go after 7 days, this log stays 90
   idempotency_key text        NOT NULL,
   user_id         uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  channel_id      uuid        NOT NULL,
+  channel_id      uuid,                                   -- NULL for account confirmation mail
   attempt         smallint    NOT NULL CHECK (attempt >= 1),
   delivered       boolean     NOT NULL,
   http_status     smallint,
@@ -1136,6 +1145,13 @@ CREATE UNIQUE INDEX alert_deliveries_one_success ON alert_deliveries (idempotenc
 CREATE INDEX alert_deliveries_channel_idx ON alert_deliveries (channel_id, at DESC);
 CREATE INDEX alert_deliveries_at_idx      ON alert_deliveries (at);
 ```
+
+**Account confirmation mail** (migrations `20261221000200`, `20261221000300`) is an outbox row with no channel:
+`event_type = 'TEST'`, payload `{kind: "confirm_account", link, toEnc, keyId}`, key `acct:<uuid>`. The address is
+sealed with the channel key ring (AAD `ka:outbox.payload.toEnc`) and only the notifier opens it; it goes out through
+the email sender under the same daily caps as alert-address confirmations. Since such a row has no channel to
+cascade from, every outbox row now also cascades from its user. The claim query spreads rows by
+`coalesce(channel_id, id)`, so account mail is never throttled as one "channel".
 
 **Idempotency keys** (the `outbox.idempotency_key` and the `X-Keepalive-Idempotency-Key` header on webhooks):
 
@@ -1229,6 +1245,11 @@ Each service connects as its own login role, a member of one of these group role
 | `cagg_backfill` | – | – | read, insert | – |
 | `chaos_sessions` | read/write | – | read | – |
 | `chaos_truth` (append-only) | read, insert | – | read | – |
+
+Besides the table grants, `ka_api` may execute one owner's-rights function, `move_guest_monitors(guest, member, keep)`
+(migration `20261221000200`): it moves a guest's chosen monitors, with their incidents and regressions, into a
+member's account when the guest signs in to it. That needs writes to `incidents.user_id` and `regressions`, which
+the API's own grants don't allow; the function does only that one move.
 
 ```sql
 CREATE ROLE ka_api       NOLOGIN;
