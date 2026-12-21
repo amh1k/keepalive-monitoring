@@ -82,8 +82,9 @@ export function incidentDetail(over: Partial<IncidentDetail> = {}): IncidentDeta
     ...incident(),
     timeline: [
       { id: "1", at: isoAt(T), kind: "OPENED", actor: "system", data: {} },
-      { id: "2", at: isoAt(T + 1000), kind: "ALERT_QUEUED", actor: "system", data: { channelName: "#ops", event: "DOWN" } },
-      { id: "3", at: isoAt(T + 2000), kind: "ALERT_DELIVERED", actor: "system", data: { channelName: "#ops", event: "DOWN" } },
+      { id: "2", at: isoAt(T + 1000), kind: "ALERT_QUEUED", actor: "system", data: { outbox_id: "a1", channel_id: "c1", event: "DOWN" } },
+      { id: "3", at: isoAt(T + 2000), kind: "ALERT_DELIVERED", actor: "system",
+        data: { channel_id: "c1", channel_type: "SLACK", event_type: "DOWN", attempts: 2, http_status: 200 } },
       { id: "4", at: isoAt(T + 60_000), kind: "ACKNOWLEDGED", actor: "user", data: {} },
       { id: "5", at: isoAt(T + 90_000), kind: "ACKNOWLEDGED", actor: "link", data: {} },
     ],

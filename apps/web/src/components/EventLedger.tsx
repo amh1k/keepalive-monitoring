@@ -6,9 +6,19 @@ import { utcTime } from "./StatusCell";
 const ACTOR: Record<TimelineEvent["actor"], string> = { system: "system", user: "you", link: "from a link" };
 const TONE: Record<string, string | undefined> = { OPENED: s.kOpened, ACKNOWLEDGED: s.kAck, RESOLVED: s.kResolved };
 
+const CHANNEL: Record<string, string> = { WEBHOOK: "Webhook", DISCORD: "Discord", SLACK: "Slack", EMAIL: "Email" };
+
+/** One line from the event's data, which the evaluator and notifier write in snake_case. */
 function detail(e: TimelineEvent): string {
   const d = e.data;
-  const parts = [d.channelName, d.event, d.httpStatus, d.error ?? d.summary].filter((v) => v != null && v !== "");
+  const type = typeof d.channel_type === "string" ? (CHANNEL[d.channel_type] ?? d.channel_type) : null;
+  const parts = [
+    type,
+    d.event ?? d.event_type,
+    d.http_status != null ? `HTTP ${String(d.http_status)}` : null,
+    typeof d.attempts === "number" && d.attempts > 1 ? `attempt ${d.attempts}` : null,
+    d.error ?? d.summary,
+  ].filter((v) => v != null && v !== "");
   return parts.map(String).join(" · ");
 }
 

@@ -56,6 +56,9 @@ describe("incident page", () => {
     const rows = within(ledger).getAllByRole("row") as HTMLTableRowElement[];
     expect(rows.map((r) => r.cells[1]!.textContent)).toEqual(["OPENED", "ALERT_QUEUED", "ALERT_DELIVERED", "ACKNOWLEDGED", "ACKNOWLEDGED"]);
     expect(rows.map((r) => r.cells[3]!.textContent)).toEqual(["system", "system", "system", "you", "from a link"]);
+    // The event data as the evaluator and notifier write it (snake_case).
+    expect(rows[1]!.cells[2]!.textContent).toBe("DOWN");
+    expect(rows[2]!.cells[2]!.textContent).toBe("Slack · DOWN · HTTP 200 · attempt 2");
   });
 
   it("acknowledge from the incident page", async () => {
