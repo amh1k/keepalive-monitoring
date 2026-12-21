@@ -250,9 +250,14 @@ export async function setPaused(deps: Deps, userId: string, id: string, paused: 
 
 export async function deleteMonitor(deps: Deps, userId: string, id: string): Promise<void> {
   await assertWritable(deps, userId, id);
-  const count = await deps.prisma.$executeRaw`
-    UPDATE monitors SET deleted_at = now()
-    WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL AND NOT is_demo`;
+  // Its incidents go with it (their events, outbox rows and deliveries cascade).
+  const count = await deps.prisma.$transaction(async (tx) => {
+    const n = await tx.$executeRaw`
+      UPDATE monitors SET deleted_at = now()
+      WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL AND NOT is_demo`;
+    if (n === 1) await tx.$executeRaw`DELETE FROM incidents WHERE monitor_id = ${id}::uuid AND user_id = ${userId}::uuid`;
+    return n;
+  });
   if (count !== 1) throw notFound();
   await publishMonitorEvent(deps, id, MonitorEvent_Op.DELETED);
 }

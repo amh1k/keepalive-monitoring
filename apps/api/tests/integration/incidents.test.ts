@@ -17,6 +17,19 @@ describeDb("incidents", () => {
     (await ownerDb().query("SELECT kind::text AS kind, actor_user_id, data FROM incident_events WHERE incident_id = $1 ORDER BY at, id", [id])).rows;
   const incident = async (id: string) => (await ownerDb().query("SELECT * FROM incidents WHERE id = $1", [id])).rows[0];
 
+  it("deleting a monitor deletes its incidents", async () => {
+    const a = await signUp(t.app, "inc-del");
+    const { monitorId, incidentId } = await seedIncident(a.id);
+    const old = await seedIncident(a.id, { monitorId, status: "RESOLVED", openedAgoS: 3600 });
+    const other = await seedIncident(a.id);
+    expect((await a.c.delete(`/api/v2/monitors/${monitorId}`).set("Cookie", a.cookie)).status).toBe(204);
+    expect(await incident(incidentId)).toBeUndefined();
+    expect(await incident(old.incidentId)).toBeUndefined();
+    expect((await a.c.get(`/api/v2/incidents/${incidentId}`).set("Cookie", a.cookie)).status).toBe(404);
+    const list = await a.c.get("/api/v2/incidents").set("Cookie", a.cookie);
+    expect(list.body.incidents.map((i: { id: string }) => i.id)).toEqual([other.incidentId]);
+  });
+
   it("incidents are scoped to their owner", async () => {
     const a = await signUp(t.app, "inc");
     const b = await signUp(t.app, "inc");

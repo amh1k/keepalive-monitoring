@@ -563,3 +563,28 @@ func TestNudgeFailureIsCounted(t *testing.T) {
 		t.Fatalf("acked %v", st.ids)
 	}
 }
+
+// A round already in flight when the monitor is deleted must not open an incident for it: the API deletes a
+// deleted monitor's incidents, and one opened afterwards would stay open for good.
+func TestNoIncidentForADeletedMonitor(t *testing.T) {
+	e := newEnv(t)
+	q, user := e.seq(t, 1, 1)
+	e.subscribe(t, q.mon, user)
+	if _, err := e.owner.Exec(context.Background(), `UPDATE monitors SET deleted_at = now() WHERE id = $1`, q.mon); err != nil {
+		t.Fatal(err)
+	}
+	c := q.round(t, 1, Down)
+	if c.Alerts != 0 {
+		t.Fatalf("Alerts = %d, want 0", c.Alerts)
+	}
+	var n int
+	if err := e.owner.QueryRow(context.Background(), `SELECT count(*) FROM incidents WHERE monitor_id = $1`, q.mon).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("incidents = %d, want 0", n)
+	}
+	if rows := e.outbox(t, user); len(rows) != 0 {
+		t.Fatalf("outbox rows %+v", rows)
+	}
+}

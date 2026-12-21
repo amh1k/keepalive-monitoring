@@ -644,7 +644,9 @@ func writeIncidents(ctx context.Context, tx pgx.Tx, applied []Applied, closed ma
 			var opened, first time.Time
 			err := tx.QueryRow(ctx, `
 				INSERT INTO incidents (monitor_id, user_id, first_failure_at, error_class, failing_regions, summary)
-				VALUES ($1::text::uuid, $2::text::uuid, least($3::timestamptz, now()), $4, $5, $6)
+				SELECT $1::text::uuid, $2::text::uuid, least($3::timestamptz, now()), $4, $5, $6
+				-- Not for a monitor deleted while this round was in flight: its incidents are gone with it.
+				WHERE EXISTS (SELECT 1 FROM monitors WHERE id = $1::text::uuid AND deleted_at IS NULL)
 				ON CONFLICT (monitor_id) WHERE status <> 'RESOLVED' DO NOTHING
 				RETURNING id, opened_at, first_failure_at`, mon, a.Config.UserID, o.FirstFailureAt, nullText(o.ErrorClass), regions, summary).
 				Scan(&id, &opened, &first)

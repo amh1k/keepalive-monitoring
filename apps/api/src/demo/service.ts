@@ -143,6 +143,9 @@ export async function sweepEndedDemos(deps: Deps): Promise<number> {
       FROM chaos_sessions s
       WHERE m.chaos_session_id = s.id AND s.expires_at <= now() AND m.is_demo AND m.deleted_at IS NULL
       RETURNING m.id`;
+    if (rows.length) {
+      await tx.$executeRaw`DELETE FROM incidents WHERE monitor_id = ANY(${rows.map((r) => r.id)}::uuid[])`;
+    }
     await tx.$executeRaw`
       DELETE FROM notification_channels c
       WHERE c.is_demo_feed
@@ -312,6 +315,9 @@ export async function endDemo(deps: Deps, userId: string): Promise<void> {
       UPDATE chaos_sessions SET expires_at = now() WHERE user_id = ${userId}::uuid AND expires_at > now() RETURNING id`;
     const deleted = await tx.$queryRaw<{ id: string }[]>`
       UPDATE monitors SET deleted_at = now() WHERE user_id = ${userId}::uuid AND is_demo AND deleted_at IS NULL RETURNING id`;
+    if (deleted.length) {
+      await tx.$executeRaw`DELETE FROM incidents WHERE monitor_id = ANY(${deleted.map((r) => r.id)}::uuid[])`;
+    }
     await tx.$executeRaw`DELETE FROM notification_channels WHERE user_id = ${userId}::uuid AND is_demo_feed`;
     return { deleted, sessions };
   });

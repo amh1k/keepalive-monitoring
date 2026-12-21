@@ -1221,8 +1221,8 @@ Each service connects as its own login role, a member of one of these group role
 | `regressions`, `accuracy_measurements` | read | – | read, insert | – |
 | `check_results` | read | – | read, insert, update `is_cold_start` | – |
 | roll-ups (`latency_1m`, `latency_1h`, `uptime_1h`) | read | – | – | – |
-| `incidents` | read, update **ack columns only** | – | read/write | read `id`, `status` (escalation check) |
-| `incident_events` (append-only) | read, insert | – | read, insert | insert |
+| `incidents` | read, update **ack columns only**, delete (with their monitor) | – | read/write | read `id`, `status` (escalation check) |
+| `incident_events` (append-only; rows go only when their incident is deleted with its monitor) | read, insert | – | read, insert | insert |
 | `outbox` | read, insert (tests), update **retry columns only** | – | read, insert | read, update, delete |
 | `alert_deliveries` | read | – | – | read, insert |
 | `system_events` | read | insert | read, insert | – |
@@ -1248,6 +1248,8 @@ GRANT SELECT ON regions, probes, monitor_state, rounds, check_results, latency_1
   incident_groups, regressions, system_events, alert_deliveries, accuracy_measurements TO ka_api;
 GRANT SELECT, INSERT ON incident_events, chaos_truth, outbox TO ka_api;
 GRANT SELECT, UPDATE (status, acknowledged_at, acknowledged_by) ON incidents TO ka_api;
+-- Deleting a monitor deletes its incidents (2026-12-21); their events, outbox rows and deliveries cascade.
+GRANT DELETE ON incidents TO ka_api;
 GRANT UPDATE (status, attempts, next_attempt_at, last_error) ON outbox TO ka_api;
 
 -- scheduler
