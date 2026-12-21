@@ -15,6 +15,10 @@ export const chaosHourKey = (sid: string, d: Date) => `ka:rl:chaos:${sid}:h:${Ma
 export const verifyEmailDayKey = (d: Date) =>
   `ka:email:verify:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
 /** Confirmation emails one user may trigger per UTC day (final review C2). */
+/** Account confirmation sends of one account in one UTC hour (email verification design). */
+export const confirmSendsHourKey = (userId: string, d: Date) =>
+  `ka:rl:confirm:${userId}:${d.toISOString().slice(0, 13).replace(/[-T]/g, "")}`;
+
 export const verifySendsKey = (userId: string, d: Date) =>
   `ka:rl:verify:${userId}:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
 /** Demo sessions started from one address on one UTC day. */

@@ -124,12 +124,35 @@ export function sessionCookies(res: request.Response): string {
 
 export type Session = { cookie: string; id: string; c: ReturnType<typeof client> };
 
-/** Registers a new member and returns its cookies and client. */
-export async function signUp(app: TestApp["app"], prefix = "user"): Promise<Session> {
+/** The link of the newest account confirmation mail queued for a user. */
+export async function confirmationLink(userId: string): Promise<string> {
+  const { rows } = await ownerDb().query(
+    `SELECT payload->>'link' AS link FROM outbox
+     WHERE user_id = $1 AND channel_id IS NULL AND payload->>'kind' = 'confirm_account'
+     ORDER BY created_at DESC LIMIT 1`,
+    [userId],
+  );
+  if (!rows[0]) throw new Error(`no confirmation mail for ${userId}`);
+  return rows[0].link as string;
+}
+
+export const linkToken = (link: string) => link.slice(link.lastIndexOf("/") + 1);
+
+/** Clicks the newest confirmation link of a user (from a browser with `cookie`, if given). */
+export async function confirmEmail(app: TestApp["app"], userId: string, cookie?: string) {
+  const req = client(app).post("/api/v2/auth/confirm-email");
+  if (cookie) req.set("Cookie", cookie);
+  return req.send({ token: linkToken(await confirmationLink(userId)) });
+}
+
+/** Registers, confirms the email and returns the member's cookies and client. */
+export async function signUp(app: TestApp["app"], prefix = "user", email = uniqueEmail(prefix)): Promise<Session> {
   const c = client(app);
-  const res = await c.post("/api/v2/auth/register").send({ email: uniqueEmail(prefix), password: "correct horse battery" });
+  const res = await c.post("/api/v2/auth/register").send({ email, password: "correct horse battery" });
   if (res.status !== 201) throw new Error(`register: ${res.status} ${JSON.stringify(res.body)}`);
-  return { cookie: sessionCookies(res), id: res.body.user.id, c };
+  const ok = await confirmEmail(app, res.body.user.id);
+  if (ok.status !== 200) throw new Error(`confirm: ${ok.status} ${JSON.stringify(ok.body)}`);
+  return { cookie: sessionCookies(ok), id: ok.body.user.id, c };
 }
 
 /** Starts a new guest session. */

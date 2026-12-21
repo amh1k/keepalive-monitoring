@@ -5,7 +5,7 @@ import { MonitorEvent_Op, MonitorEventSchema } from "../../src/gen/keepalive/v1/
 import { AAD_MONITOR_HEADERS, decrypt } from "../../src/lib/secrets.js";
 import { parseTraceparent } from "../../src/lib/trace.js";
 import { MONITOR_EVENTS_CHANNEL } from "../../src/monitors/events.js";
-import {
+import { signUp,
   CLOSED_PORT, client, closeOwnerDb, makeApp, ownerDb, sessionCookies, type TestApp, uniqueEmail,
 } from "./helpers.js";
 import { describeDb, env } from "./setup.js";
@@ -33,10 +33,8 @@ describeDb("monitors", () => {
 
   type Session = { cookie: string; id: string; c: ReturnType<typeof client> };
   const member = async (): Promise<Session> => {
-    const c = client(t.app);
-    const res = await c.post("/api/v2/auth/register").send({ email: uniqueEmail("mon"), password: PASSWORD });
-    expect(res.status).toBe(201);
-    return { cookie: sessionCookies(res), id: res.body.user.id, c };
+    const s = await signUp(t.app, "mon");
+    return { cookie: s.cookie, id: s.id, c: s.c };
   };
   const guest = async (): Promise<Session> => {
     const c = client(t.app);
@@ -227,9 +225,7 @@ describeDb("monitors", () => {
     const d = await makeApp({ KA_TARGET_DENYLIST: "denied.test", KA_MAX_MONITORS_TOTAL: "100000000" });
     try {
       const c = client(d.app);
-      const reg = await c.post("/api/v2/auth/register").send({ email: uniqueEmail("deny"), password: PASSWORD });
-      expect(reg.status).toBe(201);
-      const cookie = sessionCookies(reg);
+      const { cookie } = await signUp(t.app, "deny");
       const post = (target: string) =>
         c.post("/api/v2/monitors").set("Cookie", cookie).send({ type: "HTTP", name: "Site", target });
       const denied = await post("https://x.denied.test/");
@@ -251,9 +247,9 @@ describeDb("monitors", () => {
     const down = await makeApp({ REDIS_URL: `redis://127.0.0.1:${CLOSED_PORT}/0`, KA_MAX_MONITORS_TOTAL: "100000000" });
     try {
       const c = client(down.app);
-      const reg = await c.post("/api/v2/auth/register").send({ email: uniqueEmail("nored"), password: PASSWORD });
-      expect(reg.status).toBe(201);
-      const res = await c.post("/api/v2/monitors").set("Cookie", sessionCookies(reg))
+      // Signing up needs Redis (the confirmation send limit fails closed), so the member is made beforehand.
+      const { cookie } = await signUp(t.app, "nored");
+      const res = await c.post("/api/v2/monitors").set("Cookie", cookie)
         .send({ type: "HTTP", name: "Site", target: "https://example.com/" });
       expect(res.status).toBe(201);
       // The lost OP_CREATED is repaired by the scheduler's 5-minute re-sync (D9), which reads the row.

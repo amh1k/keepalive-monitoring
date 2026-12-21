@@ -17,3 +17,6 @@ export const credentialsSchema = z.object({ email: emailSchema, password: passwo
 export type Credentials = z.infer<typeof credentialsSchema>;
 
 export const loginSchema = z.object({ email: emailSchema, password: z.string().max(1024) });
+
+/** A signed link's token (lib/links.ts). */
+export const tokenSchema = z.object({ token: z.string().min(1).max(2048) });

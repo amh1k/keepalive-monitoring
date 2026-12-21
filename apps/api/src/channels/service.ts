@@ -1,10 +1,10 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Deps } from "../app.js";
 import { publishOutboxNudge } from "../alerts/nudge.js";
 import { verifySendsKey } from "../lib/rediskeys.js";
 import { channelConfigSchemas, type ChannelConfig, type ChannelType, isOfficialDiscordUrl, isOfficialSlackUrl } from "../lib/channels.js";
 import { HttpError } from "../lib/errors.js";
-import { signLink, verifyLink, VERIFY_LINK_TTL_S } from "../lib/links.js";
+import { addressTag, signLink, verifyLink, VERIFY_LINK_TTL_S } from "../lib/links.js";
 import { AAD_CHANNEL_CONFIG, AAD_CHANNEL_SECRET, encrypt } from "../lib/secrets.js";
 import { assertPublicMonitorUrl, UnsafeMonitorUrlError } from "../lib/ssrf.js";
 import { currentTraceparent } from "../lib/trace.js";
@@ -63,8 +63,6 @@ function sealConfig(deps: Deps, config: ChannelConfig) {
   return { config_enc: new Uint8Array(data), enc_key_id: keyId };
 }
 
-/** The verification link's subject binds the address, so a link for an old address can't verify a new one. */
-const addressTag = (to: string) => createHash("sha256").update(to.toLowerCase()).digest("hex").slice(0, 32);
 
 /** Queues a TEST row; the caller nudges after its transaction commits. */
 async function queueTest(deps: Deps, tx: Tx, userId: string, channelId: string, payload: Record<string, unknown>) {
@@ -88,9 +86,9 @@ export const VERIFY_SENDS_PER_DAY = 3;
 
 /**
  * Takes one of the account's confirmation sends for today, or answers 429. `run` does the change; when it
- * fails, the send is given back. Fails closed: without Redis, no confirmation email is queued.
+ * fails, the send is given back. Account confirmation mail shares it (email verification design). Fails closed: without Redis, no confirmation email is queued.
  */
-async function withVerifySend<T>(deps: Deps, userId: string, run: () => Promise<T>): Promise<T> {
+export async function withVerifySend<T>(deps: Deps, userId: string, run: () => Promise<T>): Promise<T> {
   const key = verifySendsKey(userId, new Date());
   let n: number;
   try {

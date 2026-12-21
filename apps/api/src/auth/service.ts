@@ -2,13 +2,12 @@ import { randomUUID } from "node:crypto";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import type { Deps } from "../app.js";
-import { isUniqueViolation } from "../lib/db.js";
-import { createDemoForGuest, endDemo } from "../demo/service.js";
+import { createDemoForGuest } from "../demo/service.js";
 import { HttpError } from "../lib/errors.js";
 import { randomToken, sha256 } from "../lib/tokens.js";
+import { BCRYPT_COST, emailTaken, notConfirmed, pendingWithPassword, setPending } from "./confirm.js";
 import { ACCESS_TTL_S, REFRESH_TTL_S } from "./cookies.js";
 
-const BCRYPT_COST = 12;
 /** Refresh-token reuse within this window counts as two tabs racing (D16). */
 const RACE_WINDOW_S = 10;
 const GUEST_TTL = "24 hours";
@@ -59,18 +58,21 @@ export async function startSession(deps: Deps, userId: string, isGuest: boolean,
   return { accessToken: signAccessToken(deps, userId, isGuest), refreshToken };
 }
 
-const emailTaken = () => new HttpError(409, "EMAIL_TAKEN", "An account with this email already exists");
-
-export async function register(deps: Deps, email: string, password: string, userAgent?: string): Promise<Session> {
-  const hash = await bcrypt.hash(password, BCRYPT_COST);
-  let id: string;
-  try {
-    ({ id } = await deps.prisma.users.create({ data: { email, password_hash: hash }, select: { id: true } }));
-  } catch (e) {
-    if (isUniqueViolation(e)) throw emailTaken();
-    throw e;
+/**
+ * Sign-up: a guest with a pending email (the email verification design). From a guest session it is that
+ * guest; otherwise a new guest, whose session is returned. The account becomes a member at the link's click.
+ */
+export async function register(
+  deps: Deps, email: string, password: string, opts: { guestId?: string; userAgent?: string; ip?: string } = {},
+): Promise<{ userId: string; session?: Session }> {
+  if (opts.guestId) {
+    await setPending(deps, opts.guestId, email, password);
+    return { userId: opts.guestId };
   }
-  return startSession(deps, id, false, userAgent);
+  const session = await createGuest(deps, opts.userAgent, opts.ip);
+  const userId = verifyAccessToken(deps, session.accessToken)!.sub;
+  await setPending(deps, userId, email, password);
+  return { userId, session };
 }
 
 export async function login(deps: Deps, email: string, password: string, userAgent?: string): Promise<Session> {
@@ -80,6 +82,8 @@ export async function login(deps: Deps, email: string, password: string, userAge
   const user = rows[0];
   const ok = await bcrypt.compare(password, user?.password_hash ?? (await getDummyHash()));
   if (!user || !user.password_hash || !ok) {
+    // Not a member yet: the right password for an unconfirmed sign-up gets "confirm first".
+    if (await pendingWithPassword(deps, email, password)) throw notConfirmed();
     throw new HttpError(401, "INVALID_CREDENTIALS", "Email or password is incorrect");
   }
   return startSession(deps, user.id, false, userAgent);
@@ -97,26 +101,9 @@ export async function createGuest(deps: Deps, userAgent?: string, ip?: string): 
   return startSession(deps, rows[0]!.id, true, userAgent);
 }
 
-/** Turns a guest into a member in one UPDATE; the id (and the guest's monitors) stay. */
-export async function upgrade(deps: Deps, userId: string, email: string, password: string): Promise<string> {
-  const hash = await bcrypt.hash(password, BCRYPT_COST);
-  let count: number;
-  try {
-    count = await deps.prisma.$executeRaw`
-      UPDATE users SET email = ${email}, password_hash = ${hash}, is_guest = false, guest_expires_at = NULL
-      WHERE id = ${userId}::uuid AND is_guest`;
-  } catch (e) {
-    if (isUniqueViolation(e)) throw emailTaken();
-    throw e;
-  }
-  if (count !== 1) throw new HttpError(403, "NOT_A_GUEST", "Only a guest account can be upgraded");
-  // Members have no demo (D55): the demo set goes, the user's own monitors stay.
-  try {
-    await endDemo(deps, userId);
-  } catch (err) {
-    deps.log.error("demo set not ended", { err: String(err) });
-  }
-  return signAccessToken(deps, userId, false);
+/** "Save my monitors" with a password: the guest keeps its id and monitors and becomes a member at the link's click. */
+export async function upgrade(deps: Deps, userId: string, email: string, password: string): Promise<void> {
+  await setPending(deps, userId, email, password);
 }
 
 const tokenInvalid = () => new HttpError(401, "TOKEN_INVALID", "The session is invalid or has expired");
@@ -171,10 +158,16 @@ export async function logout(deps: Deps, token: string | undefined): Promise<voi
 export async function me(deps: Deps, userId: string) {
   const u = await deps.prisma.users.findUnique({
     where: { id: userId },
-    select: { id: true, email: true, is_guest: true, guest_expires_at: true, password_hash: true },
+    select: {
+      id: true, email: true, is_guest: true, guest_expires_at: true, password_hash: true, pending_email: true,
+      email_verified_at: true,
+    },
   });
   if (!u) throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
   return {
     id: u.id, email: u.email, isGuest: u.is_guest, guestExpiresAt: u.guest_expires_at, hasPassword: u.password_hash != null,
+    /** The address waiting for its link, if any. */
+    pendingEmail: u.pending_email,
+    emailConfirmed: !u.is_guest && u.email != null && u.email_verified_at != null,
   };
 }

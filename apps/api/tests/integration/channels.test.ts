@@ -1,3 +1,4 @@
+import { verifySendsKey } from "../../src/lib/rediskeys.js";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { AAD_CHANNEL_CONFIG, AAD_CHANNEL_SECRET, AAD_MONITOR_HEADERS, decrypt, encrypt } from "../../src/lib/secrets.js";
 import { signLink } from "../../src/lib/links.js";
@@ -223,6 +224,10 @@ describeDb("channels", () => {
 
   it("an account can trigger 3 confirmation emails a day", async () => {
     const s = await signUp(t.app, "verify-cap");
+    // The account's own confirmation mail took one of the day's sends; start this test from zero.
+    const dayKey = verifySendsKey(s.id, new Date());
+    expect(await t.deps.redis.get(dayKey)).toBe("1");
+    await t.deps.redis.del(dayKey);
     const res = await create(s, { type: "EMAIL", name: "Mail", config: { to: "a1@example.com" } });
     expect(res.status).toBe(201);
     const id = res.body.channel.id;

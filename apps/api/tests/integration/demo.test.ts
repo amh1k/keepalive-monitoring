@@ -6,7 +6,7 @@ import { MonitorEvent_Op, MonitorEventSchema, type MonitorEvent } from "../../sr
 import { chaosGapKey, chaosHourKey, chaosKey, fastLaneKey } from "../../src/lib/rediskeys.js";
 import { sweepEndedDemos } from "../../src/demo/service.js";
 import { MONITOR_EVENTS_CHANNEL } from "../../src/monitors/events.js";
-import {
+import { confirmEmail,
   CLOSED_PORT, closeOwnerDb, makeApp, ownerDb, type Session, signInGuest, signUp, type TestApp, uniqueEmail,
 } from "./helpers.js";
 import { describeDb, env } from "./setup.js";
@@ -349,6 +349,8 @@ describeDb("demo", () => {
     events.length = 0;
     const res = await g.c.post("/api/v2/auth/upgrade").set("Cookie", g.cookie).send({ email: uniqueEmail("up"), password: "correct horse battery" });
     expect(res.status).toBe(200);
+    // The demo ends when the guest becomes a member: at the confirmation link's click.
+    expect((await confirmEmail(t.app, g.id)).status).toBe(200);
     expect((await demoMonitors(g.id)).every((m) => m.deleted_at !== null)).toBe(true);
     await settle();
     const deleted = events.filter((e) => e.op === MonitorEvent_Op.DELETED).map((e) => e.monitorId).sort();
