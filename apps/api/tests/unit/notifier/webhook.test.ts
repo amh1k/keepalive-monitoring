@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSenders } from "../../../src/notifier/senders/index.js";
-import { channel, config, fixture, type Receiver, receiver, row, signal } from "./receivers.js";
+import { channel, config, fixture, missed, type Receiver, receiver, row, signal } from "./receivers.js";
 
 const open: Receiver[] = [];
 afterEach(async () => {
@@ -37,6 +37,15 @@ describe("webhook", () => {
     const out = await s.WEBHOOK.send(row("TEST"), channel("WEBHOOK", { url: `${r.url}/hook` }, { signingSecret: secret }), signal());
     expect(out.kind).toBe("delivered");
     expect(JSON.parse(r.seen[0]!.body).payload.kind).toBe("test");
+  });
+
+  it("sends a missed run unchanged", async () => {
+    const r = await receiver();
+    open.push(r);
+    const s = createSenders(config(), noRedis);
+    const out = await s.WEBHOOK.send(row("DOWN", missed()), channel("WEBHOOK", { url: `${r.url}/hook` }, { signingSecret: secret }), signal());
+    expect(out.kind).toBe("delivered");
+    expect(JSON.parse(r.seen[0]!.body).payload).toEqual(fixture("alert_payload_missed.json"));
   });
 
   it("renders a certificate warning", async () => {

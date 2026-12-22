@@ -92,11 +92,11 @@ func TestUndecodableEntryIsDeadLettered(t *testing.T) {
 	}
 }
 
-func TestHeartbeatEntriesAreDeadLetteredInM2(t *testing.T) {
+func TestHeartbeatFromACityIsDeadLettered(t *testing.T) {
 	e := newEnv(t)
 	mon, _ := e.newMonitor(t, 2)
-	hb := streamVote(mon, sched(1), "hb", true)
-	hb.Source, hb.ExpectedRegions, hb.Quorum = kapb.ResultEntry_SOURCE_HEARTBEAT_PING, []string{"hb"}, 1
+	hb := streamVote(mon, sched(1), "fra", true)
+	hb.Source = kapb.ResultEntry_SOURCE_HEARTBEAT_PING
 	ids := e.add(t, hb)
 	e.add(t, roundEntries(mon, sched(2), true)...)
 	lead(t, e.service(e.consumer("new")))

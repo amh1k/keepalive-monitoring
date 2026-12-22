@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -191,7 +193,7 @@ func (s *Store) LoadOpenRounds(ctx context.Context) ([]*Round, error) {
 		if class != nil {
 			v.ErrorClass = *class
 		}
-		v.Eligible = *source == "PROBE" && !*late && !*unhealthy
+		v.Eligible = votes(sourceFromName(*source)) && !*late && !*unhealthy
 		r.Settled[*region] = v
 	}
 	if err := rows.Err(); err != nil {
@@ -328,10 +330,43 @@ func (s *Store) Commit(ctx context.Context, b *Batch) (Committed, error) {
 	if err != nil {
 		return Committed{}, err
 	}
+	// Last, so that the API's next ping waits as short as possible for these rows.
+	if err := confirmPings(ctx, tx, b.Results); err != nil {
+		return Committed{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Committed{}, fmt.Errorf("commit: %w", err)
 	}
 	return Committed{Fresh: fresh, Alerts: alerts + notices, Warned: warned}, nil
+}
+
+// confirmPings records the newest cron job ping of each monitor in the batch as processed. That
+// includes pings whose result was stored before: the scheduler publishes a ping again until it is
+// confirmed (D103). heartbeats.last_ping_at has whole milliseconds, so the two become equal.
+func confirmPings(ctx context.Context, tx pgx.Tx, results []StoredResult) error {
+	newest := map[string]int64{}
+	for _, sr := range results {
+		if sr.Entry.Source == kapb.ResultEntry_SOURCE_HEARTBEAT_PING {
+			k := keyOf(sr.Entry)
+			newest[k.MonitorID] = max(newest[k.MonitorID], k.ScheduledAtMs)
+		}
+	}
+	if len(newest) == 0 {
+		return nil
+	}
+	mons := slices.Sorted(maps.Keys(newest))
+	ats := make([]time.Time, len(mons))
+	for i, mon := range mons {
+		ats[i] = time.UnixMilli(newest[mon])
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE heartbeats h SET processed_ping_at = greatest(h.processed_ping_at, u.at) -- greatest ignores NULL
+		FROM unnest($1::uuid[], $2::timestamptz[]) AS u(monitor_id, at)
+		WHERE h.monitor_id = u.monitor_id`, mons, ats)
+	if err != nil {
+		return fmt.Errorf("commit: confirm pings: %w", err)
+	}
+	return nil
 }
 
 type resultKey struct {
@@ -370,11 +405,7 @@ func insertResults(ctx context.Context, tx pgx.Tx, results []StoredResult) ([]St
 		sched = append(sched, time.UnixMilli(r.GetScheduledAtMs()))
 		mon = append(mon, r.GetMonitorId())
 		region = append(region, r.GetRegion())
-		src := "PROBE"
-		if e.Source == kapb.ResultEntry_SOURCE_PROBE_UNAVAILABLE {
-			src = "PROBE_UNAVAILABLE"
-		}
-		source = append(source, src)
+		source = append(source, sourceName(e.Source))
 		probeID = append(probeID, r.GetProbeId())
 		probeVersion = append(probeVersion, nullText(r.GetProbeVersion()))
 		started = append(started, time.UnixMilli(firstPositive(r.GetStartedAtMs(), e.DispatchedAtMs, r.GetScheduledAtMs())))
@@ -651,7 +682,7 @@ func writeIncidents(ctx context.Context, tx pgx.Tx, applied []Applied, closed ma
 		if !a.Known || !closed[a.Round.Key] {
 			continue
 		}
-		mon := a.Round.Key.MonitorID
+		mon, at := a.Round.Key.MonitorID, time.UnixMilli(a.Round.Key.ScheduledAtMs)
 		if a.Round.Traceparent == "" { // a round restored after a failover
 			a.Round.Traceparent = pipeline.NewTraceparent()
 		}
@@ -665,6 +696,9 @@ func writeIncidents(ctx context.Context, tx pgx.Tx, applied []Applied, closed ma
 				regions = []string{}
 			}
 			summary := Diagnose(o.ErrorClass, regions, a.Round.ExpectedRegions)
+			if a.Round.heartbeat() {
+				summary = DiagnoseHeartbeat(o.ErrorClass, at)
+			}
 			var id string
 			var opened, first time.Time
 			err := tx.QueryRow(ctx, `
@@ -721,6 +755,9 @@ func writeIncidents(ctx context.Context, tx pgx.Tx, applied []Applied, closed ma
 					class = *p.ErrorClass
 				}
 				p.Summary = RecoveredSummary(p.OpenedAt, resolved, class)
+				if a.Round.heartbeat() {
+					p.Summary = RecoveredHeartbeat(class, p.FirstFailureAt, at)
+				}
 				done = append(done, p)
 			}
 			rows.Close()

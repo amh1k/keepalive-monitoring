@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { verifyLink } from "../../../src/lib/links.js";
 import { alertLinks } from "../../../src/notifier/links.js";
 import { renderSlack, renderSlackNotice } from "../../../src/notifier/senders/index.js";
-import { certNotice, LINK_SECRET, MONITOR_URL, named, WEB } from "./receivers.js";
+import { certNotice, LINK_SECRET, missed, MONITOR_URL, named, WEB } from "./receivers.js";
 
 describe("slack", () => {
   it("slack escapes control characters", () => {
@@ -22,6 +22,19 @@ describe("slack", () => {
   it("TEST and verify_email payloads render", () => {
     const msg = renderSlack({ v: 1, event: "TEST", kind: "test", channelName: "ch" }, null);
     expect(msg.text).toBe("Test from Keepalive: this channel works.");
+  });
+
+  it("renders a missed run without a host line", () => {
+    const context = (m: ReturnType<typeof renderSlack>) =>
+      (m.blocks.find((b) => b.type === "context") as { elements: { text: string }[] }).elements[0]!.text;
+    const down = renderSlack(missed(), null);
+    expect(down.text).toBe("DOWN · Nightly backup: No ping by 03:05 UTC. The job may not have run, or it stopped before the ping.");
+    expect(context(down)).toBe("Since 2026-12-22 03:05:03 UTC");
+    expect(context(renderSlack(missed("RECOVERED"), null))).toBe("Resolved 2026-12-22 03:41:02 UTC");
+    // An HTTP outage reads as before.
+    expect(context(renderSlack(named("x"), null)))
+      .toBe("Regions failing fra, iad, sin of fra, iad, sin · since 2026-12-22 10:00:20 UTC · api.shop.example");
+    expect(context(renderSlack(named("x", "RECOVERED"), null))).toBe("Resolved 2026-12-22 10:03:30 UTC · api.shop.example");
   });
 
   it("renders a certificate warning", () => {

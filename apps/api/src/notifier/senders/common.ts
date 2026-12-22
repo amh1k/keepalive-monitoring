@@ -61,6 +61,9 @@ export function utc(iso: string): string {
   return `${new Date(iso).toISOString().slice(0, 19).replace("T", " ")} UTC`;
 }
 
+/** False for a cron job: it has no host, and its one region "hb" is not a city, so messages name neither. */
+export const hasHost = (p: AlertPayload): boolean => p.monitor.host !== "";
+
 export function regionsLine(p: AlertPayload): string {
   return `${p.failingRegions.join(", ") || "none"} of ${p.expectedRegions.join(", ")}`;
 }

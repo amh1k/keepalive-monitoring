@@ -4,7 +4,7 @@ import { monitorLink } from "../links.js";
 import type { AlertPayload, NoticePayload, TestPayload } from "../payload.js";
 import type { Sender } from "../types.js";
 import {
-  invalidPayload, isAlert, isNotice, type Links, linksFor, noticeText, parsePayload, post, regionsLine, type SendContext, utc,
+  hasHost, invalidPayload, isAlert, isNotice, type Links, linksFor, noticeText, parsePayload, post, regionsLine, type SendContext, utc,
 } from "./common.js";
 
 export type SlackMessage = { text: string; blocks: Array<Record<string, unknown>> };
@@ -21,9 +21,11 @@ export function renderSlack(p: AlertPayload | TestPayload, links: Links | null):
   const name = escapeSlack(p.monitor.name);
   const title = `${p.event} · ${name}`;
   const summary = escapeSlack(p.summary);
+  const host = hasHost(p) ? ` · ${escapeSlack(p.monitor.host)}` : "";
+  const since = hasHost(p) ? `Regions failing ${escapeSlack(regionsLine(p))} · since` : "Since";
   const context = p.event === "DOWN"
-    ? `Regions failing ${escapeSlack(regionsLine(p))} · since ${utc(p.openedAt)} · ${escapeSlack(p.monitor.host)}`
-    : `Resolved ${p.resolvedAt ? utc(p.resolvedAt) : "now"} · ${escapeSlack(p.monitor.host)}`;
+    ? `${since} ${utc(p.openedAt)}${host}`
+    : `Resolved ${p.resolvedAt ? utc(p.resolvedAt) : "now"}${host}`;
   const buttons = links
     ? [
         { type: "button", text: { type: "plain_text", text: "Open incident" }, url: links.incidentUrl },

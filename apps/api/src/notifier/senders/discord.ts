@@ -5,7 +5,7 @@ import { monitorLink } from "../links.js";
 import type { AlertPayload, NoticePayload, TestPayload } from "../payload.js";
 import type { Sender } from "../types.js";
 import {
-  invalidPayload, isAlert, isNotice, type Links, linksFor, noticeText, parsePayload, post, regionsLine, type SendContext, utc,
+  hasHost, invalidPayload, isAlert, isNotice, type Links, linksFor, noticeText, parsePayload, post, regionsLine, type SendContext, utc,
 } from "./common.js";
 
 export type DiscordMessage = {
@@ -60,15 +60,17 @@ export function renderDiscord(
   const linkLine = links
     ? [`[Open incident](${links.incidentUrl})`, ...(links.ackUrl ? [`[Acknowledge](${links.ackUrl})`] : [])].join(" · ")
     : "";
+  // Discord refuses a whole message for one empty field value.
+  const host = hasHost(p) ? [{ name: "Host", value: escapeDiscord(p.monitor.host), inline: true }] : [];
   const fields = p.event === "DOWN"
     ? [
-        { name: "Regions failing", value: escapeDiscord(regionsLine(p)), inline: true },
+        ...(hasHost(p) ? [{ name: "Regions failing", value: escapeDiscord(regionsLine(p)), inline: true }] : []),
         { name: "Since", value: utc(p.openedAt), inline: true },
-        { name: "Host", value: escapeDiscord(p.monitor.host), inline: true },
+        ...host,
       ]
     : [
         { name: "Resolved", value: p.resolvedAt ? utc(p.resolvedAt) : "now", inline: true },
-        { name: "Host", value: escapeDiscord(p.monitor.host), inline: true },
+        ...host,
       ];
   return {
     allowed_mentions,

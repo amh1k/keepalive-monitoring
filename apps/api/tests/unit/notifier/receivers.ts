@@ -4,7 +4,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { parseAllowList } from "../../../src/lib/ssrf.js";
 import { loadNotifierConfig, type NotifierConfig } from "../../../src/notifier/config.js";
-import type { NoticePayload } from "../../../src/notifier/payload.js";
+import type { AlertPayload, NoticePayload } from "../../../src/notifier/payload.js";
 import type { OutboxRow, ResolvedChannel } from "../../../src/notifier/types.js";
 
 export const LINK_SECRET = "test-link-secret-test-link-secret-0123";
@@ -72,6 +72,13 @@ export const signal = () => AbortSignal.timeout(5_000);
 export const named = (name: string, event: "DOWN" | "RECOVERED" = "DOWN") => {
   const p = fixture(`alert_payload_${event === "DOWN" ? "down" : "recovered"}.json`);
   return { ...p, monitor: { ...p.monitor, name } };
+};
+
+/** The shared missed run of a cron job, or the recovery from it. */
+export const missed = (event: "DOWN" | "RECOVERED" = "DOWN"): AlertPayload => {
+  const p = fixture("alert_payload_missed.json");
+  return event === "DOWN" ? p
+    : { ...p, event, summary: "Pinged again at 03:41 UTC, after 36 minutes.", resolvedAt: "2026-12-22T03:41:02Z" };
 };
 
 export const MONITOR_URL = `${WEB}/app/monitors/7a1d9c3e-2f4b-4e8a-b6c5-0d1e2f3a4b5c`;

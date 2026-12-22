@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { alertLinks } from "../../../src/notifier/links.js";
 import { createSenders, renderDiscord, renderDiscordNotice } from "../../../src/notifier/senders/index.js";
-import { certNotice, channel, config, fixture, LINK_SECRET, MONITOR_URL, named, type Receiver, receiver, row, signal, WEB } from "./receivers.js";
+import { certNotice, channel, config, fixture, LINK_SECRET, missed, MONITOR_URL, named, type Receiver, receiver, row, signal, WEB } from "./receivers.js";
 
 const open: Receiver[] = [];
 afterEach(async () => {
@@ -98,6 +98,23 @@ describe("discord", () => {
   it("TEST and verify_email payloads render", () => {
     const t = { v: 1 as const, event: "TEST" as const, kind: "test" as const, channelName: "ch" };
     expect(JSON.stringify(renderDiscord(t, null, { demo: false }))).toContain("Test from Keepalive: this channel works.");
+  });
+
+  it("renders a missed run without a host line", () => {
+    const p = missed();
+    const e = renderDiscord(p, alertLinks(p, cfgLinks), { demo: false }).embeds[0]!;
+    expect(e.title).toBe("DOWN · Nightly backup");
+    expect(e.description).toContain("No ping by 03:05 UTC. The job may not have run, or it stopped before the ping.");
+    expect(e.fields).toEqual([{ name: "Since", value: "2026-12-22 03:05:03 UTC", inline: true }]);
+    const back = renderDiscord(missed("RECOVERED"), null, { demo: false }).embeds[0]!;
+    expect(back.description).toBe("Pinged again at 03:41 UTC, after 36 minutes.");
+    expect(back.fields).toEqual([{ name: "Resolved", value: "2026-12-22 03:41:02 UTC", inline: true }]);
+  });
+
+  it("an HTTP outage keeps its fields", () => {
+    const names = (event: "DOWN" | "RECOVERED") => renderDiscord(named("x", event), null, { demo: false }).embeds[0]!.fields!.map((f) => f.name);
+    expect(names("DOWN")).toEqual(["Regions failing", "Since", "Host"]);
+    expect(names("RECOVERED")).toEqual(["Resolved", "Host"]);
   });
 
   it("renders a certificate warning", () => {

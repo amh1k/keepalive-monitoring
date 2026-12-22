@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createRedis } from "../../../src/lib/redis.js";
 import { emailDayKey } from "../../../src/lib/rediskeys.js";
 import { createSenders, renderEmail, renderEmailNotice } from "../../../src/notifier/senders/index.js";
-import { certNotice, channel, config, MONITOR_URL, named, type Receiver, receiver, row, signal } from "./receivers.js";
+import { certNotice, channel, config, missed, MONITOR_URL, named, type Receiver, receiver, row, signal } from "./receivers.js";
 
 const open: Receiver[] = [];
 afterEach(async () => {
@@ -67,6 +67,23 @@ describe("email", () => {
     const v = renderEmail({ v: 1, event: "TEST", kind: "verify_email", channelName: "ops", link }, null);
     expect(v.text).toContain(link);
     expect(v.html).toContain(`href="${link}"`);
+  });
+
+  it("renders a missed run without a host line", () => {
+    const down = renderEmail(missed(), null);
+    expect(down.subject).toBe("[DOWN] Nightly backup");
+    expect(down.text).toBe([
+      "DOWN · Nightly backup", "", "No ping by 03:05 UTC. The job may not have run, or it stopped before the ping.", "",
+      "Since: 2026-12-22 03:05:03 UTC", "",
+    ].join("\n"));
+    expect(renderEmail(missed("RECOVERED"), null).text).toBe([
+      "RECOVERED · Nightly backup", "", "Pinged again at 03:41 UTC, after 36 minutes.", "", "Resolved: 2026-12-22 03:41:02 UTC", "",
+    ].join("\n"));
+    for (const e of ["DOWN", "RECOVERED"] as const) expect(renderEmail(missed(e), null).html).not.toMatch(/Host|Regions|\bhb\b/);
+    // An HTTP outage reads as before.
+    expect(renderEmail(named("x"), null).text)
+      .toContain("Regions failing: fra, iad, sin of fra, iad, sin\nSince: 2026-12-22 10:00:20 UTC\nHost: api.shop.example");
+    expect(renderEmail(named("x", "RECOVERED"), null).text).toContain("Resolved: 2026-12-22 10:03:30 UTC\nHost: api.shop.example");
   });
 
   it("the confirmation email carries no text the user chose", () => {

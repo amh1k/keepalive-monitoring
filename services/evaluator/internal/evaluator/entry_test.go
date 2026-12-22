@@ -48,8 +48,8 @@ func TestFromStreamValidates(t *testing.T) {
 		{"quorum too big", probeEntry(func(e *kapb.ResultEntry) { e.Quorum = 4 }), false},
 		{"no deadline", probeEntry(func(e *kapb.ResultEntry) { e.DeadlineMs = 0 }), false},
 		{"unspecified", probeEntry(func(e *kapb.ResultEntry) { e.Source = kapb.ResultEntry_SOURCE_UNSPECIFIED }), false},
-		{"heartbeat ping", probeEntry(func(e *kapb.ResultEntry) { e.Source = kapb.ResultEntry_SOURCE_HEARTBEAT_PING }), false},
-		{"heartbeat missed", probeEntry(func(e *kapb.ResultEntry) { e.Source = kapb.ResultEntry_SOURCE_HEARTBEAT_MISSED }), false},
+		{"heartbeat ping from a city", probeEntry(func(e *kapb.ResultEntry) { e.Source = kapb.ResultEntry_SOURCE_HEARTBEAT_PING }), false},
+		{"heartbeat missed from a city", probeEntry(func(e *kapb.ResultEntry) { e.Source = kapb.ResultEntry_SOURCE_HEARTBEAT_MISSED }), false},
 	}
 	for _, c := range cases {
 		got, err := FromStream("1-0", c.e, "tp")

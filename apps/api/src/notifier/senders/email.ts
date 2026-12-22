@@ -9,7 +9,7 @@ import { monitorLink } from "../links.js";
 import type { AlertPayload, NoticePayload, TestPayload } from "../payload.js";
 import type { Sender } from "../types.js";
 import {
-  invalidPayload, isAlert, isNotice, type Links, linksFor, noticeText, parsePayload, post, regionsLine, type SendContext, utc,
+  hasHost, invalidPayload, isAlert, isNotice, type Links, linksFor, noticeText, parsePayload, post, regionsLine, type SendContext, utc,
 } from "./common.js";
 
 const DAY_KEY_TTL_S = 2 * 24 * 3600;
@@ -80,9 +80,10 @@ export function renderEmail(p: AlertPayload | TestPayload, links: Links | null):
     return renderAccountMail(p);
   }
   const subject = `[${p.event}] ${p.monitor.name}`.replace(/[\r\n]+/g, " ");
+  const host = hasHost(p) ? [`Host: ${p.monitor.host}`] : [];
   const facts = p.event === "DOWN"
-    ? [`Regions failing: ${regionsLine(p)}`, `Since: ${utc(p.openedAt)}`, `Host: ${p.monitor.host}`]
-    : [`Resolved: ${p.resolvedAt ? utc(p.resolvedAt) : "now"}`, `Host: ${p.monitor.host}`];
+    ? [...(hasHost(p) ? [`Regions failing: ${regionsLine(p)}`] : []), `Since: ${utc(p.openedAt)}`, ...host]
+    : [`Resolved: ${p.resolvedAt ? utc(p.resolvedAt) : "now"}`, ...host];
   const linkPairs = links
     ? [["Open incident", links.incidentUrl] as const, ...(links.ackUrl ? [["Acknowledge", links.ackUrl] as const] : [])]
     : [];

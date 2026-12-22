@@ -55,6 +55,9 @@ func Apply(s MonitorState, cfg MonitorConfig, r *Round) (next MonitorState, eff 
 
 	next.Regions = make(map[string]RegionChip, len(r.ExpectedRegions))
 	for _, reg := range r.ExpectedRegions {
+		if reg == heartbeatRegion {
+			continue // not a city: a cron job has no chips
+		}
 		if c, ok := s.Regions[reg]; ok {
 			next.Regions[reg] = c
 		}
