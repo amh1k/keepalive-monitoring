@@ -14,6 +14,9 @@ export const routes: RouteObject[] = [
       { path: "/bot", element: <Bot /> },
       { path: "/login", lazy: async () => ({ Component: (await import("../pages/Login")).default }) },
       { path: "/register", lazy: async () => ({ Component: (await import("../pages/Register")).default }) },
+      { path: "/forgot-password", lazy: async () => ({ Component: (await import("../pages/ForgotPassword")).default }) },
+      // Optional: the page takes the token out of the address, so a reload comes without one.
+      { path: "/reset-password/:token?", lazy: async () => ({ Component: (await import("../pages/ResetPassword")).default }) },
       { path: "/ack/:token", lazy: async () => ({ Component: (await import("../pages/AckPage")).default }) },
       { path: "/confirm-account/:token", lazy: async () => ({ Component: (await import("../pages/ConfirmAccount")).default }) },
       { path: "/verify-email/:token", lazy: async () => ({ Component: (await import("../pages/VerifyEmail")).default }) },
