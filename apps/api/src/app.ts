@@ -15,6 +15,7 @@ import type { PrismaClient } from "./lib/db.js";
 import { errorHandler, HttpError, notFoundHandler } from "./lib/errors.js";
 import type { Logger } from "./lib/log.js";
 import { requestContext, traceMiddleware } from "./lib/trace.js";
+import { redactPath } from "./lib/redact.js";
 import type { Redis } from "./lib/redis.js";
 import { demoRouter } from "./demo/routes.js";
 import { incidentsRouter } from "./incidents/routes.js";
@@ -73,7 +74,7 @@ export function requestLog(log: Logger): RequestHandler {
       done = true;
       log.info("request", {
         method: req.method,
-        path,
+        path: redactPath(path),
         status: res.statusCode,
         ms: Math.round(performance.now() - start),
         request_id: req.id,
