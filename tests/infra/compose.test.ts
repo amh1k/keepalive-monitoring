@@ -91,7 +91,7 @@ describe("production compose", () => {
     expect(api.KA_DEMO_EXPIRED_URL).toBe("https://expired.target.example.org:8443");
     expect(api.KA_MAX_DEMO_SESSIONS).toBe("50");
     expect(api.KA_FAST_LANE_MONTHLY_CAP).toBe("100000");
-    expect(notifier.KA_EMAIL_FROM).toBe("Keepalive <alerts@example.org>");
+    expect(notifier.KA_EMAIL_FROM).toBe("Keepalive <alerts@mail.example.org>");
     expect(notifier.KA_EMAIL_DAILY_CAP).toBe("90");
     expect(notifier).toHaveProperty("KA_RESEND_API_KEY");
     expect(notifier).toHaveProperty("KA_DEMO_DISCORD_WEBHOOK_URL");
@@ -99,6 +99,19 @@ describe("production compose", () => {
     expect(cfg.services.notifier.command).toEqual(["node", "apps/api/dist/src/notifier/main.js"]);
     expect(cfg.services["chaos-target"].entrypoint).toEqual(["/usr/local/bin/chaos-target"]);
     expect(cfg.services["chaos-target"].environment?.KA_CHAOS_TLS_HOSTS).toBe("expired.target.example.org");
+  });
+
+  it("the notifier and the API get the M5 settings", () => {
+    const api = cfg.services.api.environment ?? {};
+    expect(api.KA_STATUS_URL).toBe("");
+    expect(api.KA_PORT_CHECKS).toBe("");
+    expect(cfg.services.notifier.environment?.KA_EMAIL_FROM).toBe("Keepalive <alerts@mail.example.org>");
+    for (const name of ["scheduler-a", "scheduler-b"]) {
+      expect(cfg.services[name].environment?.KA_INGEST_HEALTH_URL, name).toBe("https://api-v2.example.org/healthz");
+    }
+    for (const name of ["evaluator-a", "evaluator-b"]) {
+      expect(cfg.services[name].environment?.KA_DETECTION, name).toBe("shadow");
+    }
   });
 
   it("schedulers exempt only the demo hosts", () => {

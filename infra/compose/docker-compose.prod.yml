@@ -129,6 +129,8 @@ services:
       KA_MAX_DEMO_SESSIONS: ${KA_MAX_DEMO_SESSIONS:-50} # D55
       KA_DEMO_SESSIONS_PER_IP: ${KA_DEMO_SESSIONS_PER_IP:-3}
       KA_FAST_LANE_MONTHLY_CAP: ${KA_FAST_LANE_MONTHLY_CAP:-100000} # D60
+      KA_STATUS_URL: ${KA_STATUS_URL:-}
+      KA_PORT_CHECKS: ${KA_PORT_CHECKS:-} # D105
       OTEL_EXPORTER_OTLP_ENDPOINT: *otel_endpoint
     ports: ["127.0.0.1:3000:3000"]
     healthcheck:
@@ -156,6 +158,8 @@ services:
       # Our own demo hosts skip the per-host politeness cap (D61); nobody else's do.
       KA_POLITENESS_EXEMPT_HOSTS: target.${KA_DOMAIN:?set KA_DOMAIN},expired.target.${KA_DOMAIN:?set KA_DOMAIN}
       KA_FAST_LANE_MONTHLY_CAP: ${KA_FAST_LANE_MONTHLY_CAP:-100000} # D60
+      # The public address, as cron jobs reach it: tells our outage from a missed run (D84).
+      KA_INGEST_HEALTH_URL: https://api-v2.${KA_DOMAIN:?set KA_DOMAIN}/healthz
       OTEL_EXPORTER_OTLP_ENDPOINT: *otel_endpoint
     depends_on:
       db: { condition: service_healthy }
@@ -176,6 +180,7 @@ services:
       DATABASE_URL: postgres://ka_evaluator_svc:${KA_EVALUATOR_DB_PASSWORD:?set KA_EVALUATOR_DB_PASSWORD}@db:5432/keepalive?sslmode=disable&application_name=evaluator-a
       OTEL_RESOURCE_ATTRIBUTES: service.instance.id=evaluator-a # Mimir's instance label
       REDIS_URL: *redis_url
+      KA_DETECTION: ${KA_DETECTION:-shadow} # D98
       OTEL_EXPORTER_OTLP_ENDPOINT: *otel_endpoint
     depends_on:
       db: { condition: service_healthy }
@@ -201,7 +206,7 @@ services:
       KA_LINK_SECRET: ${KA_LINK_SECRET:?set KA_LINK_SECRET}
       KA_WEB_URL: https://v2.${KA_DOMAIN:?set KA_DOMAIN}
       KA_RESEND_API_KEY: ${KA_RESEND_API_KEY:-} # empty: email channels fail with "email not configured"
-      KA_EMAIL_FROM: Keepalive <alerts@${KA_DOMAIN:?set KA_DOMAIN}>
+      KA_EMAIL_FROM: Keepalive <alerts@mail.${KA_DOMAIN:?set KA_DOMAIN}>
       KA_EMAIL_DAILY_CAP: ${KA_EMAIL_DAILY_CAP:-90} # D64
       KA_DEMO_DISCORD_WEBHOOK_URL: ${KA_DEMO_DISCORD_WEBHOOK_URL:-} # D62
       KA_DEMO_TARGET_URL: https://target.${KA_DOMAIN:?set KA_DOMAIN} # the demo feed names this host

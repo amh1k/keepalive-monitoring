@@ -1,5 +1,7 @@
 // The TypeScript side of the M4 Redis names (M4-PLAN Global Constraints; Go: pkg/pipeline).
 export const OUTBOX_EVENTS = "ka:events:outbox";
+/** A cron job ping was recorded (a HeartbeatEvent): the scheduler publishes it now. */
+export const HEARTBEAT_EVENTS = "ka:events:heartbeat";
 
 const pad = (n: number, w = 2) => String(n).padStart(w, "0");
 
@@ -32,3 +34,17 @@ export const emailDayKey = (d: Date) =>
 
 /** A provider sign-in in progress (spec 4.10): PKCE verifier, nonce, bind-cookie hash; 10 min, read once. */
 export const oauthKey = (state: string) => `ka:oauth:${state}`;
+
+/** Unix second of a user's last "sign out everywhere", 15 min: older access tokens are refused (D76). */
+export const sessionsRevokedKey = (userId: string) => `ka:sess:revoked:${userId}`;
+/** Password reset mails asked for one address (its tag, never the address) in one UTC hour. */
+export const resetAddressKey = (tag: string, d: Date) =>
+  `ka:rl:reset:addr:${tag}:${d.toISOString().slice(0, 13).replace(/[-T]/g, "")}`;
+/** Password reset mails' own share of the day (D78). */
+export const resetEmailDayKey = (d: Date) =>
+  `ka:email:reset:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
+/** The new host:port pairs a user pointed a monitor at on one UTC day (a set). */
+export const targetDayKey = (userId: string, d: Date) =>
+  `ka:rl:target:${userId}:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
+/** Who deleted or renamed the status page with this slug, 30 days. */
+export const freedSlugKey = (slug: string) => `ka:status:freed:${slug}`;

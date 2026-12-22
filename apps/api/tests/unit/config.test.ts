@@ -84,4 +84,15 @@ describe("config", () => {
     });
     expect(d.fastLaneMonthlyCap).toBe(10);
   });
+
+  it("config reads the M5 variables", () => {
+    expect(loadConfig(valid)).toMatchObject({ statusUrl: null, portChecks: false });
+    expect(loadConfig({ ...valid, KA_STATUS_URL: "", KA_PORT_CHECKS: "" })).toMatchObject({ statusUrl: null, portChecks: false });
+    expect(loadConfig({ ...valid, KA_STATUS_URL: "https://status.example.org/", KA_PORT_CHECKS: "on" })).toMatchObject({
+      statusUrl: "https://status.example.org",
+      portChecks: true,
+    });
+    expect(loadConfig({ ...valid, KA_PORT_CHECKS: "true" }).portChecks).toBe(false);
+    expect(() => loadConfig({ ...valid, KA_STATUS_URL: "status.example.org" })).toThrow(/KA_STATUS_URL/);
+  });
 });
