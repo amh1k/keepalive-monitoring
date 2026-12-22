@@ -169,6 +169,12 @@ func (s *Service) Lead(ctx context.Context) {
 			return
 		case <-tick.C:
 			now := time.Now()
+			// The timer is monotonic, the mark is wall time: a clock being slewed can fire it a few ms
+			// early, and this mark would then be ticked twice. A real step back is left to nextTick.
+			if early := nominal.Sub(now); early > 0 && early < 100*time.Millisecond {
+				tick.Reset(early)
+				continue
+			}
 			r.onTick(now, nominal)
 			nominal = nextTick(now, s.cfg.Tick)
 			tick.Reset(time.Until(nominal))
