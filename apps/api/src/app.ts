@@ -23,6 +23,7 @@ import { LiveHub } from "./live/hub.js";
 import { liveRouter } from "./live/routes.js";
 import { monitorsRouter } from "./monitors/routes.js";
 import { regionsRouter } from "./regions/routes.js";
+import { statusRouter } from "./status/routes.js";
 
 export type Deps = {
   config: Config; prisma: PrismaClient; redis: Redis; subscriber: Redis; log: Logger;
@@ -144,6 +145,7 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
   app.use("/api/v2/channels", channelsRouter(deps, { test: limiter(deps, "test", 10 * MIN, 5, (req) => req.user!.id) }));
   app.use("/api/v2/alerts", alertsRouter(deps));
   app.use("/api/v2/incidents", incidentsRouter(deps));
+  app.use("/api/v2/status-pages", statusRouter(deps));
   app.use("/api/v2/demo", demoRouter(deps));
   app.use("/api/v2/ack", ackRouter(deps, limiter(deps, "ack", 15 * MIN, 20)));
 
