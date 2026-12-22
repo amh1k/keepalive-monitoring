@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -146,5 +147,17 @@ func TestResourceEnvOverridesInstance(t *testing.T) {
 	}
 	if v, _ := res.Set().Value("service.name"); v.AsString() != "scheduler" {
 		t.Fatalf("service.name = %q", v.AsString())
+	}
+}
+
+func TestInterval(t *testing.T) {
+	for env, want := range map[string]time.Duration{
+		"": telemetry.ExportInterval, "10000": 10 * time.Second, "0": telemetry.ExportInterval,
+		"-5": telemetry.ExportInterval, "abc": telemetry.ExportInterval,
+	} {
+		t.Setenv(telemetry.IntervalEnv, env)
+		if got := telemetry.Interval(); got != want {
+			t.Errorf("%q: got %v, want %v", env, got, want)
+		}
 	}
 }
