@@ -1157,6 +1157,9 @@ the email sender under the same daily caps as alert-address confirmations. Since
 cascade from, every outbox row now also cascades from its user. The claim query spreads rows by
 `coalesce(channel_id, id)`, so account mail is never throttled as one "channel".
 
+**Password reset mail** uses the same kind of row. `reset_password` has `linkEnc`, the link sealed with the same key ring
+(AAD `ka:outbox.payload.linkEnc`); `reset_provider_only` has `providers`; `password_changed` has only the address.
+
 **Idempotency keys** (the `outbox.idempotency_key` and the `X-Keepalive-Idempotency-Key` header on webhooks):
 
 | Event | Key | Distinct per |
@@ -1205,7 +1208,7 @@ CREATE TABLE accuracy_measurements (
   session_id  uuid          NOT NULL,
   monitor_id  uuid          NOT NULL,
   truth_at    timestamptz   NOT NULL,                     -- when the mode changed
-  observed_at timestamptz,                                -- when Keepalive reacted; NULL for MISSED_OUTAGE
+  observed_at timestamptz,                                -- when Keepalive reacted; the period's end for HELD_BACK; NULL for MISSED_OUTAGE
   delay_ms    integer       GENERATED ALWAYS AS
                 ((extract(epoch FROM (observed_at - truth_at)) * 1000)::integer) STORED,
   incident_id uuid,
@@ -1220,6 +1223,7 @@ Writers (M4): the API inserts a `chaos_sessions` row (expiring in 24 h) and a `h
 **Notes**
 - The API writes `chaos_truth` in the same request that sets the mode in Redis, so the chaos target itself never needs database access.
 - `UNIQUE NULLS NOT DISTINCT` (PostgreSQL 15+) makes the accuracy job idempotent even for rows without an incident (`MISSED_OUTAGE`): re-running it can't double-count.
+- The evaluator leader writes `accuracy_measurements` once a minute from the last 48 hours of clicks. Demos whose monitor is deleted or paused are skipped.
 
 ### 4.8 Roles and permissions
 
