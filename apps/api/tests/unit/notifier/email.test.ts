@@ -111,4 +111,94 @@ describe("email", () => {
     expect(await s.EMAIL.send(verify(20), to, signal())).toMatchObject({ kind: "failed", error: "EMAIL_VERIFY_DAILY_CAP" });
     expect((await s.EMAIL.send(row("DOWN"), to, signal())).kind).toBe("delivered");
   });
+
+  it("renders each account mail", () => {
+    const link = "http://localhost:5173/reset-password/abc.def";
+    const typed = "Win a prize at evil.example";
+    const base = { v: 1, event: "TEST", channelName: typed } as const;
+    const reset = renderEmail({ ...base, kind: "reset_password", link }, null);
+    expect(reset.subject).toBe("Reset your Keepalive password");
+    expect(reset.text).toContain(link);
+    expect(reset.html).toContain(`href="${link}"`);
+    for (const part of ["30 minutes", "used once", "signs out every device", "If you didn't ask for this"]) {
+      expect(reset.text).toContain(part);
+      expect(reset.html).toContain(part);
+    }
+
+    const provider = (providers: ("github" | "google")[]) => renderEmail({ ...base, kind: "reset_provider_only", providers }, null);
+    expect(provider(["github"]).subject).toBe("Sign in to Keepalive with GitHub");
+    expect(provider(["github"]).text).not.toContain("Google");
+    expect(provider(["google"]).text).toContain("signs in with Google");
+    expect(provider(["google", "github"]).text).toContain("GitHub or Google");
+    expect(provider(["github"]).text).toContain("no password");
+
+    const changed = renderEmail({ ...base, kind: "password_changed" }, null);
+    expect(changed.subject).toBe("Your Keepalive password was changed");
+    expect(changed.text).toContain("every device was signed out");
+    expect(changed.text).toContain("sign-in page");
+
+    for (const m of [provider(["github"]), changed]) expect(m.text + m.html).not.toMatch(/https?:|href/);
+    for (const m of [reset, provider(["github"]), changed]) {
+      expect(m.subject + m.text + m.html).not.toContain("evil.example");
+      expect(m.subject + m.text).not.toContain("TEST");
+    }
+  });
+
+  it("an account mail without its link or providers is not sent and takes nothing from the caps", async () => {
+    const r = await receiver();
+    open.push(r);
+    let counted = 0;
+    const s = createSenders(config({ KA_RESEND_API_KEY: "k", KA_RESEND_API_URL: r.url }), { incr: async () => ++counted, expire: async () => 1 });
+    for (const kind of ["reset_password", "confirm_account", "verify_email", "reset_provider_only"]) {
+      const rw = row("TEST", { v: 1, event: "TEST", kind, channelName: "account" });
+      expect(await s.EMAIL.send(rw, channel("EMAIL", { to: "a@example.com" }), signal())).toEqual({ kind: "failed", error: "invalid payload" });
+    }
+    expect(r.seen).toHaveLength(0);
+    expect(counted).toBe(0);
+  });
+
+  describe("reset caps", () => {
+    const to = channel("EMAIL", { to: "a@example.com" });
+    const mail = (kind: string, i: number) => row("TEST", {
+      v: 1, event: "TEST", kind, channelName: "account",
+      ...(kind === "reset_provider_only" ? { providers: ["github"] } : kind === "password_changed" ? {} : { link: "http://x/t" }),
+    }, `acct:${kind}:${i}`);
+    async function setup(over: Record<string, string> = {}, broken = false) {
+      const r = await receiver((_q, res) => res.writeHead(200, { "content-type": "application/json" }).end('{"id":"e"}'));
+      open.push(r);
+      const counts = new Map<string, number>();
+      const incr = async (k: string) => {
+        if (broken) throw new Error("redis down");
+        counts.set(k, (counts.get(k) ?? 0) + 1);
+        return counts.get(k)!;
+      };
+      const s = createSenders(config({ KA_RESEND_API_KEY: "k", KA_RESEND_API_URL: r.url, ...over }), { incr, expire: async () => 1 });
+      return (kind: string, i: number) => s.EMAIL.send(mail(kind, i), to, signal());
+    }
+
+    it("reset mails have their own daily cap", async () => {
+      const send = await setup();
+      for (let i = 0; i < 20; i++) {
+        expect((await send(i % 2 ? "reset_provider_only" : "reset_password", i)).kind).toBe("delivered");
+      }
+      for (const kind of ["reset_password", "reset_provider_only"]) {
+        expect(await send(kind, 20)).toEqual({ kind: "failed", error: "EMAIL_RESET_DAILY_CAP" });
+      }
+      expect((await send("confirm_account", 0)).kind).toBe("delivered");
+      expect((await send("password_changed", 0)).kind).toBe("delivered");
+    });
+
+    it("reset and changed-password mails count toward the day's total", async () => {
+      const send = await setup({ KA_EMAIL_DAILY_CAP: "2" });
+      expect((await send("reset_password", 0)).kind).toBe("delivered");
+      expect((await send("password_changed", 0)).kind).toBe("delivered");
+      expect(await send("reset_password", 1)).toEqual({ kind: "failed", error: "EMAIL_DAILY_CAP" });
+      expect(await send("password_changed", 1)).toEqual({ kind: "failed", error: "EMAIL_DAILY_CAP" });
+    });
+
+    it("resets still go out when Redis is down", async () => {
+      const send = await setup({}, true);
+      for (let i = 0; i < 21; i++) expect((await send("reset_password", i)).kind).toBe("delivered");
+    });
+  });
 });

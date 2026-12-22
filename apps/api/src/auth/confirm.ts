@@ -58,7 +58,9 @@ async function withConfirmSend<T>(deps: Deps, userId: string, queue: () => Promi
 
 async function queueMail(deps: Deps, tx: Tx, userId: string, email: string): Promise<void> {
   const token = signLink(deps.config.linkSecret, "confirm-account", `${userId}:${addressTag(email)}`, VERIFY_LINK_TTL_S);
-  const payload = accountMailPayload(deps.config.encKeys, email, `${deps.config.webUrl}/confirm-account/${token}`);
+  const payload = accountMailPayload(deps.config.encKeys, email, {
+    kind: "confirm_account", link: `${deps.config.webUrl}/confirm-account/${token}`,
+  });
   await tx.outbox.create({
     data: {
       idempotency_key: `acct:${randomUUID()}`, user_id: userId, channel_id: null, event_type: "TEST",

@@ -1,8 +1,10 @@
 // Email through Resend (D64). The outbox key is Resend's Idempotency-Key, so a resend after a crash is dropped.
-import { emailDayKey, verifyEmailDayKey } from "../../lib/rediskeys.js";
+import { emailDayKey, resetEmailDayKey, verifyEmailDayKey } from "../../lib/rediskeys.js";
 
 /** Confirmation emails may use at most this many of the day's emails; the rest stay for alerts (final review C2). */
 export const VERIFY_EMAIL_DAILY_CAP = 20;
+/** Password reset emails' own share, so sign-up spam can't stop resets (D78). password_changed isn't counted here. */
+export const RESET_EMAIL_DAILY_CAP = 20;
 import type { AlertPayload, TestPayload } from "../payload.js";
 import type { Sender } from "../types.js";
 import { invalidPayload, isAlert, type Links, linksFor, parsePayload, post, regionsLine, type SendContext, utc } from "./common.js";
@@ -15,22 +17,64 @@ export function escapeHtml(s: string): string {
 
 const a = (href: string, text: string) => `<a href="${escapeHtml(href)}">${escapeHtml(text)}</a>`;
 
-export function renderEmail(p: AlertPayload | TestPayload, links: Links | null): { subject: string; text: string; html: string } {
-  if (!isAlert(p)) {
-    if (p.kind === "confirm_account" && p.link) {
-      // Fixed text: nothing the person typed (final review C2).
-      const text = `Confirm your email address to finish creating your Keepalive account:\n\n${p.link}\n\nThe link works for 24 hours. If you didn't sign up, ignore this email: no account is created.`;
-      const html = `<p>Confirm your email address to finish creating your Keepalive account.</p><p>${a(p.link, "Confirm my email")}</p><p>The link works for 24 hours. If you didn't sign up, ignore this email: no account is created.</p>`;
+type Message = { subject: string; text: string; html: string };
+
+const PROVIDER_NAMES = { github: "GitHub", google: "Google" } as const;
+
+/** False when a mail lacks the link or provider names its text needs: it must not be sent. */
+const isComplete = (p: TestPayload): boolean => {
+  if (p.kind === "verify_email" || p.kind === "confirm_account" || p.kind === "reset_password") return !!p.link;
+  if (p.kind === "reset_provider_only") return !!p.providers?.length;
+  return true;
+};
+
+/** Fixed texts: nothing the person typed, or anyone could mail any address their own words from our domain (final review C2). */
+function renderNotice(p: TestPayload): Message {
+  if (!isComplete(p)) throw new Error(`incomplete ${p.kind} payload`);
+  const link = p.link ?? "";
+  switch (p.kind) {
+    case "confirm_account": {
+      const text = `Confirm your email address to finish creating your Keepalive account:\n\n${link}\n\nThe link works for 24 hours. If you didn't sign up, ignore this email: no account is created.`;
+      const html = `<p>Confirm your email address to finish creating your Keepalive account.</p><p>${a(link, "Confirm my email")}</p><p>The link works for 24 hours. If you didn't sign up, ignore this email: no account is created.</p>`;
       return { subject: "Confirm your Keepalive account", text, html };
     }
-    if (p.kind === "verify_email" && p.link) {
-      // No text the user chose: someone could otherwise mail any address their own words from our domain.
-      const text = `Confirm that this address should receive Keepalive alerts:\n\n${p.link}\n\nThe link works for 24 hours. If you didn't ask for this, ignore this email.`;
-      const html = `<p>Confirm that this address should receive Keepalive alerts.</p><p>${a(p.link, "Confirm this address")}</p><p>The link works for 24 hours. If you didn't ask for this, ignore this email.</p>`;
+    case "verify_email": {
+      const text = `Confirm that this address should receive Keepalive alerts:\n\n${link}\n\nThe link works for 24 hours. If you didn't ask for this, ignore this email.`;
+      const html = `<p>Confirm that this address should receive Keepalive alerts.</p><p>${a(link, "Confirm this address")}</p><p>The link works for 24 hours. If you didn't ask for this, ignore this email.</p>`;
       return { subject: "Confirm your Keepalive alert address", text, html };
     }
-    const text = "Test from Keepalive: this channel works.";
-    return { subject: "[TEST] Keepalive", text, html: `<p>${escapeHtml(text)}</p>` };
+    case "reset_password": {
+      const rules = "The link works for 30 minutes and can be used once. Setting a new password signs out every device.";
+      const ignore = "If you didn't ask for this, ignore this email: your password stays the same.";
+      const text = `Set a new password for your Keepalive account:\n\n${link}\n\n${rules}\n\n${ignore}`;
+      const html = `<p>Set a new password for your Keepalive account.</p><p>${a(link, "Set a new password")}</p><p>${rules}</p><p>${ignore}</p>`;
+      return { subject: "Reset your Keepalive password", text, html };
+    }
+    case "reset_provider_only": {
+      const names = (["github", "google"] as const).filter((n) => p.providers!.includes(n)).map((n) => PROVIDER_NAMES[n]).join(" or ");
+      return plain("Sign in to Keepalive with " + names, [
+        `Someone asked to reset the password of your Keepalive account. This account has no password: it signs in with ${names}.`,
+        `To sign in, choose ${names} on the sign-in page.`,
+        "If you didn't ask for this, ignore this email.",
+      ]);
+    }
+    case "password_changed":
+      return plain("Your Keepalive password was changed", [
+        "The password of your Keepalive account was changed and every device was signed out.",
+        "If this wasn't you, request a new link with \"Forgot your password?\" on the sign-in page and set a new password.",
+      ]);
+    case "test":
+      return plain("[TEST] Keepalive", ["Test from Keepalive: this channel works."]);
+  }
+}
+
+const plain = (subject: string, lines: string[]): Message => ({
+  subject, text: lines.join("\n\n"), html: lines.map((l) => `<p>${escapeHtml(l)}</p>`).join(""),
+});
+
+export function renderEmail(p: AlertPayload | TestPayload, links: Links | null): Message {
+  if (!isAlert(p)) {
+    return renderNotice(p);
   }
   const subject = `[${p.event}] ${p.monitor.name}`.replace(/[\r\n]+/g, " ");
   const facts = p.event === "DOWN"
@@ -49,6 +93,20 @@ export function renderEmail(p: AlertPayload | TestPayload, links: Links | null):
   return { subject, text, html };
 }
 
+/** The part of the daily cap a kind of mail has to itself, or null. */
+function shareOf(kind: TestPayload["kind"]) {
+  switch (kind) {
+    case "verify_email":
+    case "confirm_account":
+      return { key: verifyEmailDayKey, cap: VERIFY_EMAIL_DAILY_CAP, error: "EMAIL_VERIFY_DAILY_CAP" };
+    case "reset_password":
+    case "reset_provider_only":
+      return { key: resetEmailDayKey, cap: RESET_EMAIL_DAILY_CAP, error: "EMAIL_RESET_DAILY_CAP" };
+    default:
+      return null;
+  }
+}
+
 export type Counter = { incr(key: string): Promise<number>; expire(key: string, seconds: number): Promise<unknown> };
 
 export function emailSender(
@@ -59,17 +117,18 @@ export function emailSender(
   return {
     async send(row, channel, signal) {
       const p = parsePayload(row);
-      if (!p) return invalidPayload;
+      if (!p || (!isAlert(p) && !isComplete(p))) return invalidPayload;
       if (!cfg.resendApiKey) return { kind: "failed", error: "email not configured" };
       const to = channel.config.to;
       if (!to) return { kind: "failed", error: "invalid channel config" };
       const key = emailDayKey(ctx.now());
       try {
-        if (p.event === "TEST" && "kind" in p && (p.kind === "verify_email" || p.kind === "confirm_account")) {
-          const vk = verifyEmailDayKey(ctx.now());
-          const v = await redis.incr(vk);
-          if (v === 1) await redis.expire(vk, DAY_KEY_TTL_S);
-          if (v > VERIFY_EMAIL_DAILY_CAP) return { kind: "failed", error: "EMAIL_VERIFY_DAILY_CAP" };
+        const share = isAlert(p) ? null : shareOf(p.kind);
+        if (share) {
+          const sk = share.key(ctx.now());
+          const used = await redis.incr(sk);
+          if (used === 1) await redis.expire(sk, DAY_KEY_TTL_S);
+          if (used > share.cap) return { kind: "failed", error: share.error };
         }
         const n = await redis.incr(key);
         if (n === 1) await redis.expire(key, DAY_KEY_TTL_S);
