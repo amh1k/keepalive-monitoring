@@ -39,6 +39,7 @@ describe("incidents", () => {
     expect(formatDuration(720_000)).toBe("12 min");
     expect(formatDuration(3_900_000)).toBe("1 h 5 min");
     expect(formatDuration(400)).toBe("0.4 s");
+    expect(formatDuration(20)).toBe("less than 0.1 s");
   });
 
   it("incidents list", async () => {

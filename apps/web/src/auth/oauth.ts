@@ -17,7 +17,7 @@ export function oauthMessage(code: string, provider: string | null): string {
     case "STATE_INVALID":
       return "That sign-in link expired or was opened in another browser. Try again.";
     case "ACCOUNT_EXISTS":
-      return `An account with this email already exists. Sign in with your password, then link ${p ? name : "it"} in Settings.`;
+      return `An account with this email already exists. Sign in the way you did before, then link ${p ? name : "it"} in Settings.`;
     case "NO_VERIFIED_EMAIL":
       return `${name} didn't share a verified email. Verify one there and try again.`;
     case "IDENTITY_IN_USE":

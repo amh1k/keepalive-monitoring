@@ -9,9 +9,13 @@ const CELL: Partial<Record<VerdictName, string>> = { DOWN: ex.fail, DEGRADED: ex
 
 type Mark = { at: number; label: string; tone: string | undefined };
 
-/** Rounds from the incident opening to its resolution (or now), oldest first. */
-export function incidentRounds(rounds: RoundRow[], inc: Pick<IncidentDetail, "openedAt" | "resolvedAt">, now: number): RoundRow[] {
-  const from = Date.parse(inc.openedAt);
+/** When the trouble began: the first failed round, which comes before the round that opened the incident. */
+const began = (inc: Pick<IncidentDetail, "firstFailureAt" | "openedAt">) =>
+  Math.min(Date.parse(inc.firstFailureAt), Date.parse(inc.openedAt));
+
+/** Rounds from the first failure to the resolution (or now), oldest first. */
+export function incidentRounds(rounds: RoundRow[], inc: Pick<IncidentDetail, "firstFailureAt" | "openedAt" | "resolvedAt">, now: number): RoundRow[] {
+  const from = began(inc);
   const to = inc.resolvedAt ? Date.parse(inc.resolvedAt) : now;
   return rounds
     .filter((r) => {
@@ -31,7 +35,7 @@ function emptyReason(incident: IncidentDetail, rounds: RoundRow[]): string {
   return "There are no rounds to show for this incident. Its events are in the event log below.";
 }
 
-/** One cell per round between open and resolve, with markers for queued, delivered, acknowledged and resolved. */
+/** One cell per round from the first failure to the resolution, with markers for queued, delivered, acknowledged and resolved. */
 export function IncidentStrip({ incident, rounds, limit, now }: {
   incident: IncidentDetail;
   /** The monitor's latest rounds, at most `limit`. */
@@ -43,8 +47,8 @@ export function IncidentStrip({ incident, rounds, limit, now }: {
   if (cells.length === 0) return <p className={s.empty} style={{ margin: 0 }}>{emptyReason(incident, rounds)}</p>;
 
   // A full page of rounds that all belong to the incident: its start was not loaded, so the axis starts later.
-  const cut = rounds.length >= limit && rounds.every((r) => Date.parse(r.scheduledAt) >= Date.parse(incident.openedAt));
-  const start = cut ? cells[0]!.scheduledAt : incident.openedAt;
+  const cut = rounds.length >= limit && rounds.every((r) => Date.parse(r.scheduledAt) >= began(incident));
+  const start = cut ? cells[0]!.scheduledAt : new Date(began(incident)).toISOString();
   const from = Date.parse(start);
   const to = incident.resolvedAt ? Date.parse(incident.resolvedAt) : now;
   // A long incident still fits a phone: the cells touch instead of pushing the page wider.

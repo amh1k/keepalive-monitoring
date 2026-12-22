@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router";
 import { keys } from "../api/queries";
-import type { MonitorSummary, VerdictName } from "../api/types";
+import type { Incident, MonitorSummary, VerdictName } from "../api/types";
 import type { LiveUpdate } from "../gen/keepalive/v1/events_pb";
 import { verdictName, type MonitorData } from "./merge";
 import { openLive, type EventSourceLike } from "./stream";
@@ -12,7 +12,8 @@ type Handlers = { onUpdate(u: LiveUpdate): void; onReady(): void };
 /**
  * Keeps a live stream open for these monitors while the component is mounted. It reopens when
  * the id set changes. A session that can't be refreshed signs the user out (D28).
- * A verdict change can open or resolve an incident, so it refetches every incident query.
+ * Every incident query is refetched when the verdict changes, and while it disagrees with the open incidents we know
+ * of: an incident opens and resolves some rounds after the change (the monitor's thresholds).
  */
 export function useLive(monitorIds: string[], handlers: Handlers, open?: (url: string) => EventSourceLike): void {
   const qc = useQueryClient();
@@ -34,7 +35,9 @@ export function useLive(monitorIds: string[], handlers: Handlers, open?: (url: s
           qc.getQueryData<MonitorData>(keys.monitor(u.monitorId))?.state?.verdict;
         if (now !== "UNKNOWN") {
           verdicts.current.set(u.monitorId, now);
-          if (before && before !== now) void qc.invalidateQueries({ queryKey: keys.incidentsAll });
+          const known = qc.getQueryData<Incident[]>(keys.incidents({ status: "open" }));
+          const stale = known !== undefined && known.some((i) => i.monitorId === u.monitorId) !== (now === "DOWN");
+          if (stale || (before && before !== now)) void qc.invalidateQueries({ queryKey: keys.incidentsAll });
         }
         ref.current.onUpdate(u);
       },

@@ -13,15 +13,20 @@ const SKIPPED: Record<string, string> = {
   "already recovered": "It had already recovered.",
 };
 
-/** A round and the event it caused are written together; this covers the difference between their clocks. */
-const SLACK_MS = 2000;
 const ms = (iso: string) => Date.parse(iso);
 
-/** The rounds with a say, oldest first, that had finished when `at` happened. An Unknown round counts for nothing. */
-const decidedBy = (rounds: RoundRow[], at: string) =>
-  rounds
-    .filter((r) => r.verdict && r.verdict !== "UNKNOWN" && ms(r.closedAt ?? r.scheduledAt) <= ms(at) + SLACK_MS)
-    .sort((a, b) => ms(a.scheduledAt) - ms(b.scheduledAt));
+/**
+ * The rounds with a say, oldest first, up to the one that caused what happened at `at`: a round and its event are
+ * written together, so that is the round that finished closest to it. An Unknown round counts for nothing.
+ */
+function decidedBy(rounds: RoundRow[], at: string): RoundRow[] {
+  const end = (r: RoundRow) => ms(r.closedAt ?? r.scheduledAt);
+  const away = (r: RoundRow) => Math.abs(end(r) - ms(at));
+  const voted = rounds.filter((r) => r.verdict && r.verdict !== "UNKNOWN");
+  if (voted.length === 0) return [];
+  const cause = voted.reduce((a, b) => (away(b) < away(a) ? b : a));
+  return voted.filter((r) => end(r) <= end(cause)).sort((a, b) => ms(a.scheduledAt) - ms(b.scheduledAt));
+}
 
 const nth = (n: number) => `${ORDINAL[n] ?? `${n}th`} in a row`;
 const first = (iso: string): PathRound => ({ label: "First failed round", time: utcTime(iso), look: "fail" });

@@ -127,7 +127,9 @@ export function AlertPath({ id, rounds, incident, channels, caption, ackFrom, em
 
   // The wires follow the real boxes: after every change, and when anything is resized.
   const draw = useCallback(() => {
-    const next = measure(box.current!);
+    // The browser can report one last resize after the path has left the page.
+    if (!box.current) return;
+    const next = measure(box.current);
     setWires((w) => (JSON.stringify(w) === JSON.stringify(next) ? w : next));
   }, []);
   useLayoutEffect(draw, [draw, shown]);

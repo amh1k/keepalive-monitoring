@@ -72,7 +72,7 @@ describe("provider sign-in buttons", () => {
     server.use(...signedOut, providers(["github"]));
     renderApp("/login?oauth_error=ACCOUNT_EXISTS&provider=github");
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "An account with this email already exists. Sign in with your password, then link GitHub in Settings.",
+      "An account with this email already exists. Sign in the way you did before, then link GitHub in Settings.",
     );
   });
 

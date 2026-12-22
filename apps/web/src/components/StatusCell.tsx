@@ -4,6 +4,7 @@ import s from "./app.module.css";
 
 /** "1 min 40 s", "20 s", "0.4 s", "12 min", "1 h 5 min". */
 export function formatDuration(ms: number): string {
+  if (ms >= 0 && ms < 50) return "less than 0.1 s";
   if (ms < 10_000) return `${Math.round(ms / 100) / 10} s`;
   const total = Math.round(ms / 1000);
   const h = Math.floor(total / 3600);

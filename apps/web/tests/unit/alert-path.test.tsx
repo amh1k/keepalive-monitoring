@@ -151,6 +151,15 @@ describe("alert path", () => {
     rerender(<AlertPath {...OPEN} />);
     expect(screen.getByRole("status")).toHaveTextContent("Incident open. #ops: delivered at 12:00:02.");
   });
+
+  it("a last resize after it has left the page is harmless", () => {
+    let resized = () => {};
+    vi.stubGlobal("ResizeObserver", class { constructor(fn: () => void) { resized = fn; } observe() {} disconnect() {} });
+    const { unmount } = render(<AlertPath {...OPEN} />);
+    unmount();
+    expect(resized).not.toThrow();
+    vi.unstubAllGlobals();
+  });
 });
 
 /* ---------- what the incident page's data says ---------- */
@@ -167,6 +176,14 @@ const alert = (over: Partial<IncidentAlert> = {}): IncidentAlert => ({
 const opened = { firstFailureAt: isoAt(T - 60_000), openedAt: isoAt(T) };
 
 describe("incident path", () => {
+  it("a round that finished just after the recovery did not cause it", () => {
+    // The demo's quick rounds: the middle one was asked earlier but finished 87 ms after the incident closed.
+    const at = (s: number, verdict: "UP" | "DOWN", closed: number): RoundRow => ({ ...round(T + s * 1000, verdict), closedAt: isoAt(T + closed * 1000) });
+    const inc = incidentDetail({ ...opened, status: "RESOLVED", resolvedAt: isoAt(T + 13_020), alerts: [] });
+    const rounds = [at(13, "UP", 13.02), at(11.7, "UP", 13.107), at(3, "UP", 3.02), at(0, "DOWN", 0.04)];
+    expect(incidentPath(inc, rounds).rounds.map((r) => r.label)).toEqual(["First good round", "Second in a row"]);
+  });
+
   it("names the rounds that opened it only when the rounds show them", () => {
     const inc = incidentDetail({ ...opened, alerts: [alert()] });
     const two = [round(T + 57_000, "DOWN"), round(T - 3000, "DOWN"), round(T - 60_000, "DOWN"), round(T - 120_000, "UP")];

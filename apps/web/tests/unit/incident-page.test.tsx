@@ -144,12 +144,12 @@ describe("incident page", () => {
     expect(screen.getAllByTestId("strip-cell")).toHaveLength(200);
   });
 
-  it("an incident that has just opened waits for its next round", async () => {
+  it("an incident that has just opened shows the failed rounds that opened it", async () => {
     inc = incidentDetail();
     stub();
-    rounds = [round(T - 1000, "DOWN"), round(T - 61_000, "DOWN")];
+    rounds = [round(T - 1000, "DOWN"), round(T - 61_000, "DOWN"), round(T - 121_000, "UP")];
     renderApp(`/app/incidents/${IID}`);
-    expect(await screen.findByText("No round has finished since the incident opened.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByTestId("strip-cell").map((c) => c.dataset.verdict)).toEqual(["DOWN", "DOWN"]));
   });
 
   it("rounds that can't be loaded say so", async () => {
