@@ -791,7 +791,7 @@ CREATE TABLE monitor_state (
   consecutive_down integer     NOT NULL DEFAULT 0 CHECK (consecutive_down >= 0),
   consecutive_up   integer     NOT NULL DEFAULT 0 CHECK (consecutive_up >= 0),
   last_round_at    timestamptz,                          -- scheduled_at of the last closed round
-  region_status    jsonb       NOT NULL DEFAULT '{}',    -- {"fra": {"ok": true, "ms": 182}, ...}
+  region_status    jsonb       NOT NULL DEFAULT '{}',    -- {"fra": {"ok": true, "ms": 182}, ...}; {} for cron jobs
   tls_not_after    timestamptz,
   tls_issuer       text,
   ewma             jsonb       NOT NULL DEFAULT '{}',    -- per region: mean, var, n
@@ -1488,14 +1488,21 @@ GROUP BY day ORDER BY day;
 ### 5.7 API: heartbeat ping
 
 ```sql
-UPDATE heartbeats
-SET last_ping_at = date_trunc('milliseconds', now()), last_ping_ok = $2,
-    last_run_ms  = CASE WHEN last_start_at IS NOT NULL
-                        THEN (extract(epoch FROM now() - last_start_at) * 1000)::integer END
-WHERE token_hash = sha256($1::bytea)                                 -- heartbeats_token_hash_key
-RETURNING monitor_id;
+-- a success or /fail ($2 = false); heartbeats_token_hash_key. A deleted monitor's token is unknown.
+UPDATE heartbeats h SET
+  last_ping_at  = date_trunc('milliseconds', now()), last_ping_ok = $2,
+  last_run_ms   = CASE WHEN h.last_start_at > now() - INTERVAL '24 days'        -- fits an integer
+                       THEN (extract(epoch FROM now() - h.last_start_at) * 1000)::int END,
+  last_start_at = NULL
+FROM monitors m
+WHERE h.token_hash = $1 AND m.id = h.monitor_id AND m.deleted_at IS NULL
+RETURNING h.monitor_id;
+-- /start
+UPDATE heartbeats h SET last_start_at = now() FROM monitors m
+WHERE h.token_hash = $1 AND m.id = h.monitor_id AND m.deleted_at IS NULL
+RETURNING h.monitor_id;
 ```
-One indexed write, then a `ka:events:heartbeat` nudge. The ping time is stored at **millisecond** precision because stream entries carry milliseconds: the evaluator's `processed_ping_at` then equals `last_ping_at` exactly, and a Redis restart republishes only pings that weren't processed. The API never writes to the stream. The **scheduler** publishes recorded pings:
+One indexed write, then a `ka:events:heartbeat` nudge (`/start` sends none). The ping time is stored at **millisecond** precision because stream entries carry milliseconds: the evaluator's `processed_ping_at` then equals `last_ping_at` exactly, and a Redis restart republishes only pings that weren't processed. The API never writes to the stream. The **scheduler** publishes recorded pings:
 
 ```sql
 -- the scheduler, every 2 s and after a nudge; live monitors only
@@ -1517,6 +1524,8 @@ UPDATE heartbeats SET published_ping_at = processed_ping_at
 WHERE published_ping_at > coalesce(processed_ping_at, '-infinity') AND published_ping_at < now() - INTERVAL '2 minutes';
 ```
 `published_ping_at` only means that the leader handed the ping to its publisher. If the leader dies first, or Redis loses the entry, the ping stays unconfirmed and the rewind publishes it again. A duplicate hits the `check_results` unique key.
+
+Resuming a paused monitor or changing its schedule sets `armed_at = now()` and both `published_ping_at` and `processed_ping_at` to `last_ping_at`, so a ping that came during the pause isn't published later.
 
 ---
 
