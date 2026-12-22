@@ -104,6 +104,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	ingestURL := os.Getenv("KA_INGEST_HEALTH_URL")
+	if !scheduler.ValidIngestURL(ingestURL) {
+		return errors.New("KA_INGEST_HEALTH_URL is not an http or https URL")
+	}
 	keys, err := secrets.ParseKeyRing(os.Getenv("KA_ENC_KEYS"))
 	if err != nil {
 		return fmt.Errorf("KA_ENC_KEYS: %w", err)
@@ -146,7 +150,7 @@ func run() error {
 	defer rdb.Close()
 
 	s := scheduler.NewService(scheduler.Config{Tick: tick, Probes: ps, Keys: keys, Metrics: metrics,
-		Concurrency: concurrency, FastLaneCap: fastLaneCap, ExemptHosts: exempt},
+		Concurrency: concurrency, FastLaneCap: fastLaneCap, ExemptHosts: exempt, IngestHealthURL: ingestURL},
 		&scheduler.Store{Pool: pool}, rdb, &http.Client{}, log)
 	elector := leader.New(dbURL, leader.SchedulerLockKey, leader.Options{Logger: log})
 	if err := telemetry.RegisterLeader(meter, elector.IsLeader); err != nil {
@@ -154,6 +158,9 @@ func run() error {
 	}
 	regions := slices.Sorted(maps.Keys(ps))
 	if err := metrics.RegisterGauges(regions, s.InFlight, s.Health, s.ScheduleSize); err != nil {
+		return fmt.Errorf("metrics: %w", err)
+	}
+	if err := metrics.RegisterIngestUp(s.IngestUp); err != nil {
 		return fmt.Errorf("metrics: %w", err)
 	}
 	err = elector.Run(ctx, s.Lead)

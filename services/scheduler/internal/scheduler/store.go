@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -107,6 +108,116 @@ func (s *Store) InsertSystemEvents(ctx context.Context, evs []SystemEvent) error
 	}
 	if err := s.Pool.SendBatch(ctx, b).Close(); err != nil {
 		return fmt.Errorf("insert system events: %w", err)
+	}
+	return nil
+}
+
+// loadHeartbeatsSQL reads the cron jobs of live monitors. A cron expression has no period yet, so
+// it gets no deadline, but its pings are published.
+const loadHeartbeatsSQL = `
+SELECT h.monitor_id::text, coalesce(h.period_s, 0), h.grace_s, h.armed_at, h.last_ping_at,
+       coalesce(h.last_ping_ok, true), h.last_run_ms, h.published_ping_at, h.processed_ping_at
+FROM heartbeats h
+JOIN monitors m ON m.id = h.monitor_id
+WHERE m.paused_at IS NULL AND m.deleted_at IS NULL`
+
+// maxPingsPerPoll bounds one poll; the rest follow with the next one.
+const maxPingsPerPoll = 1000
+
+func scanHeartbeat(row pgx.CollectableRow) (Heartbeat, error) {
+	var h Heartbeat
+	err := row.Scan(&h.MonitorID, &h.PeriodS, &h.GraceS, &h.ArmedAt, &h.LastPingAt, &h.LastPingOK,
+		&h.LastRunMs, &h.PublishedAt, &h.ProcessedAt)
+	return h, err
+}
+
+func (s *Store) heartbeats(ctx context.Context, sql string, args ...any) ([]Heartbeat, error) {
+	rows, err := s.Pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanHeartbeat)
+}
+
+// LoadHeartbeats returns the cron job of every live HEARTBEAT monitor.
+func (s *Store) LoadHeartbeats(ctx context.Context) ([]Heartbeat, error) {
+	hs, err := s.heartbeats(ctx, loadHeartbeatsSQL)
+	if err != nil {
+		return nil, fmt.Errorf("load heartbeats: %w", err)
+	}
+	return hs, nil
+}
+
+// LoadHeartbeat returns one cron job if its monitor is live.
+func (s *Store) LoadHeartbeat(ctx context.Context, id string) (Heartbeat, bool, error) {
+	hs, err := s.heartbeats(ctx, loadHeartbeatsSQL+` AND h.monitor_id = $1::uuid`, id)
+	if err != nil {
+		return Heartbeat{}, false, fmt.Errorf("load heartbeat %s: %w", id, err)
+	}
+	if len(hs) == 0 {
+		return Heartbeat{}, false, nil
+	}
+	return hs[0], true, nil
+}
+
+// UnpublishedPings returns the live cron jobs whose last ping isn't published, oldest ping first.
+// The extra condition is heartbeats_unpublished_idx's, so an idle poll reads an empty index.
+func (s *Store) UnpublishedPings(ctx context.Context) ([]Heartbeat, error) {
+	hs, err := s.heartbeats(ctx, loadHeartbeatsSQL+`
+  AND h.last_ping_at > coalesce(h.published_ping_at, '-infinity')
+ORDER BY h.last_ping_at, h.monitor_id LIMIT $1`, maxPingsPerPoll)
+	if err != nil {
+		return nil, fmt.Errorf("unpublished pings: %w", err)
+	}
+	return hs, nil
+}
+
+// MarkPublished records the pings handed to the publisher, by monitor id. It never moves a row back.
+func (s *Store) MarkPublished(ctx context.Context, pings map[string]time.Time) error {
+	ids, ats := make([]string, 0, len(pings)), make([]time.Time, 0, len(pings))
+	for id, at := range pings {
+		ids, ats = append(ids, id), append(ats, at)
+	}
+	_, err := s.Pool.Exec(ctx, `
+UPDATE heartbeats h SET published_ping_at = v.at
+FROM unnest($1::uuid[], $2::timestamptz[]) AS v(id, at)
+WHERE h.monitor_id = v.id AND v.at > coalesce(h.published_ping_at, '-infinity')`, ids, ats)
+	if err != nil {
+		return fmt.Errorf("mark pings published: %w", err)
+	}
+	return nil
+}
+
+// RewindPublished makes the pings the evaluator hasn't confirmed after 2 minutes unpublished again
+// (D103): their entries may have died with a leader or with Redis.
+func (s *Store) RewindPublished(ctx context.Context) (int64, error) {
+	tag, err := s.Pool.Exec(ctx, `
+UPDATE heartbeats SET published_ping_at = processed_ping_at
+WHERE published_ping_at > coalesce(processed_ping_at, '-infinity') AND published_ping_at < now() - INTERVAL '2 minutes'`)
+	if err != nil {
+		return 0, fmt.Errorf("rewind published pings: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// SetNextDue stores when each monitor's next ping is expected; the zero time stores NULL. Rows that
+// already hold the value are not written.
+func (s *Store) SetNextDue(ctx context.Context, due map[string]time.Time) error {
+	ids, ats := make([]string, 0, len(due)), make([]*time.Time, 0, len(due))
+	for id, at := range due {
+		ids = append(ids, id)
+		if at.IsZero() {
+			ats = append(ats, nil)
+		} else {
+			ats = append(ats, &at)
+		}
+	}
+	_, err := s.Pool.Exec(ctx, `
+UPDATE heartbeats h SET next_due_at = v.due
+FROM unnest($1::uuid[], $2::timestamptz[]) AS v(id, due)
+WHERE h.monitor_id = v.id AND h.next_due_at IS DISTINCT FROM v.due`, ids, ats)
+	if err != nil {
+		return fmt.Errorf("set next due: %w", err)
 	}
 	return nil
 }

@@ -38,6 +38,8 @@ type Metrics struct {
 	dropped    metric.Int64Counter
 	skipped    metric.Int64Counter
 	fastLane   metric.Int64Counter
+	pings      metric.Int64Counter
+	misses     metric.Int64Counter
 	meter      metric.Meter
 }
 
@@ -72,6 +74,14 @@ func NewMetrics(m metric.Meter) (*Metrics, error) {
 	}
 	if out.fastLane, err = m.Int64Counter("fast_lane_rounds_total",
 		metric.WithDescription("fast-lane rounds, by kind and by whether they went out at once or with the next tick")); err != nil {
+		return nil, err
+	}
+	if out.pings, err = m.Int64Counter("heartbeat_pings_total",
+		metric.WithDescription("cron job pings published")); err != nil {
+		return nil, err
+	}
+	if out.misses, err = m.Int64Counter("heartbeat_misses_total",
+		metric.WithDescription("passed cron job deadlines, by whether an outage of ours may explain them")); err != nil {
 		return nil, err
 	}
 	out.meter = m
@@ -134,6 +144,46 @@ func (m *Metrics) Skipped(region, reason string, n int) {
 	}
 	m.skipped.Add(context.Background(), int64(n),
 		metric.WithAttributes(attribute.String("region", region), attribute.String("reason", reason)))
+}
+
+// HeartbeatPings records heartbeat_pings_total.
+func (m *Metrics) HeartbeatPings(n int) {
+	if m == nil || n <= 0 {
+		return
+	}
+	m.pings.Add(context.Background(), int64(n))
+}
+
+// HeartbeatMiss records heartbeat_misses_total{result="missed"|"ingest_gap"}.
+func (m *Metrics) HeartbeatMiss(result string) {
+	if m == nil {
+		return
+	}
+	m.misses.Add(context.Background(), 1, metric.WithAttributes(attribute.String("result", result)))
+}
+
+// RegisterIngestUp registers heartbeat_ingest_up (1 if the ping address answered the last check),
+// reported only while it is known.
+func (m *Metrics) RegisterIngestUp(up func() (up, known bool)) error {
+	if m == nil {
+		return nil
+	}
+	g, err := m.meter.Int64ObservableGauge("heartbeat_ingest_up",
+		metric.WithDescription("1 if the public ping address answered the last check, else 0"))
+	if err != nil {
+		return err
+	}
+	_, err = m.meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		if ok, known := up(); known {
+			v := int64(0)
+			if ok {
+				v = 1
+			}
+			o.ObserveInt64(g, v)
+		}
+		return nil
+	}, g)
+	return err
 }
 
 // RegisterGauges registers probe_inflight{region}, probe_health{region} (1 healthy, 0 unhealthy;
