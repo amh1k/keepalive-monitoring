@@ -88,7 +88,7 @@ export function checkCrossFields(m: Shape, ctx: z.RefinementCtx): void {
   }
 }
 
-export const createMonitorSchema = z
+const createHttpSchema = z
   .object({
     type: z.enum(["HTTP", "KEYWORD"]),
     name: fields.name,
@@ -112,7 +112,34 @@ export const createMonitorSchema = z
   })
   .strict()
   .superRefine(checkCrossFields);
+export type CreateHttpMonitor = z.infer<typeof createHttpSchema>;
+
+const schedule = {
+  periodS: z.number().int().min(60).max(30 * 24 * 3600),
+  graceS: z.number().int().min(0).max(24 * 3600),
+};
+
+const createHeartbeatSchema = z
+  .object({
+    type: z.literal("HEARTBEAT"),
+    name: fields.name,
+    periodS: schedule.periodS,
+    graceS: schedule.graceS.default(300),
+  })
+  .strict();
+export type CreateHeartbeat = z.infer<typeof createHeartbeatSchema>;
+
+/** One member per kind of monitor, each with its own fields. */
+export const createMonitorSchema = z.discriminatedUnion("type", [createHttpSchema, createHeartbeatSchema]);
 export type CreateMonitor = z.infer<typeof createMonitorSchema>;
+
+/** Throws a ZodError. Without a known type the union only reports `type`: such a body is read as an HTTP monitor's, so every wrong field is named. */
+export function parseCreateMonitor(body: unknown): CreateMonitor {
+  const r = createMonitorSchema.safeParse(body);
+  if (r.success) return r.data;
+  if (r.error.issues.some((i) => i.code === "invalid_union" && i.path[0] === "type")) return createHttpSchema.parse(body);
+  throw r.error;
+}
 
 /** Partial; `type` can't change. Leaving out `headers` keeps them. */
 export const updateMonitorSchema = z
@@ -140,6 +167,10 @@ export const updateMonitorSchema = z
   .strict()
   .superRefine(checkCrossFields);
 export type UpdateMonitor = z.infer<typeof updateMonitorSchema>;
+
+/** All that can change about a cron job monitor. */
+export const updateHeartbeatSchema = z.object({ name: fields.name, tags: fields.tags, ...schedule }).partial().strict();
+export type UpdateHeartbeat = z.infer<typeof updateHeartbeatSchema>;
 
 const intParam = (def: number, min: number, max: number) =>
   z.coerce.number().int().min(min).max(max).default(def);

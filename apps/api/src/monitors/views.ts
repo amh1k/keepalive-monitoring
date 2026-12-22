@@ -12,6 +12,12 @@ export type MonitorRow = {
 
 export type StateRow = { verdict: string | null; verdict_since: Date | null; region_status: unknown };
 
+export type HeartbeatRow = {
+  period_s: number | null; cron_expr: string | null; timezone: string; grace_s: number; token_prefix: string;
+  last_ping_at: Date | null; last_ping_ok: boolean | null; last_run_ms: number | null; last_start_at: Date | null;
+  next_due_at: Date | null; schedule_error: string | null;
+};
+
 export type TlsView = { notAfter: string; issuer: string | null };
 
 export function decryptHeaders(ring: KeyRing, row: Pick<MonitorRow, "headers_enc" | "enc_key_id">): Record<string, string> {
@@ -24,8 +30,24 @@ export function stateView(s: StateRow | null | undefined) {
   return { verdict: s.verdict, verdictSince: s.verdict_since, regionStatus: s.region_status };
 }
 
-/** The config as the API shows it: header names only, never values. */
-export function monitorView(ring: KeyRing, m: MonitorRow) {
+function heartbeatView(h: HeartbeatRow) {
+  return {
+    periodS: h.period_s,
+    cronExpr: h.cron_expr,
+    timezone: h.timezone,
+    graceS: h.grace_s,
+    tokenPrefix: h.token_prefix,
+    lastPingAt: h.last_ping_at,
+    lastPingOk: h.last_ping_ok,
+    lastRunMs: h.last_run_ms,
+    startedAt: h.last_start_at,
+    nextDueAt: h.next_due_at,
+    scheduleError: h.schedule_error,
+  };
+}
+
+/** The config as the API shows it: header names only, never values. `h` is a cron job's own row. */
+export function monitorView(ring: KeyRing, m: MonitorRow, h: HeartbeatRow | null) {
   return {
     id: m.id,
     type: m.type,
@@ -51,5 +73,6 @@ export function monitorView(ring: KeyRing, m: MonitorRow) {
     pausedAt: m.paused_at,
     createdAt: m.created_at,
     updatedAt: m.updated_at,
+    heartbeat: h && heartbeatView(h),
   };
 }

@@ -22,6 +22,7 @@ import { incidentsRouter } from "./incidents/routes.js";
 import { LiveHub } from "./live/hub.js";
 import { liveRouter } from "./live/routes.js";
 import { monitorsRouter } from "./monitors/routes.js";
+import { pingLimitKey, pingRouter } from "./ping/routes.js";
 import { regionsRouter } from "./regions/routes.js";
 import { statusRouter } from "./status/routes.js";
 
@@ -75,7 +76,8 @@ export function requestLog(log: Logger): RequestHandler {
       done = true;
       log.info("request", {
         method: req.method,
-        path: redactPath(path),
+        // Repeated slashes would hide a token from redactPath.
+        path: redactPath(path.replace(/\/{2,}/g, "/")),
         status: res.statusCode,
         ms: Math.round(performance.now() - start),
         request_id: req.id,
@@ -115,6 +117,12 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
     ]);
     res.status(db === "ok" && redis === "ok" ? 200 : 503).json({ db, redis });
   });
+
+  // Before everything a browser needs: cron jobs send no Origin and get no cookies.
+  app.use("/hb", pingRouter(deps, {
+    token: limiter(deps, "hb", 5 * MIN, 60, pingLimitKey),
+    unknown: limiter(deps, "hb-unknown", 15 * MIN, 60),
+  }));
 
   app.use("/api", cors({ origin: config.webOrigins, credentials: true }));
   app.use("/api", (req, _res, next) => {

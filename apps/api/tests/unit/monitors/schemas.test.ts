@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { createMonitorSchema, roundsQuery, latencyQuery, checksQuery, updateMonitorSchema } from "../../../src/monitors/schemas.js";
+import {
+  checksQuery, createMonitorSchema, latencyQuery, parseCreateMonitor, roundsQuery, updateHeartbeatSchema, updateMonitorSchema,
+} from "../../../src/monitors/schemas.js";
 
 const base = { type: "HTTP", name: "Site", target: "https://example.com/health" };
 const ok = (extra: object) => createMonitorSchema.safeParse({ ...base, ...extra }).success;
@@ -12,7 +14,7 @@ describe("createMonitorSchema", () => {
       timeoutMs: 10000, intervalS: 60, quorum: null, failureThreshold: 2, recoveryThreshold: 2,
       followRedirects: false, maxLatencyMs: null, tlsWarnDays: 14, tags: [],
     });
-    expect(m.regions).toBeUndefined();
+    expect(m).not.toHaveProperty("regions");
   });
 
   it("tlsWarnDays is 1 to 90 whole days", () => {
@@ -119,6 +121,60 @@ describe("createMonitorSchema", () => {
 
   it("refuses unknown fields", () => {
     expect(ok({ isDemo: true })).toBe(false);
+  });
+});
+
+describe("cron job monitors", () => {
+  const cron = { type: "HEARTBEAT", name: "Nightly backup", periodS: 86400 };
+  const good = (extra: object) => createMonitorSchema.safeParse({ ...cron, ...extra }).success;
+
+  it("a name, a period and a grace, nothing else", () => {
+    expect(createMonitorSchema.parse(cron)).toEqual({ ...cron, graceS: 300 });
+    for (const [periodS, want] of [[60, true], [2_592_000, true], [59, false], [2_592_001, false], [90.5, false], ["60", false], [null, false]] as const) {
+      expect(good({ periodS }), String(periodS)).toBe(want);
+    }
+    for (const [graceS, want] of [[0, true], [86400, true], [-1, false], [86401, false], [1.5, false]] as const) {
+      expect(good({ graceS }), String(graceS)).toBe(want);
+    }
+    expect(good({ periodS: undefined })).toBe(false);
+    expect(good({ name: "" })).toBe(false);
+    for (const extra of [{ target: "https://example.com" }, { regions: ["fra"] }, { intervalS: 60 }, { failureThreshold: 2 }]) {
+      expect(good(extra), JSON.stringify(extra)).toBe(false);
+    }
+  });
+
+  it("an update changes only the name, tags and schedule", () => {
+    expect(updateHeartbeatSchema.parse({})).toEqual({});
+    const all = { name: "x", tags: ["a"], periodS: 60, graceS: 0 };
+    expect(updateHeartbeatSchema.parse(all)).toEqual(all);
+    for (const extra of [{ type: "HTTP" }, { type: "HEARTBEAT" }, { target: null }, { regions: [] }, { tlsWarnDays: 14 }]) {
+      expect(updateHeartbeatSchema.safeParse(extra).success, JSON.stringify(extra)).toBe(false);
+    }
+    expect(updateMonitorSchema.safeParse({ periodS: 60 }).success).toBe(false);
+  });
+
+  const issues = (body: unknown) => {
+    try {
+      parseCreateMonitor(body);
+    } catch (e) {
+      return (e as { issues: { code: string; path: PropertyKey[]; message: string }[] }).issues;
+    }
+    throw new Error("accepted");
+  };
+
+  it("a body without a known type still names every wrong field", () => {
+    for (const body of [{}, { type: "TCP" }, { type: null, name: "" }]) {
+      const got = issues(body);
+      expect(got.map((i) => i.path.join("."))).toEqual(["type", "name", "target"]);
+      expect(got[0]).toMatchObject({ code: "invalid_value", message: 'Invalid option: expected one of "HTTP"|"KEYWORD"' });
+    }
+    expect(issues([])).toMatchObject([{ code: "invalid_type", path: [], message: "Invalid input: expected object, received array" }]);
+  });
+
+  it("a known type names its own fields only", () => {
+    expect(issues({ type: "HTTP", name: "", target: "ftp://x" }).map((i) => i.path.join("."))).toEqual(["name", "target"]);
+    expect(issues({ type: "HEARTBEAT", name: "", periodS: 1 }).map((i) => i.path.join("."))).toEqual(["name", "periodS"]);
+    expect(issues({ type: "KEYWORD", name: "x", target: "https://example.com" })).toMatchObject([{ code: "custom", path: ["keyword"] }]);
   });
 });
 

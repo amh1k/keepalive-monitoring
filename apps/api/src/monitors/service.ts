@@ -1,3 +1,4 @@
+import type { Prisma } from "../../generated/prisma/client.js";
 import type { Deps } from "../app.js";
 import { MonitorEvent_Op } from "../gen/keepalive/v1/events_pb.js";
 import { isDenied } from "../lib/denylist.js";
@@ -5,11 +6,15 @@ import { HttpError } from "../lib/errors.js";
 import { AAD_MONITOR_HEADERS, encrypt } from "../lib/secrets.js";
 import { assertPublicMonitorUrl, UnsafeMonitorUrlError } from "../lib/ssrf.js";
 import { publishMonitorEvent } from "./events.js";
-import type { CreateMonitor, UpdateMonitor } from "./schemas.js";
-import { decryptHeaders, monitorView, type MonitorRow, stateView, type StateRow, type TlsView } from "./views.js";
+import { changeSchedule, newPingToken, pingBase, rearm } from "./heartbeats.js";
+import type { CreateHeartbeat, CreateHttpMonitor, UpdateHeartbeat, UpdateMonitor } from "./schemas.js";
+import { decryptHeaders, type HeartbeatRow, monitorView, type MonitorRow, stateView, type StateRow, type TlsView } from "./views.js";
 
 export const MEMBER_LIMIT = 20;
 export const GUEST_LIMIT = 3;
+/** Cron job monitors, inside the totals above. */
+export const MEMBER_HEARTBEAT_LIMIT = 10;
+export const GUEST_HEARTBEAT_LIMIT = 1;
 export const GUEST_MIN_INTERVAL_S = 60;
 
 type User = { id: string; isGuest: boolean };
@@ -79,6 +84,16 @@ const MONITOR_COLUMNS = {
   recovery_threshold: true, tls_warn_days: true, tags: true, config_version: true, paused_at: true, created_at: true, updated_at: true,
 } as const;
 
+const HEARTBEAT_COLUMNS = {
+  period_s: true, cron_expr: true, timezone: true, grace_s: true, token_prefix: true, last_ping_at: true, last_ping_ok: true,
+  last_run_ms: true, last_start_at: true, next_due_at: true, schedule_error: true,
+} as const;
+
+async function loadHeartbeat(deps: Deps, m: MonitorRow): Promise<HeartbeatRow | null> {
+  if (m.type !== "HEARTBEAT") return null;
+  return deps.prisma.heartbeats.findUnique({ where: { monitor_id: m.id }, select: HEARTBEAT_COLUMNS });
+}
+
 async function loadOwned(deps: Deps, userId: string, id: string): Promise<MonitorRow> {
   const row = await deps.prisma.monitors.findFirst({
     where: { id, user_id: userId, deleted_at: null },
@@ -129,28 +144,42 @@ export async function listMonitors(deps: Deps, userId: string) {
   }));
 }
 
-export async function createMonitor(deps: Deps, user: User, input: CreateMonitor) {
+/**
+ * Locks the user's row and checks the limits: paused monitors count, deleted and demo ones don't. The lock
+ * serialises creates per user, so parallel requests can't overshoot.
+ */
+async function assertRoom(deps: Deps, tx: Prisma.TransactionClient, userId: string, heartbeat: boolean): Promise<void> {
+  const users = await tx.$queryRaw<{ is_guest: boolean }[]>`
+    SELECT is_guest FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+  const u = users[0];
+  if (!u) throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
+  const limit = u.is_guest ? GUEST_LIMIT : MEMBER_LIMIT;
+  const [counts] = await tx.$queryRaw<{ mine: number; heartbeats: number; total: number }[]>`
+    SELECT count(*) FILTER (WHERE user_id = ${userId}::uuid)::int AS mine,
+           count(*) FILTER (WHERE user_id = ${userId}::uuid AND type = 'HEARTBEAT')::int AS heartbeats,
+           count(*)::int AS total
+    FROM monitors WHERE deleted_at IS NULL AND NOT is_demo`;
+  if (counts!.mine >= limit) {
+    throw new HttpError(409, "LIMIT_REACHED", `An account can have at most ${limit} monitors`);
+  }
+  if (heartbeat && counts!.heartbeats >= (u.is_guest ? GUEST_HEARTBEAT_LIMIT : MEMBER_HEARTBEAT_LIMIT)) {
+    throw new HttpError(409, "LIMIT_REACHED", u.is_guest
+      ? `A guest can have at most ${GUEST_HEARTBEAT_LIMIT} cron job monitor`
+      : `An account can have at most ${MEMBER_HEARTBEAT_LIMIT} cron job monitors`);
+  }
+  if (counts!.total >= deps.config.maxMonitorsTotal) {
+    throw new HttpError(409, "LIMIT_REACHED", "Keepalive has reached its monitor capacity");
+  }
+}
+
+export async function createMonitor(deps: Deps, user: User, input: CreateHttpMonitor) {
   const regions = input.regions ?? (await enabledRegions(deps));
   await checkRules(deps, user, { ...input, regions });
   await assertTarget(deps, input.target);
   const enc = encryptHeaders(deps, input.headers);
 
   const row = await deps.prisma.$transaction(async (tx) => {
-    // Serialises creates per user, so parallel requests can't overshoot the limit.
-    const users = await tx.$queryRaw<{ is_guest: boolean }[]>`
-      SELECT is_guest FROM users WHERE id = ${user.id}::uuid FOR UPDATE`;
-    const u = users[0];
-    if (!u) throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
-    const limit = u.is_guest ? GUEST_LIMIT : MEMBER_LIMIT;
-    const [counts] = await tx.$queryRaw<{ mine: number; total: number }[]>`
-      SELECT count(*) FILTER (WHERE user_id = ${user.id}::uuid)::int AS mine, count(*)::int AS total
-      FROM monitors WHERE deleted_at IS NULL AND NOT is_demo`;
-    if (counts!.mine >= limit) {
-      throw new HttpError(409, "LIMIT_REACHED", `An account can have at most ${limit} monitors`);
-    }
-    if (counts!.total >= deps.config.maxMonitorsTotal) {
-      throw new HttpError(409, "LIMIT_REACHED", "Keepalive has reached its monitor capacity");
-    }
+    await assertRoom(deps, tx, user.id, false);
     return tx.monitors.create({
       data: {
         user_id: user.id,
@@ -179,14 +208,41 @@ export async function createMonitor(deps: Deps, user: User, input: CreateMonitor
   });
   await publishMonitorEvent(deps, row.id, MonitorEvent_Op.CREATED);
   // The same shape as getMonitor: a new monitor has no state and no results yet.
-  return { ...monitorView(deps.config.encKeys, row as MonitorRow), state: null, tls: null, latest: [] };
+  return { ...monitorView(deps.config.encKeys, row as MonitorRow, null), state: null, tls: null, latest: [] };
+}
+
+/** A cron job monitor and its ping URL, which only this answer and a rotation carry. */
+export async function createHeartbeat(deps: Deps, user: User, input: CreateHeartbeat) {
+  const base = pingBase(deps);
+  const { token, hash, prefix } = newPingToken();
+  const { row, hb } = await deps.prisma.$transaction(async (tx) => {
+    await assertRoom(deps, tx, user.id, true);
+    const row = await tx.monitors.create({
+      data: {
+        user_id: user.id, type: "HEARTBEAT", name: input.name, target: null, regions: [], quorum: null,
+        failure_threshold: 1, recovery_threshold: 1,
+      },
+      select: MONITOR_COLUMNS,
+    });
+    const hb = await tx.heartbeats.create({
+      data: { monitor_id: row.id, token_hash: hash, token_prefix: prefix, period_s: input.periodS, grace_s: input.graceS },
+      select: HEARTBEAT_COLUMNS,
+    });
+    return { row, hb };
+  });
+  await publishMonitorEvent(deps, row.id, MonitorEvent_Op.CREATED);
+  return {
+    monitor: { ...monitorView(deps.config.encKeys, row as MonitorRow, hb), state: null, tls: null, latest: [] },
+    pingUrl: base + token,
+  };
 }
 
 /** The config, its state, and the newest result per region from the last 24 h (the phase waterfall). */
 export async function getMonitor(deps: Deps, userId: string, id: string) {
   const row = await loadOwned(deps, userId, id);
-  const [{ state, tls }, latest] = await Promise.all([
+  const [{ state, tls }, hb, latest] = await Promise.all([
     loadState(deps, row),
+    loadHeartbeat(deps, row),
     deps.prisma.$queryRaw<Record<string, unknown>[]>`
       SELECT DISTINCT ON (region)
              region, scheduled_at, started_at, received_at, source::text AS source, ok, status_code, error_class,
@@ -197,7 +253,7 @@ export async function getMonitor(deps: Deps, userId: string, id: string) {
       ORDER BY region, scheduled_at DESC`,
   ]);
   return {
-    ...monitorView(deps.config.encKeys, row),
+    ...monitorView(deps.config.encKeys, row, hb),
     state,
     tls,
     latest: latest.map((r) => ({
@@ -254,15 +310,43 @@ export async function updateMonitor(deps: Deps, user: User, id: string, patch: U
   return getMonitor(deps, user.id, id);
 }
 
+/** Which rules a PATCH follows. False for a monitor that isn't the user's: updateMonitor answers 404. */
+export async function isHeartbeat(deps: Deps, userId: string, id: string): Promise<boolean> {
+  return (await deps.prisma.monitors.count({ where: { id, user_id: userId, deleted_at: null, type: "HEARTBEAT" } })) === 1;
+}
+
+/** Only a period or grace that differs from the stored one re-arms. */
+export async function updateHeartbeat(deps: Deps, userId: string, id: string, patch: UpdateHeartbeat) {
+  if (Object.values(patch).some((v) => v !== undefined)) {
+    await deps.prisma.$transaction(async (tx) => {
+      // Written for a new schedule too: configVersion and updatedAt move with every change.
+      const count = await tx.$executeRaw`
+        UPDATE monitors SET name = coalesce(${patch.name ?? null}::text, name), tags = coalesce(${patch.tags ?? null}::text[], tags)
+        WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL`;
+      if (count !== 1) throw notFound();
+      await changeSchedule(tx, id, patch);
+    });
+    await publishMonitorEvent(deps, id, MonitorEvent_Op.UPDATED);
+  }
+  return getMonitor(deps, userId, id);
+}
+
 export async function setPaused(deps: Deps, userId: string, id: string, paused: boolean) {
   await assertWritable(deps, userId, id);
   const count = paused
     ? await deps.prisma.$executeRaw`
         UPDATE monitors SET paused_at = COALESCE(paused_at, now())
         WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL`
-    : await deps.prisma.$executeRaw`
-        UPDATE monitors SET paused_at = NULL
-        WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL`;
+    : await deps.prisma.$transaction(async (tx) => {
+        const [cur] = await tx.$queryRaw<{ paused: boolean; heartbeat: boolean }[]>`
+          SELECT paused_at IS NOT NULL AS paused, type = 'HEARTBEAT' AS heartbeat FROM monitors
+          WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL FOR UPDATE`;
+        // Resuming one that runs must not move its deadline or drop a ping that waits to be published.
+        if (cur?.paused && cur.heartbeat) await rearm(tx, id);
+        return tx.$executeRaw`
+          UPDATE monitors SET paused_at = NULL
+          WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL`;
+      });
   if (count !== 1) throw notFound();
   await publishMonitorEvent(deps, id, paused ? MonitorEvent_Op.PAUSED : MonitorEvent_Op.UPDATED);
   return getMonitor(deps, userId, id);
