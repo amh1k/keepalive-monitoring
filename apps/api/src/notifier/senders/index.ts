@@ -10,9 +10,9 @@ import { type Counter, emailSender } from "./email.js";
 import { slackSender } from "./slack.js";
 import { webhookSender } from "./webhook.js";
 
-export { renderDiscord } from "./discord.js";
-export { renderSlack } from "./slack.js";
-export { renderEmail } from "./email.js";
+export { renderDiscord, renderDiscordNotice } from "./discord.js";
+export { renderSlack, renderSlackNotice } from "./slack.js";
+export { renderEmail, renderEmailNotice } from "./email.js";
 export { signWebhook } from "./webhook.js";
 
 export const DEMO_PER_MINUTE = 25;

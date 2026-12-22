@@ -1,5 +1,6 @@
 // outbox.payload, version 1 (D50). Written by the evaluator (Go: services/evaluator outbox.go) and the
-// API (test sends), read by the notifier. Shared fixtures: proto/testdata/alert_payload_{down,recovered}.json.
+// API (test sends), read by the notifier. Shared fixtures: proto/testdata/
+// alert_payload_{down,recovered}.json and notice_payload_cert.json.
 import { z } from "zod";
 import { ACCOUNT_MAIL_KINDS, type AccountMailKind } from "../lib/accountmail.js";
 
@@ -46,3 +47,34 @@ export const testPayloadSchema: z.ZodType<TestPayload> = z.object({
   link: z.string().url().optional(),
   providers: z.array(z.enum(["github", "google"])).min(1).optional(),
 });
+
+type NoticeBase = {
+  v: 1; monitor: { id: string; name: string; host: string };
+  summary: string; at: string; facts: { label: string; value: string }[];
+};
+/** The certificate's dates for programs. Users' webhooks get it: fields may be added, not renamed or removed. */
+export type CertNoticeData = {
+  notAfter: string; daysLeft: number; warningStepDays: number; issuer: string | null; [added: string]: unknown;
+};
+/** A message about a monitor that belongs to no incident (D79). */
+export type NoticePayload = NoticeBase &
+  ({ event: "CERT_EXPIRY"; data: CertNoticeData } | { event: "REGRESSION"; data: Record<string, unknown> });
+
+// Loose: a field added later must not stop the notice, and reaches webhooks unchanged.
+const noticeBase = {
+  v: z.literal(1),
+  monitor: z.looseObject({ id: z.string().uuid(), name: z.string(), host: z.string() }),
+  summary: z.string(),
+  at: iso,
+  facts: z.array(z.looseObject({ label: z.string(), value: z.string() })),
+};
+export const noticePayloadSchema: z.ZodType<NoticePayload> = z.discriminatedUnion("event", [
+  z.looseObject({
+    ...noticeBase,
+    event: z.literal("CERT_EXPIRY"),
+    data: z.looseObject({ notAfter: iso, daysLeft: z.number(), warningStepDays: z.number(), issuer: z.string().nullable() }),
+  }),
+  z.looseObject({ ...noticeBase, event: z.literal("REGRESSION"), data: z.record(z.string(), z.unknown()) }),
+]);
+
+export type Payload = AlertPayload | NoticePayload | TestPayload;

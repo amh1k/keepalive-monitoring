@@ -6,7 +6,7 @@ import { AAD_MONITOR_HEADERS, encrypt } from "../lib/secrets.js";
 import { assertPublicMonitorUrl, UnsafeMonitorUrlError } from "../lib/ssrf.js";
 import { publishMonitorEvent } from "./events.js";
 import type { CreateMonitor, UpdateMonitor } from "./schemas.js";
-import { decryptHeaders, monitorView, type MonitorRow, stateView, type StateRow } from "./views.js";
+import { decryptHeaders, monitorView, type MonitorRow, stateView, type StateRow, type TlsView } from "./views.js";
 
 export const MEMBER_LIMIT = 20;
 export const GUEST_LIMIT = 3;
@@ -76,7 +76,7 @@ const MONITOR_COLUMNS = {
   id: true, type: true, name: true, target: true, method: true, headers_enc: true, enc_key_id: true, body: true,
   expect_status: true, keyword: true, keyword_mode: true, follow_redirects: true, max_latency_ms: true,
   timeout_ms: true, interval_s: true, regions: true, quorum: true, failure_threshold: true,
-  recovery_threshold: true, tags: true, config_version: true, paused_at: true, created_at: true, updated_at: true,
+  recovery_threshold: true, tls_warn_days: true, tags: true, config_version: true, paused_at: true, created_at: true, updated_at: true,
 } as const;
 
 async function loadOwned(deps: Deps, userId: string, id: string): Promise<MonitorRow> {
@@ -88,12 +88,29 @@ async function loadOwned(deps: Deps, userId: string, id: string): Promise<Monito
   return row as MonitorRow;
 }
 
-async function loadState(deps: Deps, id: string) {
+async function loadState(deps: Deps, m: MonitorRow) {
   const s = await deps.prisma.monitor_state.findUnique({
-    where: { monitor_id: id },
-    select: { verdict: true, verdict_since: true, region_status: true },
+    where: { monitor_id: m.id },
+    select: { verdict: true, verdict_since: true, region_status: true, tls_not_after: true, tls_issuer: true },
   });
-  return stateView(s as StateRow | null);
+  return { state: stateView(s as StateRow | null), tls: await tlsView(deps, m, s) };
+}
+
+/**
+ * The stored certificate, or null. It outlives a change of the target, and only the evaluator may clear it,
+ * so it counts once a check after the monitor's last change has seen it. Never for http:// targets. Two days
+ * back at most: without a match (a new target that has no certificate) the query would read the whole history.
+ */
+async function tlsView(
+  deps: Deps, m: MonitorRow, s: { tls_not_after: Date | null; tls_issuer: string | null } | null,
+): Promise<TlsView | null> {
+  if (!s?.tls_not_after || /^http:/i.test(m.target ?? "")) return null;
+  const seen = await deps.prisma.$queryRaw<unknown[]>`
+    SELECT 1 AS seen FROM check_results
+    WHERE monitor_id = ${m.id}::uuid AND tls_not_after = ${s.tls_not_after.toISOString()}::timestamptz
+      AND scheduled_at > greatest(${m.updated_at.toISOString()}::timestamptz, now() - interval '2 days')
+    ORDER BY scheduled_at DESC LIMIT 1`;
+  return seen.length ? { notAfter: s.tls_not_after.toISOString(), issuer: s.tls_issuer } : null;
 }
 
 /** DATABASE 5.6, dashboard query (plus type, target and paused_at for the list). */
@@ -154,6 +171,7 @@ export async function createMonitor(deps: Deps, user: User, input: CreateMonitor
         quorum: input.quorum,
         failure_threshold: input.failureThreshold,
         recovery_threshold: input.recoveryThreshold,
+        tls_warn_days: input.tlsWarnDays,
         tags: input.tags,
       },
       select: MONITOR_COLUMNS,
@@ -161,14 +179,14 @@ export async function createMonitor(deps: Deps, user: User, input: CreateMonitor
   });
   await publishMonitorEvent(deps, row.id, MonitorEvent_Op.CREATED);
   // The same shape as getMonitor: a new monitor has no state and no results yet.
-  return { ...monitorView(deps.config.encKeys, row as MonitorRow), state: null, latest: [] };
+  return { ...monitorView(deps.config.encKeys, row as MonitorRow), state: null, tls: null, latest: [] };
 }
 
 /** The config, its state, and the newest result per region from the last 24 h (the phase waterfall). */
 export async function getMonitor(deps: Deps, userId: string, id: string) {
   const row = await loadOwned(deps, userId, id);
-  const [state, latest] = await Promise.all([
-    loadState(deps, id),
+  const [{ state, tls }, latest] = await Promise.all([
+    loadState(deps, row),
     deps.prisma.$queryRaw<Record<string, unknown>[]>`
       SELECT DISTINCT ON (region)
              region, scheduled_at, started_at, received_at, source::text AS source, ok, status_code, error_class,
@@ -181,6 +199,7 @@ export async function getMonitor(deps: Deps, userId: string, id: string) {
   return {
     ...monitorView(deps.config.encKeys, row),
     state,
+    tls,
     latest: latest.map((r) => ({
       region: r.region, scheduledAt: r.scheduled_at, startedAt: r.started_at, receivedAt: r.received_at,
       source: r.source, ok: r.ok, statusCode: r.status_code, errorClass: r.error_class, errorDetail: r.error_detail,
@@ -224,6 +243,7 @@ export async function updateMonitor(deps: Deps, user: User, id: string, patch: U
     ...(patch.recoveryThreshold !== undefined && { recovery_threshold: patch.recoveryThreshold }),
     ...(patch.followRedirects !== undefined && { follow_redirects: patch.followRedirects }),
     ...(patch.maxLatencyMs !== undefined && { max_latency_ms: patch.maxLatencyMs }),
+    ...(patch.tlsWarnDays !== undefined && { tls_warn_days: patch.tlsWarnDays }),
     ...(patch.tags !== undefined && { tags: patch.tags }),
   };
   if (Object.keys(data).length > 0) {

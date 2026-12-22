@@ -58,6 +58,7 @@ const fields = {
   followRedirects: z.boolean(),
   // At most the longest timeout: a slower check times out first, and the column is int4.
   maxLatencyMs: z.number().int().positive().max(30000).nullable(),
+  tlsWarnDays: z.number().int().min(1).max(90),
   tags: z.array(z.string().min(1).max(32)).max(20),
 };
 
@@ -106,6 +107,7 @@ export const createMonitorSchema = z
     recoveryThreshold: fields.recoveryThreshold.default(2),
     followRedirects: fields.followRedirects.default(false),
     maxLatencyMs: fields.maxLatencyMs.default(null),
+    tlsWarnDays: fields.tlsWarnDays.default(14),
     tags: fields.tags.default([]),
   })
   .strict()
@@ -131,6 +133,7 @@ export const updateMonitorSchema = z
     recoveryThreshold: fields.recoveryThreshold,
     followRedirects: fields.followRedirects,
     maxLatencyMs: fields.maxLatencyMs,
+    tlsWarnDays: fields.tlsWarnDays,
     tags: fields.tags,
   })
   .partial()

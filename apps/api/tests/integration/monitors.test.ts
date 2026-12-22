@@ -373,4 +373,70 @@ describeDb("monitors", () => {
     ]);
     expect((await get("/checks?minutes=5")).body.checks).toEqual([]);
   });
+
+  it("tlsWarnDays is saved, returned and announced", async () => {
+    const s = await member();
+    const made = await create(s);
+    expect(made.body.monitor).toMatchObject({ tlsWarnDays: 14, tls: null });
+    expect((await create(s, { tlsWarnDays: 30 })).body.monitor.tlsWarnDays).toBe(30);
+    expect((await create(s, { tlsWarnDays: 91 })).status).toBe(400);
+
+    const id = made.body.monitor.id as string;
+    const sub = new Redis(env.redisUrl!);
+    const ops: MonitorEvent_Op[] = [];
+    sub.on("message", (_ch, msg) => {
+      const e = fromJsonString(MonitorEventSchema, msg);
+      if (e.monitorId === id) ops.push(e.op);
+    });
+    await sub.subscribe(MONITOR_EVENTS_CHANNEL);
+    try {
+      const url = `/api/v2/monitors/${id}`;
+      const res = await s.c.patch(url).set("Cookie", s.cookie).send({ tlsWarnDays: 7 });
+      expect(res.status).toBe(200);
+      expect(res.body.monitor).toMatchObject({ tlsWarnDays: 7, configVersion: 2 });
+      expect((await s.c.patch(url).set("Cookie", s.cookie).send({ tlsWarnDays: 0 })).status).toBe(400);
+      await vi.waitFor(() => expect(ops).toEqual([MonitorEvent_Op.UPDATED]));
+    } finally {
+      sub.disconnect();
+    }
+    const { rows } = await ownerDb().query("SELECT tls_warn_days FROM monitors WHERE id = $1", [id]);
+    expect(rows[0].tls_warn_days).toBe(7);
+  });
+
+  it("the monitor shows its certificate", async () => {
+    const s = await member();
+    const id = (await create(s)).body.monitor.id as string;
+    const url = `/api/v2/monitors/${id}`;
+    const tls = async () => (await s.c.get(url).set("Cookie", s.cookie)).body.monitor.tls;
+    const OLD = "2027-01-05T10:12:00.000Z";
+    const NEW = "2027-03-01T08:00:00.000Z";
+    /** A check that started just now, after the monitor's last change. */
+    const check = (notAfter: string | null) =>
+      ownerDb().query(
+        `INSERT INTO check_results (scheduled_at, monitor_id, region, source, probe_id, started_at, received_at, ok, error_class, tls_not_after)
+         VALUES (clock_timestamp(), $1, 'fra', 'PROBE', 'aws:test', now(), now(), $2, $3, $4)`,
+        [id, notAfter != null, notAfter == null ? "CONNECT_TIMEOUT" : null, notAfter]);
+
+    expect(await tls()).toBeNull();
+    await ownerDb().query("INSERT INTO monitor_state (monitor_id, verdict, tls_not_after, tls_issuer) VALUES ($1, 'UP', $2, 'R11')", [id, OLD]);
+    await check(OLD);
+    expect(await tls()).toEqual({ notAfter: OLD, issuer: "R11" });
+    await check(null); // an outage doesn't hide it
+    expect(await tls()).toEqual({ notAfter: OLD, issuer: "R11" });
+
+    // Another host: the stored certificate is the old host's until a check sees the new one.
+    const moved = await s.c.patch(url).set("Cookie", s.cookie).send({ target: "https://other.example.com/" });
+    expect(moved.status).toBe(200);
+    expect(moved.body.monitor.tls).toBeNull();
+    await check(null);
+    expect(await tls()).toBeNull();
+    await ownerDb().query("UPDATE monitor_state SET tls_not_after = $2, tls_issuer = NULL WHERE monitor_id = $1", [id, NEW]);
+    await check(NEW);
+    expect(await tls()).toEqual({ notAfter: NEW, issuer: null });
+
+    // http:// has no certificate, even with an old value stored and seen.
+    await s.c.patch(url).set("Cookie", s.cookie).send({ target: "http://example.com/" });
+    await check(NEW);
+    expect(await tls()).toBeNull();
+  });
 });

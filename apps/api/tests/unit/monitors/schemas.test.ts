@@ -10,9 +10,17 @@ describe("createMonitorSchema", () => {
     expect(m).toMatchObject({
       method: "GET", body: null, headers: {}, expectStatus: [[200, 399]], keyword: null, keywordMode: null,
       timeoutMs: 10000, intervalS: 60, quorum: null, failureThreshold: 2, recoveryThreshold: 2,
-      followRedirects: false, maxLatencyMs: null, tags: [],
+      followRedirects: false, maxLatencyMs: null, tlsWarnDays: 14, tags: [],
     });
     expect(m.regions).toBeUndefined();
+  });
+
+  it("tlsWarnDays is 1 to 90 whole days", () => {
+    for (const [n, want] of [[1, true], [90, true], [0, false], [91, false], [1.5, false], ["14", false], [null, false]] as const) {
+      expect(ok({ tlsWarnDays: n }), String(n)).toBe(want);
+      expect(updateMonitorSchema.safeParse({ tlsWarnDays: n }).success, String(n)).toBe(want);
+    }
+    expect(updateMonitorSchema.parse({ name: "x" })).toEqual({ name: "x" }); // no default on update
   });
 
   it("type", () => {

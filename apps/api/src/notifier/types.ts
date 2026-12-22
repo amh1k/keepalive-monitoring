@@ -7,8 +7,9 @@ export type OutboxRow = {
   userId: string;
   /** Null for account confirmation mail, which has no channel. */
   channelId: string | null;
+  /** Null for tests, account mail and monitor notices. */
   incidentId: string | null;
-  eventType: "DOWN" | "RECOVERED" | "TEST";
+  eventType: "DOWN" | "RECOVERED" | "TEST" | "CERT_EXPIRY" | "REGRESSION";
   payload: unknown;
   traceparent: string | null;
   status: string;

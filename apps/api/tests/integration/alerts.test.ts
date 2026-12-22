@@ -92,4 +92,25 @@ describeDb("alerts", () => {
     expect(at).toHaveLength(3);
     expect([...at].sort((a, b) => b - a)).toEqual(at);
   });
+
+  it("a failed certificate warning is shown, retried and in the delivery log", async () => {
+    const s = await signUp(t.app, "al");
+    const ch = await channel(s);
+    const { rows: [{ id }] } = await ownerDb().query(
+      `INSERT INTO outbox (idempotency_key, user_id, channel_id, event_type, payload, status, attempts, last_error, next_attempt_at)
+       VALUES ('cert:' || gen_random_uuid(), $1, $2, 'CERT_EXPIRY', '{}', 'FAILED', 8, 'HTTP 404', now() + interval '1 hour') RETURNING id`,
+      [s.id, ch]);
+    await ownerDb().query(
+      `INSERT INTO alert_deliveries (outbox_id, idempotency_key, user_id, channel_id, attempt, delivered, http_status, error)
+       SELECT id, idempotency_key, user_id, channel_id, 8, false, 404, 'HTTP 404' FROM outbox WHERE id = $1`, [id]);
+
+    const get = await s.c.get(`/api/v2/alerts/${id}`).set("Cookie", s.cookie);
+    expect(get.status).toBe(200);
+    expect(get.body.alert).toMatchObject({ id, channelId: ch, event: "CERT_EXPIRY", status: "FAILED", lastError: "HTTP 404" });
+    const log = await s.c.get(`/api/v2/channels/${ch}/deliveries`).set("Cookie", s.cookie);
+    expect(log.body.deliveries).toMatchObject([{ outboxId: id, attempt: 8, delivered: false, httpStatus: 404, error: "HTTP 404" }]);
+    const retried = await s.c.post(`/api/v2/alerts/${id}/retry`).set("Cookie", s.cookie);
+    expect(retried.status).toBe(200);
+    expect(retried.body.alert).toMatchObject({ event: "CERT_EXPIRY", status: "PENDING", attempts: 0, lastError: null });
+  });
 });

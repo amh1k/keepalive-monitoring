@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createRedis } from "../../../src/lib/redis.js";
 import { emailDayKey } from "../../../src/lib/rediskeys.js";
-import { createSenders, renderEmail } from "../../../src/notifier/senders/index.js";
-import { channel, config, named, type Receiver, receiver, row, signal } from "./receivers.js";
+import { createSenders, renderEmail, renderEmailNotice } from "../../../src/notifier/senders/index.js";
+import { certNotice, channel, config, MONITOR_URL, named, type Receiver, receiver, row, signal } from "./receivers.js";
 
 const open: Receiver[] = [];
 afterEach(async () => {
@@ -200,5 +200,30 @@ describe("email", () => {
       const send = await setup({}, true);
       for (let i = 0; i < 21; i++) expect((await send("reset_password", i)).kind).toBe("delivered");
     });
+  });
+
+  it("renders a certificate warning", async () => {
+    const m = renderEmailNotice(certNotice(), MONITOR_URL);
+    expect(m.subject).toBe("Certificate expires in 14 days · Shop");
+    for (const part of [m.text, m.html]) {
+      expect(part).toContain("5 January 2027 at 10:12 UTC");
+      expect(part).toContain("Issued by: R11");
+      expect(part).toContain("Open monitor");
+      expect(part).toContain(MONITOR_URL);
+      expect(part).not.toMatch(/\/ack\/|acknowledge|incident/i);
+    }
+    const evil = renderEmailNotice(certNotice({ name: "<img src=x>\r\nBcc: a@b.c", issuer: "<script>\"R11\"" }), MONITOR_URL);
+    expect(evil.subject).toBe("Certificate expires in 14 days · <img src=x> Bcc: a@b.c");
+    expect(evil.html).toContain("&lt;img src=x&gt;");
+    expect(evil.html).toContain("&lt;script&gt;&quot;R11&quot;");
+    expect(evil.html).not.toMatch(/<img|<script/);
+
+    const r = await receiver((_q, res) => res.writeHead(200).end("{}"));
+    open.push(r);
+    const s = createSenders(config({ KA_RESEND_API_KEY: "k", KA_RESEND_API_URL: r.url }), counter());
+    const rw = row("CERT_EXPIRY");
+    expect((await s.EMAIL.send(rw, channel("EMAIL", { to: "a@example.com" }), signal())).kind).toBe("delivered");
+    expect(JSON.parse(r.seen[0]!.body)).toMatchObject({ to: ["a@example.com"], ...m });
+    expect(r.seen[0]!.headers["idempotency-key"]).toBe(rw.idempotencyKey);
   });
 });

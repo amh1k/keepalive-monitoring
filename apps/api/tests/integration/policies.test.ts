@@ -67,4 +67,19 @@ describeDb("policies", () => {
     const { rows } = await ownerDb().query("SELECT events::text[] AS events FROM notification_policies WHERE monitor_id = $1", [m]);
     expect(rows).toEqual([{ events: ["DOWN", "RECOVERED", "CERT_EXPIRY"] }]);
   });
+
+  it("policies accept CERT_EXPIRY", async () => {
+    const s = await signUp(t.app, "polc");
+    const [a, m] = [await channel(s, "A"), await monitor(s.id)];
+    const url = `/api/v2/monitors/${m}/policies`;
+    const put = (events: string[]) => s.c.put(url).set("Cookie", s.cookie).send({ policies: [{ channelId: a, events }] });
+
+    const saved = await put(["CERT_EXPIRY"]);
+    expect(saved.status).toBe(200);
+    expect(saved.body.policies).toEqual([{ channelId: a, events: ["CERT_EXPIRY"] }]);
+    expect((await put(["CERT_EXPIRED"])).status).toBe(400);
+    expect((await put(["CERT_EXPIRY", "CERT_EXPIRY"])).status).toBe(400);
+    const read = await s.c.get(url).set("Cookie", s.cookie);
+    expect(read.body.policies).toEqual([{ channelId: a, events: ["CERT_EXPIRY"] }]);
+  });
 });

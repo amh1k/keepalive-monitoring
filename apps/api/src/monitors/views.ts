@@ -6,11 +6,13 @@ export type MonitorRow = {
   headers_enc: Uint8Array | null; enc_key_id: number | null; body: string | null; expect_status: unknown;
   keyword: string | null; keyword_mode: string | null; follow_redirects: boolean; max_latency_ms: number | null;
   timeout_ms: number; interval_s: number; regions: string[]; quorum: number | null;
-  failure_threshold: number; recovery_threshold: number; tags: string[]; config_version: number;
+  failure_threshold: number; recovery_threshold: number; tls_warn_days: number; tags: string[]; config_version: number;
   paused_at: Date | null; created_at: Date; updated_at: Date;
 };
 
 export type StateRow = { verdict: string | null; verdict_since: Date | null; region_status: unknown };
+
+export type TlsView = { notAfter: string; issuer: string | null };
 
 export function decryptHeaders(ring: KeyRing, row: Pick<MonitorRow, "headers_enc" | "enc_key_id">): Record<string, string> {
   if (!row.headers_enc || row.enc_key_id == null) return {};
@@ -43,6 +45,7 @@ export function monitorView(ring: KeyRing, m: MonitorRow) {
     quorum: m.quorum,
     failureThreshold: m.failure_threshold,
     recoveryThreshold: m.recovery_threshold,
+    tlsWarnDays: m.tls_warn_days,
     tags: m.tags,
     configVersion: m.config_version,
     pausedAt: m.paused_at,

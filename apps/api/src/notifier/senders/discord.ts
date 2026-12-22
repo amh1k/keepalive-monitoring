@@ -1,9 +1,12 @@
 // Discord webhooks (spec 4.8, D62). User text is escaped and mentions are off.
 import { isOfficialDiscordUrl } from "../../lib/channels.js";
 import type { TokenBucket } from "../limiter.js";
-import type { AlertPayload, TestPayload } from "../payload.js";
+import { monitorLink } from "../links.js";
+import type { AlertPayload, NoticePayload, TestPayload } from "../payload.js";
 import type { Sender } from "../types.js";
-import { invalidPayload, isAlert, type Links, linksFor, parsePayload, post, regionsLine, type SendContext, utc } from "./common.js";
+import {
+  invalidPayload, isAlert, isNotice, type Links, linksFor, noticeText, parsePayload, post, regionsLine, type SendContext, utc,
+} from "./common.js";
 
 export type DiscordMessage = {
   content?: string;
@@ -19,6 +22,7 @@ export type DiscordMessage = {
 
 const COLOR_DOWN = 0xff5d4d;
 const COLOR_RECOVERED = 0xf3ddaf;
+const COLOR_NOTICE = COLOR_RECOVERED;
 
 /** Escapes Discord markdown and breaks mentions with a zero-width space after "@". */
 export function escapeDiscord(s: string): string {
@@ -78,11 +82,29 @@ export function renderDiscord(
   };
 }
 
+/** A monitor notice: no incident, so no acknowledge link. */
+export function renderDiscordNotice(p: NoticePayload, monitorUrl: string): DiscordMessage {
+  const t = noticeText(p);
+  // Clipped before escaping, which at most doubles the length: Discord allows 256, 4096 and 1024 characters.
+  return {
+    allowed_mentions: { parse: [] },
+    embeds: [{
+      title: escapeDiscord(clip(t.title, 128)),
+      description: `${escapeDiscord(clip(t.summary, 1500))}\n\n[Open monitor](${monitorUrl})`,
+      color: COLOR_NOTICE,
+      url: monitorUrl,
+      fields: t.facts.map((f) => ({ name: escapeDiscord(clip(f.label, 100)), value: escapeDiscord(clip(f.value, 500)), inline: true })),
+    }],
+  };
+}
+
 export function discordSender(ctx: SendContext, demo: { url: string | null; host: string | null; bucket: TokenBucket }): Sender {
   return {
     async send(row, channel, signal) {
       const p = parsePayload(row);
       if (!p) return invalidPayload;
+      // The feed is a public channel and shows only the demo target's outages.
+      if (isNotice(p) && channel.isDemoFeed) return { kind: "skipped", reason: "not for the demo feed" };
       let url: string;
       if (channel.isDemoFeed) {
         // The trusted env URL skips the official-host rule, not the dial-time guard.
@@ -95,10 +117,12 @@ export function discordSender(ctx: SendContext, demo: { url: string | null; host
         url = channel.config.url ?? "";
         if (!isOfficialDiscordUrl(url)) return { kind: "failed", error: "not an official Discord webhook URL" };
       }
-      const msg = renderDiscord(p, channel.isDemoFeed ? null : linksFor(p, ctx), {
-        demo: channel.isDemoFeed,
-        demoHost: demo.host ?? undefined,
-      });
+      const msg = isNotice(p)
+        ? renderDiscordNotice(p, monitorLink(p.monitor.id, ctx))
+        : renderDiscord(p, channel.isDemoFeed ? null : linksFor(p, ctx), {
+            demo: channel.isDemoFeed,
+            demoHost: demo.host ?? undefined,
+          });
       const u = new URL(url);
       u.searchParams.set("wait", "true");
       return post(u.toString(), msg, ctx, signal);

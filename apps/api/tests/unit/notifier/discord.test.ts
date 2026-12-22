@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { alertLinks } from "../../../src/notifier/links.js";
-import { createSenders, renderDiscord } from "../../../src/notifier/senders/index.js";
-import { channel, config, fixture, LINK_SECRET, named, type Receiver, receiver, row, signal, WEB } from "./receivers.js";
+import { createSenders, renderDiscord, renderDiscordNotice } from "../../../src/notifier/senders/index.js";
+import { certNotice, channel, config, fixture, LINK_SECRET, MONITOR_URL, named, type Receiver, receiver, row, signal, WEB } from "./receivers.js";
 
 const open: Receiver[] = [];
 afterEach(async () => {
@@ -98,5 +98,38 @@ describe("discord", () => {
   it("TEST and verify_email payloads render", () => {
     const t = { v: 1 as const, event: "TEST" as const, kind: "test" as const, channelName: "ch" };
     expect(JSON.stringify(renderDiscord(t, null, { demo: false }))).toContain("Test from Keepalive: this channel works.");
+  });
+
+  it("renders a certificate warning", () => {
+    const e = renderDiscordNotice(certNotice(), MONITOR_URL).embeds[0]!;
+    expect(e.title).toBe("Certificate expires in 14 days · Shop");
+    expect(e.description).toContain("expires in 14 days, on 5 January 2027 at 10:12 UTC.");
+    expect(e.description).toContain(`[Open monitor](${MONITOR_URL})`);
+    expect(e.url).toBe(MONITOR_URL);
+    expect(e.fields).toEqual([
+      { name: "Expires", value: "5 January 2027 at 10:12 UTC", inline: true },
+      { name: "Issued by", value: "R11", inline: true },
+    ]);
+
+    const evil = renderDiscordNotice(certNotice({ name: "@everyone **x**", issuer: "[R11](https://evil)\n# <@&1>" }), MONITOR_URL);
+    expect(evil.allowed_mentions.parse).toEqual([]);
+    expect(evil.embeds[0]!.title).toContain("@\u200beveryone \\*\\*x\\*\\*");
+    expect(evil.embeds[0]!.fields![1]!.value).toBe("\\[R11\\]\\(https://evil\\) \\# <@\u200b&1\\>");
+    expect(JSON.stringify(evil)).not.toMatch(/@everyone|\/ack\/|incident/i);
+  });
+
+  it("a notice never reaches the public demo feed", async () => {
+    const r = await receiver();
+    open.push(r);
+    const s = createSenders(config({ KA_DEMO_DISCORD_WEBHOOK_URL: `${r.url}/demo` }), noRedis);
+    const out = await s.DISCORD.send(row("CERT_EXPIRY"), channel("DISCORD", { demo: true }, { isDemoFeed: true }), signal());
+    expect(out.kind).toBe("skipped");
+    expect(r.seen).toHaveLength(0);
+  });
+
+  it("a notice of the wrong shape fails for good", async () => {
+    const s = createSenders(config(), noRedis);
+    const out = await s.DISCORD.send(row("CERT_EXPIRY", { v: 1, event: "CERT_EXPIRY" }), channel("DISCORD", { url: "https://discord.com/api/webhooks/1/t" }), signal());
+    expect(out).toEqual({ kind: "failed", error: "invalid payload" });
   });
 });

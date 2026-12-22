@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { verifyLink } from "../../../src/lib/links.js";
 import { alertLinks } from "../../../src/notifier/links.js";
-import { renderSlack } from "../../../src/notifier/senders/index.js";
-import { LINK_SECRET, named, WEB } from "./receivers.js";
+import { renderSlack, renderSlackNotice } from "../../../src/notifier/senders/index.js";
+import { certNotice, LINK_SECRET, MONITOR_URL, named, WEB } from "./receivers.js";
 
 describe("slack", () => {
   it("slack escapes control characters", () => {
@@ -22,5 +22,27 @@ describe("slack", () => {
   it("TEST and verify_email payloads render", () => {
     const msg = renderSlack({ v: 1, event: "TEST", kind: "test", channelName: "ch" }, null);
     expect(msg.text).toBe("Test from Keepalive: this channel works.");
+  });
+
+  it("renders a certificate warning", () => {
+    const msg = renderSlackNotice(certNotice(), MONITOR_URL);
+    expect(msg.text).toContain("Certificate expires in 14 days · Shop");
+    expect(msg.blocks).toEqual([
+      { type: "header", text: { type: "plain_text", text: "Certificate expires in 14 days · Shop", emoji: false } },
+      { type: "section", text: { type: "plain_text", text: "The certificate for example.com expires in 14 days, on 5 January 2027 at 10:12 UTC.", emoji: false } },
+      { type: "context", elements: [{ type: "plain_text", text: "Expires: 5 January 2027 at 10:12 UTC · Issued by: R11", emoji: false }] },
+      { type: "actions", elements: [{ type: "button", text: { type: "plain_text", text: "Open monitor" }, url: MONITOR_URL }] },
+    ]);
+
+    const evil = renderSlackNotice(certNotice({ name: "<!channel> & co", issuer: "*R11* <https://evil|x>" }), MONITOR_URL);
+    expect(evil.text).toContain("&lt;!channel&gt; &amp; co");
+    const json = JSON.stringify(evil);
+    expect(json).toContain("*R11* &lt;https://evil|x&gt;");
+    expect(json).not.toMatch(/<|>|mrkdwn|\/ack\/|incident/i); // no mrkdwn block: the asterisks stay asterisks
+
+    // Slack refuses a header over 150 characters; a cut never leaves half an entity.
+    const long = renderSlackNotice(certNotice({ name: "&".repeat(100) }), MONITOR_URL).blocks[0] as { text: { text: string } };
+    expect(long.text.text.length).toBeLessThanOrEqual(150);
+    expect(long.text.text).toMatch(/&amp;…$/);
   });
 });

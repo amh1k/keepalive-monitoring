@@ -4,6 +4,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { parseAllowList } from "../../../src/lib/ssrf.js";
 import { loadNotifierConfig, type NotifierConfig } from "../../../src/notifier/config.js";
+import type { NoticePayload } from "../../../src/notifier/payload.js";
 import type { OutboxRow, ResolvedChannel } from "../../../src/notifier/types.js";
 
 export const LINK_SECRET = "test-link-secret-test-link-secret-0123";
@@ -48,14 +49,15 @@ export function config(over: Record<string, string> = {}, withAllow = true): Not
   });
 }
 
-export function row(event: "DOWN" | "RECOVERED" | "TEST", payload?: object, key?: string): OutboxRow {
+export function row(event: OutboxRow["eventType"], payload?: object, key?: string): OutboxRow {
   const p = payload ?? (event === "TEST"
     ? { v: 1, event: "TEST", kind: "test", channelName: "ch" }
+    : event === "CERT_EXPIRY" ? fixture("notice_payload_cert.json")
     : fixture(`alert_payload_${event === "DOWN" ? "down" : "recovered"}.json`));
   return {
     id: "0b6b8f4e-1111-4c7a-9e21-5d0f6b7a8c90",
     idempotencyKey: key ?? `inc:3f6c2a1e-8b4d-4c7a-9e21-5d0f6b7a8c90:${event}:0:c`,
-    userId: "u", channelId: "c", incidentId: event === "TEST" ? null : "3f6c2a1e-8b4d-4c7a-9e21-5d0f6b7a8c90",
+    userId: "u", channelId: "c", incidentId: event === "DOWN" || event === "RECOVERED" ? "3f6c2a1e-8b4d-4c7a-9e21-5d0f6b7a8c90" : null,
     eventType: event, payload: p, traceparent: null, status: "SENDING", attempts: 1, claimedBy: "me",
     createdAt: new Date(),
   };
@@ -71,3 +73,16 @@ export const named = (name: string, event: "DOWN" | "RECOVERED" = "DOWN") => {
   const p = fixture(`alert_payload_${event === "DOWN" ? "down" : "recovered"}.json`);
   return { ...p, monitor: { ...p.monitor, name } };
 };
+
+export const MONITOR_URL = `${WEB}/app/monitors/7a1d9c3e-2f4b-4e8a-b6c5-0d1e2f3a4b5c`;
+
+/** The shared certificate notice, with another monitor name or issuer. */
+export function certNotice(over: { name?: string; issuer?: string } = {}): NoticePayload {
+  const p = fixture("notice_payload_cert.json");
+  if (over.name) p.monitor.name = over.name;
+  if (over.issuer) {
+    p.data.issuer = over.issuer;
+    p.facts[1].value = over.issuer;
+  }
+  return p;
+}

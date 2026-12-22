@@ -5,9 +5,12 @@ import { emailDayKey, resetEmailDayKey, verifyEmailDayKey } from "../../lib/redi
 export const VERIFY_EMAIL_DAILY_CAP = 20;
 /** Password reset emails' own share, so sign-up spam can't stop resets (D78). password_changed isn't counted here. */
 export const RESET_EMAIL_DAILY_CAP = 20;
-import type { AlertPayload, TestPayload } from "../payload.js";
+import { monitorLink } from "../links.js";
+import type { AlertPayload, NoticePayload, TestPayload } from "../payload.js";
 import type { Sender } from "../types.js";
-import { invalidPayload, isAlert, type Links, linksFor, parsePayload, post, regionsLine, type SendContext, utc } from "./common.js";
+import {
+  invalidPayload, isAlert, isNotice, type Links, linksFor, noticeText, parsePayload, post, regionsLine, type SendContext, utc,
+} from "./common.js";
 
 const DAY_KEY_TTL_S = 2 * 24 * 3600;
 
@@ -29,7 +32,7 @@ const isComplete = (p: TestPayload): boolean => {
 };
 
 /** Fixed texts: nothing the person typed, or anyone could mail any address their own words from our domain (final review C2). */
-function renderNotice(p: TestPayload): Message {
+function renderAccountMail(p: TestPayload): Message {
   if (!isComplete(p)) throw new Error(`incomplete ${p.kind} payload`);
   const link = p.link ?? "";
   switch (p.kind) {
@@ -74,7 +77,7 @@ const plain = (subject: string, lines: string[]): Message => ({
 
 export function renderEmail(p: AlertPayload | TestPayload, links: Links | null): Message {
   if (!isAlert(p)) {
-    return renderNotice(p);
+    return renderAccountMail(p);
   }
   const subject = `[${p.event}] ${p.monitor.name}`.replace(/[\r\n]+/g, " ");
   const facts = p.event === "DOWN"
@@ -83,14 +86,25 @@ export function renderEmail(p: AlertPayload | TestPayload, links: Links | null):
   const linkPairs = links
     ? [["Open incident", links.incidentUrl] as const, ...(links.ackUrl ? [["Acknowledge", links.ackUrl] as const] : [])]
     : [];
-  const text = [`${p.event} · ${p.monitor.name}`, "", p.summary, "", ...facts, "", ...linkPairs.map(([t, u]) => `${t}: ${u}`)].join("\n");
+  return { subject, ...body(`${p.event} · ${p.monitor.name}`, p.summary, facts, linkPairs) };
+}
+
+/** A monitor notice: no incident, so no acknowledge link. */
+export function renderEmailNotice(p: NoticePayload, monitorUrl: string): Message {
+  const t = noticeText(p);
+  return { subject: t.title, ...body(t.title, t.summary, t.facts.map((f) => `${f.label}: ${f.value}`), [["Open monitor", monitorUrl]]) };
+}
+
+/** The text and HTML of an alert or notice; the HTML is escaped here. */
+function body(title: string, summary: string, facts: string[], links: (readonly [text: string, url: string])[]) {
+  const text = [title, "", summary, "", ...facts, "", ...links.map(([t, u]) => `${t}: ${u}`)].join("\n");
   const html = [
-    `<h2>${escapeHtml(`${p.event} · ${p.monitor.name}`)}</h2>`,
-    `<p>${escapeHtml(p.summary)}</p>`,
-    `<ul>${facts.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>`,
-    linkPairs.length ? `<p>${linkPairs.map(([t, u]) => a(u, t)).join(" · ")}</p>` : "",
+    `<h2>${escapeHtml(title)}</h2>`,
+    `<p>${escapeHtml(summary)}</p>`,
+    facts.length ? `<ul>${facts.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>` : "",
+    links.length ? `<p>${links.map(([t, u]) => a(u, t)).join(" · ")}</p>` : "",
   ].join("");
-  return { subject, text, html };
+  return { text, html };
 }
 
 /** The part of the daily cap a kind of mail has to itself, or null. */
@@ -117,13 +131,13 @@ export function emailSender(
   return {
     async send(row, channel, signal) {
       const p = parsePayload(row);
-      if (!p || (!isAlert(p) && !isComplete(p))) return invalidPayload;
+      if (!p || (p.event === "TEST" && !isComplete(p))) return invalidPayload;
       if (!cfg.resendApiKey) return { kind: "failed", error: "email not configured" };
       const to = channel.config.to;
       if (!to) return { kind: "failed", error: "invalid channel config" };
       const key = emailDayKey(ctx.now());
       try {
-        const share = isAlert(p) ? null : shareOf(p.kind);
+        const share = p.event === "TEST" ? shareOf(p.kind) : null;
         if (share) {
           const sk = share.key(ctx.now());
           const used = await redis.incr(sk);
@@ -136,7 +150,7 @@ export function emailSender(
       } catch {
         // Redis down: send anyway. Resend's own quota still bounds the day.
       }
-      const msg = renderEmail(p, linksFor(p, ctx));
+      const msg = isNotice(p) ? renderEmailNotice(p, monitorLink(p.monitor.id, ctx)) : renderEmail(p, linksFor(p, ctx));
       return post(`${cfg.resendApiUrl}/emails`, { from: cfg.emailFrom, to: [to], ...msg }, ctx, signal, {
         authorization: `Bearer ${cfg.resendApiKey}`,
         "idempotency-key": row.idempotencyKey,

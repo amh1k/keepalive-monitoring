@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSenders } from "../../../src/notifier/senders/index.js";
-import { channel, config, type Receiver, receiver, row, signal } from "./receivers.js";
+import { channel, config, fixture, type Receiver, receiver, row, signal } from "./receivers.js";
 
 const open: Receiver[] = [];
 afterEach(async () => {
@@ -37,5 +37,19 @@ describe("webhook", () => {
     const out = await s.WEBHOOK.send(row("TEST"), channel("WEBHOOK", { url: `${r.url}/hook` }, { signingSecret: secret }), signal());
     expect(out.kind).toBe("delivered");
     expect(JSON.parse(r.seen[0]!.body).payload.kind).toBe("test");
+  });
+
+  it("renders a certificate warning", async () => {
+    const r = await receiver();
+    open.push(r);
+    const s = createSenders(config(), noRedis);
+    const rw = row("CERT_EXPIRY", { ...fixture("notice_payload_cert.json"), addedLater: true });
+    const out = await s.WEBHOOK.send(rw, channel("WEBHOOK", { url: `${r.url}/hook` }, { signingSecret: secret }), signal());
+    expect(out.kind).toBe("delivered");
+    expect(r.seen[0]!.headers["x-keepalive-event"]).toBe("CERT_EXPIRY");
+    expect(JSON.parse(r.seen[0]!.body)).toEqual({
+      id: rw.id, idempotencyKey: rw.idempotencyKey, event: "CERT_EXPIRY", occurredAt: rw.createdAt.toISOString(), payload: rw.payload,
+    });
+    expect(r.seen[0]!.body).not.toContain("/ack/");
   });
 });

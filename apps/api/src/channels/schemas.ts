@@ -19,7 +19,7 @@ export const updateChannelSchema = z.strictObject({
 });
 export type UpdateChannel = z.infer<typeof updateChannelSchema>;
 
-const policyEvent = z.enum(["DOWN", "RECOVERED", "CERT_EXPIRY"]);
+export const policyEvent = z.enum(["DOWN", "RECOVERED", "CERT_EXPIRY"]);
 
 export const putPoliciesSchema = z.strictObject({
   policies: z
