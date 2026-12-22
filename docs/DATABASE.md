@@ -1498,21 +1498,25 @@ RETURNING monitor_id;
 One indexed write, then a `ka:events:heartbeat` nudge. The ping time is stored at **millisecond** precision because stream entries carry milliseconds: the evaluator's `processed_ping_at` then equals `last_ping_at` exactly, and a Redis restart republishes only pings that weren't processed. The API never writes to the stream. The **scheduler** publishes recorded pings:
 
 ```sql
-SELECT monitor_id, last_ping_at, last_ping_ok, last_run_ms
-FROM heartbeats
-WHERE last_ping_at > coalesce(published_ping_at, '-infinity');      -- heartbeats_unpublished_idx
--- for each row: XADD a HEARTBEAT_PING entry, then
-UPDATE heartbeats SET published_ping_at = $2 WHERE monitor_id = $1;
+-- the scheduler, every 2 s and after a nudge; live monitors only
+SELECT h.monitor_id, h.last_ping_at, h.last_ping_ok, h.last_run_ms
+FROM heartbeats h JOIN monitors m ON m.id = h.monitor_id
+WHERE m.paused_at IS NULL AND m.deleted_at IS NULL
+  AND h.last_ping_at > coalesce(h.published_ping_at, '-infinity')   -- heartbeats_unpublished_idx
+ORDER BY h.last_ping_at, h.monitor_id LIMIT 1000;
+-- after handing the entries to the publisher (one statement for all of them; never moves a row back):
+UPDATE heartbeats SET published_ping_at = $2
+WHERE monitor_id = $1 AND $2 > coalesce(published_ping_at, '-infinity');
 
 -- the evaluator, in the transaction that stores the ping's result:
 UPDATE heartbeats SET processed_ping_at = greatest(processed_ping_at, $2)   -- greatest() ignores NULL
 WHERE monitor_id = $1;
 
--- the scheduler, when Redis's run_id changes (Redis restarted and may have lost the last ~1 s):
+-- the scheduler, on taking the lead and on every 5-minute re-sync (D103):
 UPDATE heartbeats SET published_ping_at = processed_ping_at
-WHERE published_ping_at > coalesce(processed_ping_at, '-infinity');   -- republished by the next poll
+WHERE published_ping_at > coalesce(processed_ping_at, '-infinity') AND published_ping_at < now() - INTERVAL '2 minutes';
 ```
-If Redis rejects the append, `published_ping_at` isn't updated and the next poll (every 2 s) retries. If Redis accepted it but then lost it in a crash, the `run_id` check rewinds `published_ping_at` and the ping is published again; a duplicate hits the `check_results` unique key. A ping stored in Postgres always reaches the evaluator, which writes the history.
+`published_ping_at` only means that the leader handed the ping to its publisher. If the leader dies first, or Redis loses the entry, the ping stays unconfirmed and the rewind publishes it again. A duplicate hits the `check_results` unique key.
 
 ---
 
