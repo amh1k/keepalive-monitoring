@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { features } from "../../src/features";
 import { BotRequest } from "../../src/landing/BotRequest";
 import { CertCountdown } from "../../src/landing/CertCountdown";
 import { Hero } from "../../src/landing/HeroRound";
@@ -34,6 +35,8 @@ function everythingVisible() {
 /** Lays every element out `px` wide: the tape fits one column per 13 px without a stylesheet. */
 const laidOut = (px: number) =>
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: px } as DOMRect);
+
+const WARNS = "Keepalive warns you 14 days before a certificate expires, and again at 3 days and 1 day.";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.unstubAllGlobals());
@@ -72,7 +75,15 @@ describe("exhibits show their still frame off screen", () => {
     expect(screen.getByText(/96 ms from start to finish/)).toBeInTheDocument();
   });
 
-  it("certificate: the warning is marked as coming soon", () => {
+  it("the landing page describes the warning", () => {
+    const { container } = inMotion(<CertCountdown />);
+    expect(container.querySelector("[data-days]")).toHaveTextContent("12");
+    expect(container.querySelector("[data-msg]")).toHaveTextContent(WARNS);
+    expect(container).not.toHaveTextContent(/coming soon|for now/i);
+  });
+
+  it("certificate, switched off: the warning is marked as coming soon", () => {
+    vi.spyOn(features, "certificates", "get").mockReturnValue(false);
     const { container } = inMotion(<CertCountdown />);
     expect(container.querySelector("[data-days]")).toHaveTextContent("12");
     expect(container.querySelector("[data-soon]")).toHaveTextContent("Coming soon");
@@ -121,7 +132,11 @@ describe("motion", () => {
     expect(seen).toEqual(new Set([0, 1]));
   });
 
-  it("certificate: no moment of the loop says the warning works today", () => {
+  it.each([
+    { on: true, says: /^Keepalive warns you 14 days/, texts: 2 },
+    { on: false, says: /^Coming soon: /, texts: 3 },
+  ])("certificate: every moment of the loop is true with the switch on: $on", ({ on, says, texts }) => {
+    vi.spyOn(features, "certificates", "get").mockReturnValue(on);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     everythingVisible();
     const { container } = inMotion(<CertCountdown />);
@@ -130,8 +145,8 @@ describe("motion", () => {
       said.add(container.querySelector("[data-msg]")?.textContent ?? "");
       act(() => void vi.advanceTimersByTime(55));
     }
-    expect(said.size).toBeGreaterThanOrEqual(3);
-    for (const text of said) if (/warn|flag|alert/i.test(text)) expect(text).toMatch(/^Coming soon: /);
+    expect(said.size).toBeGreaterThanOrEqual(texts);
+    for (const text of said) if (/warn|flag|alert/i.test(text)) expect(text).toMatch(says);
   });
 
   it("runs on screen, and pausing shows the still frame", () => {

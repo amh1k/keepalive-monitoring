@@ -17,6 +17,7 @@ import type { CheckPoint, MonitorDetail, MonitorSummary, VerdictName } from "../
 import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import app from "../components/app.module.css";
+import { CertificateLine } from "../components/CertificateLine";
 import parts from "../components/components.module.css";
 import { Loading, LoadError } from "../components/LoadState";
 import { PolicyPicker } from "../components/PolicyPicker";
@@ -31,6 +32,7 @@ import { useFit, useRoundTimeline } from "../components/useRoundTimeline";
 import { VerdictAnnouncer } from "../components/VerdictAnnouncer";
 import { usePreviousVerdict, VERDICT, VerdictBadge } from "../components/VerdictBadge";
 import { utcWhen } from "../components/when";
+import { features } from "../features";
 import type { LiveUpdate } from "../gen/keepalive/v1/events_pb";
 import ex from "../landing/exhibit.module.css";
 import { cx, useMotion } from "../landing/motion";
@@ -56,6 +58,7 @@ function Header({ m, children }: { m: MonitorDetail; children: ReactNode }) {
         <a href={m.target} className={styles.target} rel="noreferrer noopener" target="_blank">
           {m.target}
         </a>
+        {features.certificates && <CertificateLine m={m} />}
       </div>
       <div className={styles.verdict}>
         {m.pausedAt ? <span className={styles.paused}>Paused</span> : <VerdictBadge verdict={verdict} />}

@@ -62,6 +62,8 @@ export type MonitorConfig = {
   quorum: number | null;
   failureThreshold: number;
   recoveryThreshold: number;
+  /** Days before expiry of the first certificate warning. An older API leaves it out. */
+  tlsWarnDays?: number;
   tags: string[];
   configVersion: number;
   pausedAt: string | null;
@@ -69,7 +71,10 @@ export type MonitorConfig = {
   updatedAt: string;
 };
 
-export type MonitorDetail = MonitorConfig & { state: MonitorState; latest: LatestResult[] };
+/** The certificate the last checks saw: null for http:// targets and until a check has seen one. */
+export type MonitorTls = { notAfter: string; issuer: string | null };
+
+export type MonitorDetail = MonitorConfig & { state: MonitorState; latest: LatestResult[]; tls?: MonitorTls | null };
 
 export type CheckPoint = {
   scheduledAt: string;
@@ -140,6 +145,7 @@ export type CreateMonitorInput = {
   recoveryThreshold?: number;
   followRedirects?: boolean;
   maxLatencyMs?: number | null;
+  tlsWarnDays?: number;
   tags?: string[];
 };
 
@@ -207,7 +213,7 @@ export type CreateChannelInput =
 export type Alert = {
   id: string;
   channelId: string;
-  event: "DOWN" | "RECOVERED" | "TEST";
+  event: "DOWN" | "RECOVERED" | "TEST" | "CERT_EXPIRY" | "REGRESSION";
   status: AlertStatus;
   attempts: number;
   lastError: string | null;
@@ -226,7 +232,7 @@ export type Delivery = {
   at: string;
 };
 
-export type PolicyEvent = "DOWN" | "RECOVERED";
+export type PolicyEvent = "DOWN" | "RECOVERED" | "CERT_EXPIRY";
 export type Policy = { channelId: string; events: PolicyEvent[] };
 
 /* ---------- M4: the guest demo (apps/api/src/demo/views.ts) ---------- */

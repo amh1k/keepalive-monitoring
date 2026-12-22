@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { features } from "../features";
 import ex from "./exhibit.module.css";
 import { cx, makeClock, useExhibitMotion, type ExhibitMotion } from "./motion";
 import s from "./CertCountdown.module.css";
@@ -7,11 +8,12 @@ const DAYS = 90;
 const WARN = 14;
 const STILL_DAYS = 12;
 const SOON = `Coming soon: a warning ${WARN} days before a certificate expires.`;
+const WARNS = `Keepalive warns you ${WARN} days before a certificate expires, and again at 3 days and 1 day.`;
 const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 
 /**
- * A certificate's 90 days ticking down, turning red for the last 14, then renewed. Keepalive does not warn
- * about expiry yet, so the exhibit says "Coming soon" at every moment, and what happens today.
+ * A certificate's 90 days ticking down, turning red for the last 14, then renewed. While the warning is
+ * switched off, the exhibit says "Coming soon" at every moment, and what happens today.
  */
 export function CertCountdown() {
   const ref = useRef<HTMLDivElement>(null);
@@ -20,9 +22,11 @@ export function CertCountdown() {
     <div className={ex.ex} ref={ref}>
       <div className={ex.head}>
         <span className={ex.title}>Certificate expiry warning</span>
-        <span className={s.soon} data-soon>
-          Coming soon
-        </span>
+        {!features.certificates && (
+          <span className={s.soon} data-soon>
+            Coming soon
+          </span>
+        )}
       </div>
       <div className={ex.body}>
         <div className={s.top}>
@@ -40,9 +44,11 @@ export function CertCountdown() {
         </div>
         <p className={s.msg} data-msg>
           <i className={cx(ex.cell, ex.none)} />
-          <span>{SOON}</span>
+          <span>{features.certificates ? WARNS : SOON}</span>
         </p>
-        <p className={s.today}>For now, an expired certificate fails the check and is shown as the incident's cause.</p>
+        <p className={s.today}>
+          {features.certificates ? "An" : "For now, an"} expired certificate fails the check and is shown as the incident's cause.
+        </p>
       </div>
     </div>
   );
@@ -66,9 +72,11 @@ function createCertMotion(root: HTMLElement): ExhibitMotion {
     mark.className = cx(ex.cell, renewed ? ex.ok : hot ? ex.fail : ex.none);
     text.textContent = renewed
       ? "Renewed. The countdown starts again."
-      : hot
-        ? `Coming soon: a warning once ${WARN} days are left.`
-        : SOON;
+      : features.certificates
+        ? WARNS
+        : hot
+          ? `Coming soon: a warning once ${WARN} days are left.`
+          : SOON;
   }
 
   function step(d: number) {

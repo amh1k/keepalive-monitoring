@@ -2,6 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { features } from "../../src/features";
 import { FakeEventSource } from "../fakeEventSource";
 import { channel, CID, CID2, detail, isoAt, MID, regions, summary, T } from "../fixtures";
 import { renderApp } from "../render";
@@ -43,7 +44,52 @@ describe("policies", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  const open = async (events: string[]) => {
+    stub(member);
+    server.use(http.get(url(`/api/v2/monitors/${MID}/policies`), () => HttpResponse.json({ policies: [{ channelId: CID2, events }] })));
+    renderApp(`/app/monitors/${MID}`);
+    const section = await screen.findByRole("region", { name: "Alerts for Shop" });
+    const row = (id: string) => within(within(section).getByTestId(`policy-${id}`));
+    await within(section).findByTestId(`policy-${CID2}`);
+    const click = (id: string, name: string) => userEvent.click(row(id).getByRole("checkbox", { name }));
+    const save = () => userEvent.click(within(section).getByRole("button", { name: "Save alerts" }));
+    return { row, click, save };
+  };
+
+  it("the certificate switch is saved", async () => {
+    const { row, click, save } = await open(["DOWN"]);
+    await waitFor(() => expect(row(CID2).getByRole("checkbox", { name: "When it goes down" })).toBeChecked());
+    expect(row(CID2).getByRole("checkbox", { name: "Certificate expiring" })).not.toBeChecked();
+    await click(CID2, "Certificate expiring");
+    await save();
+    await waitFor(() => expect(puts).toEqual([{ policies: [{ channelId: CID2, events: ["DOWN", "CERT_EXPIRY"] }] }]));
+  });
+
+  it("a new policy starts with every event on", async () => {
+    const { row, click, save } = await open([]);
+    await click(CID, "When it goes down");
+    for (const box of row(CID).getAllByRole("checkbox")) expect(box).toBeChecked();
+    await click(CID, "When it is back");
+    await save();
+    await waitFor(() => expect(puts).toEqual([{ policies: [{ channelId: CID, events: ["DOWN", "CERT_EXPIRY"] }] }]));
+  });
+
+  it("a hidden certificate setting survives a change", async () => {
+    vi.spyOn(features, "certificates", "get").mockReturnValue(false);
+    const { row, click, save } = await open(["DOWN", "RECOVERED", "CERT_EXPIRY"]);
+    await waitFor(() => expect(row(CID2).getByRole("checkbox", { name: "When it is back" })).toBeChecked());
+    expect(row(CID2).queryByRole("checkbox", { name: "Certificate expiring" })).toBeNull();
+    await click(CID2, "When it is back");
+    await save();
+    await waitFor(() => expect(puts).toEqual([{ policies: [{ channelId: CID2, events: ["DOWN", "CERT_EXPIRY"] }] }]));
+    await waitFor(() => expect(screen.getByText("Saved.")).toBeInTheDocument());
+    await click(CID2, "When it goes down");
+    await save();
+    await waitFor(() => expect(puts[1]).toEqual({ policies: [] }));
+  });
+
   it("policy picker saves the set", async () => {
+    vi.spyOn(features, "certificates", "get").mockReturnValue(false);
     stub(member);
     renderApp(`/app/monitors/${MID}`);
     await screen.findByRole("heading", { name: "Shop" });

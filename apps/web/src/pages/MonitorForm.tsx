@@ -8,6 +8,7 @@ import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import s from "../components/app.module.css";
 import { LoadError, Loading } from "../components/LoadState";
+import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import { useCityName } from "../components/regions";
@@ -31,12 +32,13 @@ type Values = {
   body: string;
   followRedirects: boolean;
   maxLatencyMs: string;
+  tlsWarnDays: string;
   quorum: string;
 };
 
 const FIELDS = new Set<string>([
   "name", "target", "type", "keyword", "keywordMode", "intervalS", "regions", "method", "expectStatus",
-  "timeoutMs", "headers", "body", "followRedirects", "maxLatencyMs", "quorum",
+  "timeoutMs", "headers", "body", "followRedirects", "maxLatencyMs", "tlsWarnDays", "quorum",
 ]);
 
 const DEFAULTS: Values = {
@@ -54,6 +56,7 @@ const DEFAULTS: Values = {
   body: "",
   followRedirects: false,
   maxLatencyMs: "",
+  tlsWarnDays: "14",
   quorum: "",
 };
 
@@ -75,6 +78,7 @@ function valuesFrom(m: MonitorDetail): Values {
     body: m.body ?? "",
     followRedirects: m.followRedirects,
     maxLatencyMs: m.maxLatencyMs == null ? "" : String(m.maxLatencyMs),
+    tlsWarnDays: String(m.tlsWarnDays ?? DEFAULTS.tlsWarnDays),
     quorum: m.quorum == null ? "" : String(m.quorum),
   };
 }
@@ -181,6 +185,7 @@ function MonitorFields(props: FieldsProps) {
   const type = watch("type");
   const method = watch("method");
   const address = watch("target");
+  const hasCertificate = (target: string) => features.certificates && /^\s*https:/i.test(target);
 
   const submit = handleSubmit(async (v) => {
     const reject = (name: FieldPath<Values>, message: string) => {
@@ -216,6 +221,8 @@ function MonitorFields(props: FieldsProps) {
     };
     // Headers are write-only: on edit they are sent only when the user replaces them.
     if (replaceHeaders) input.headers = headers;
+    // Left out while the field is hidden: the API then keeps what is set.
+    if (hasCertificate(v.target)) input.tlsWarnDays = Number(v.tlsWarnDays);
 
     try {
       if (editing) {
@@ -417,6 +424,25 @@ function MonitorFields(props: FieldsProps) {
                 {err("quorum")}
               </div>
             </div>
+            {hasCertificate(address) && (
+              <div className={s.field}>
+                <label htmlFor={`${uid}-tlsWarnDays`}>Warn me this many days before</label>
+                <input
+                  className={s.input}
+                  type="number"
+                  min={1}
+                  max={90}
+                  {...field("tlsWarnDays", true)}
+                  {...register("tlsWarnDays", {
+                    required: "Use 1 to 90",
+                    ...range(1, 90),
+                    validate: (v) => Number.isInteger(Number(v)) || "Use a whole number",
+                  })}
+                />
+                {help("tlsWarnDays", "The first warning is sent this many days before the certificate expires. 1 to 90.")}
+                {err("tlsWarnDays")}
+              </div>
+            )}
             <div className={s.field}>
               {editing && !replaceHeaders ? (
                 <>

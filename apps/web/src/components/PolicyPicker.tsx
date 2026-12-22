@@ -2,17 +2,18 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { useChannels, usePolicies, useSavePolicies } from "../api/queries";
 import type { PolicyEvent } from "../api/types";
+import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import s from "./app.module.css";
 import styles from "./components.module.css";
 import { Loading, LoadError } from "./LoadState";
 
-const EVENTS: PolicyEvent[] = ["DOWN", "RECOVERED"];
-const WHEN: Record<PolicyEvent, string> = { DOWN: "When it goes down", RECOVERED: "When it is back" };
+const EVENTS: PolicyEvent[] = ["DOWN", "RECOVERED", "CERT_EXPIRY"];
+const WHEN: Record<PolicyEvent, string> = { DOWN: "When it goes down", RECOVERED: "When it is back", CERT_EXPIRY: "Certificate expiring" };
 const TYPE: Record<string, string> = { WEBHOOK: "Webhook", DISCORD: "Discord", SLACK: "Slack", EMAIL: "Email" };
 
-/** The monitor page's "Alerts" section: one row per channel, two switches, saved as one set. */
+/** The monitor page's "Alerts" section: one row per channel, a switch per event, saved as one set. */
 export function PolicyPicker({ monitorId, monitorName }: { monitorId: string; monitorName: string }) {
   const channels = useChannels();
   const policies = usePolicies(monitorId);
@@ -20,6 +21,7 @@ export function PolicyPicker({ monitorId, monitorName }: { monitorId: string; mo
   const [picked, setPicked] = useState<Record<string, PolicyEvent[]>>({});
   const [saved, setSaved] = useState(false);
 
+  const shown = EVENTS.filter((e) => e !== "CERT_EXPIRY" || features.certificates);
   const list = useMemo(() => (channels.data ?? []).filter((c) => !c.isDemoFeed), [channels.data]);
 
   useEffect(() => {
@@ -29,9 +31,13 @@ export function PolicyPicker({ monitorId, monitorName }: { monitorId: string; mo
   const toggle = (channelId: string, ev: PolicyEvent) => {
     setSaved(false);
     setPicked((cur) => {
+      // The first tick on a channel without a policy turns everything on.
+      if (!cur[channelId] && features.certificates) return { ...cur, [channelId]: EVENTS };
       const has = cur[channelId] ?? [];
       const next = has.includes(ev) ? has.filter((e) => e !== ev) : [...has, ev];
-      return { ...cur, [channelId]: EVENTS.filter((e) => next.includes(e)) };
+      // A hidden event is kept, but it can't be all that is left: nobody could see or remove it.
+      const seen = shown.some((e) => next.includes(e));
+      return { ...cur, [channelId]: seen ? EVENTS.filter((e) => next.includes(e)) : [] };
     });
   };
 
@@ -76,7 +82,7 @@ export function PolicyPicker({ monitorId, monitorName }: { monitorId: string; mo
               {!c.verified && <span>Not confirmed yet</span>}
             </div>
             <div className={styles.picks}>
-              {EVENTS.map((ev) => (
+              {shown.map((ev) => (
                 <label key={ev} className={cx(s.tog, styles.pick, ev === "DOWN" && s.dn)}>
                   <input type="checkbox" checked={(picked[c.id] ?? []).includes(ev)} onChange={() => toggle(c.id, ev)} />
                   <span>{WHEN[ev]}</span>
