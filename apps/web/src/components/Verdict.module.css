@@ -1,0 +1,63 @@
+/* The verdict word. Size comes from the parent; Degraded is hatched, so it never depends on colour alone. */
+.word {
+  display: inline-block;
+  font-family: var(--display);
+  font-weight: var(--display-weight);
+  letter-spacing: var(--display-track);
+  line-height: 1.15;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.word[data-verdict="UP"] {
+  color: var(--day);
+}
+
+.word[data-verdict="DOWN"] {
+  color: var(--alert);
+}
+
+.word[data-verdict="DEGRADED"] > span > span {
+  background: repeating-linear-gradient(135deg, var(--alert) 0 3px, #ffb5a8 3px 6px);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.roll {
+  position: relative;
+  display: inline-block;
+  overflow: clip;
+  overflow-clip-margin: 0.1em;
+}
+
+.roll > span {
+  display: inline-block;
+  animation: rollIn var(--t-roll) var(--e-out);
+}
+
+.roll::before {
+  content: attr(data-was) / "";
+  position: absolute;
+  right: 0;
+  top: 0;
+  color: var(--muted);
+  opacity: 0;
+  animation: rollOut var(--t-roll) var(--e-out);
+}
+
+@keyframes rollIn {
+  from {
+    transform: translateY(110%);
+  }
+}
+
+@keyframes rollOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-110%);
+  }
+}

@@ -1,4 +1,5 @@
-import { Link, Outlet, useLocation, useNavigate } from "react-router";
+import { useEffect, useRef } from "react";
+import { Link, Outlet, ScrollRestoration, useLocation, useNavigate } from "react-router";
 import { EmailBanner } from "../components/EmailBanner";
 import { GuestBanner } from "../components/GuestBanner";
 import { useMe, useSignOut } from "../auth/session";
@@ -9,14 +10,38 @@ import styles from "./Layout.module.css";
 
 export function Layout() {
   const { pathname } = useLocation();
-  return pathname === "/app" || pathname.startsWith("/app/") ? (
-    <AppLayout />
-  ) : (
-    <MotionProvider>
-      <PublicLayout />
-    </MotionProvider>
+  return (
+    <>
+      <ScrollRestoration />
+      <MotionProvider>
+        {pathname === "/app" || pathname.startsWith("/app/") ? <AppShell /> : <PublicLayout />}
+      </MotionProvider>
+    </>
   );
 }
+
+/** The page's <main>. A new page takes the focus, so the keyboard and screen readers start at its top. */
+function Main({ className }: { className: string | undefined }) {
+  const { pathname } = useLocation();
+  const ref = useRef<HTMLElement>(null);
+  const shown = useRef(pathname);
+  useEffect(() => {
+    if (shown.current === pathname) return;
+    shown.current = pathname;
+    if (!ref.current?.contains(document.activeElement)) ref.current?.focus({ preventScroll: true });
+  }, [pathname]);
+  return (
+    <main id="main" ref={ref} tabIndex={-1} className={className}>
+      <Outlet />
+    </main>
+  );
+}
+
+const SkipLink = () => (
+  <a href="#main" className={styles.skip}>
+    Skip to the content
+  </a>
+);
 
 /** Landing, KeepaliveBot and sign-in: the Sodium palette, the site nav and footer. */
 function PublicLayout() {
@@ -26,25 +51,16 @@ function PublicLayout() {
   const user = me.data ?? null;
   return (
     <div className={`${styles.shell} sodium`} data-paused={paused || undefined}>
+      <SkipLink />
       <SiteNav user={user} />
       {/* Sign-up says the same as the banner, in full. */}
       {user?.isGuest && pathname !== "/register" && <GuestBanner user={user} />}
       {user && !user.isGuest && user.emailConfirmed === false && (
         <EmailBanner user={user} />
       )}
-      <main className={styles.publicMain}>
-        <Outlet />
-      </main>
+      <Main className={styles.publicMain} />
       <SiteFooter user={user} motion={pathname === "/"} />
     </div>
-  );
-}
-
-function AppLayout() {
-  return (
-    <MotionProvider>
-      <AppShell />
-    </MotionProvider>
   );
 }
 
@@ -63,6 +79,7 @@ function AppShell() {
 
   return (
     <div className={`${styles.shell} sodium`} data-paused={paused || undefined}>
+      <SkipLink />
       <header className={styles.header}>
         <div className={styles.bar}>
           <Link to="/" className={styles.brand}>
@@ -131,9 +148,7 @@ function AppShell() {
       {user && !user.isGuest && user.emailConfirmed === false && (
         <EmailBanner user={user} />
       )}
-      <main className={styles.main}>
-        <Outlet />
-      </main>
+      <Main className={styles.main} />
       <footer className={styles.footer}>
         <div>
           <span>

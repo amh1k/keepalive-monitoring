@@ -24,6 +24,8 @@
   --panel: #1b1431;
   --line: #30264f;
   --line-2: #4a3d73;
+  /* Borders of things you can press or type in: 3:1 against the page. */
+  --edge: #7c6db0;
   --text: #f5efff;
   --muted: #aea3cf;
   --cell-off: #2a2047;
@@ -32,6 +34,16 @@
   --accent: #ffb224;
   --on-accent: #1c1203;
   --alert: #ff5d4d;
+  --hatch: repeating-linear-gradient(135deg, var(--alert) 0 2px, transparent 2px 4px);
+
+  /* Motion: four speeds (tap, land, roll, move) so every screen moves like one machine. */
+  --t-tap: 120ms;
+  --t-land: 420ms;
+  --t-roll: 460ms;
+  --t-move: 760ms;
+  --e-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --e-move: cubic-bezier(0.65, 0, 0.35, 1);
+  --e-land: linear(0, 0.12 6%, 0.47 15%, 0.82 25%, 1.02 34%, 1.075 42%, 1.06 50%, 1.015 62%, 0.994 74%, 1);
 
   /* The shared names the rest of the app uses, mapped onto the palette. */
   --bg: var(--night);
@@ -50,7 +62,8 @@
   -webkit-font-smoothing: antialiased;
 }
 
-.sodium a {
+/* No specificity, so a button class on a link keeps its own colour. */
+:where(.sodium a) {
   color: var(--text);
   text-decoration-color: var(--accent);
   text-underline-offset: 4px;

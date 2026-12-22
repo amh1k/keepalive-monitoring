@@ -48,10 +48,6 @@ body {
   min-width: 320px;
 }
 
-a {
-  color: var(--accent);
-}
-
 code,
 pre {
   font-family: var(--mono);

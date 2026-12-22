@@ -63,7 +63,7 @@
 }
 
 .line {
-  border-color: var(--line-2);
+  border-color: var(--edge);
 }
 
 .line:hover {
@@ -134,7 +134,7 @@
   height: 44px;
   padding: 0 12px;
   background: var(--night);
-  border: 1px solid var(--line-2);
+  border: 1px solid var(--edge);
   color: var(--text);
   font: 14px var(--mono);
   width: 100%;
@@ -641,7 +641,7 @@
   width: 16px;
   height: 16px;
   margin: 0;
-  border: 1px solid var(--line-2);
+  border: 1px solid var(--edge);
   background: transparent;
   cursor: pointer;
 }

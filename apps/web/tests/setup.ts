@@ -10,6 +10,9 @@ configure({ asyncUtilTimeout: 10_000 });
 // jsdom has no canvas: the landing map draws nothing instead of logging "not implemented".
 HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
 
+// jsdom has no layout, so nothing scrolls (ScrollRestoration calls this on every page change).
+window.scrollTo = () => {};
+
 beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => {
   cleanup();

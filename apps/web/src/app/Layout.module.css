@@ -17,7 +17,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem 1rem;
-  max-width: 72rem;
+  max-width: 1276px;
   margin: 0 auto;
   padding: 0 18px;
   min-height: 58px;
@@ -83,11 +83,30 @@
 .main {
   flex: 1;
   width: 100%;
-  max-width: 72rem;
+  max-width: 1276px;
   margin: 0 auto;
   padding: 26px 18px 30px;
   box-sizing: border-box;
   min-width: 0;
+}
+
+.skip {
+  position: absolute;
+  left: 12px;
+  top: -60px;
+  z-index: 10;
+  padding: 10px 14px;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.skip:focus {
+  top: 12px;
+}
+
+.main:focus,
+.publicMain:focus {
+  outline: none;
 }
 
 .footer {
@@ -101,7 +120,7 @@
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 0.5rem 1rem;
-  max-width: 72rem;
+  max-width: 1276px;
   margin: 0 auto;
   padding: 0.75rem 18px;
 }

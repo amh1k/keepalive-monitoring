@@ -57,3 +57,14 @@ describe("app shell", () => {
     expect(within(nav).queryByRole("link", { name: "Alerts" })).toBeNull();
   });
 });
+
+it("a new page takes the focus, and a skip link leads to the content", async () => {
+  stub(member);
+  const { router, container } = renderApp("/bot");
+  await screen.findByRole("heading", { name: "KeepaliveBot" });
+  expect(screen.getByRole("link", { name: "Skip to the content" })).toHaveAttribute("href", "#main");
+  expect(container.querySelector("main")).not.toHaveFocus();
+  await router.navigate("/no-such-page");
+  await screen.findByRole("heading", { level: 1 });
+  await waitFor(() => expect(container.querySelector("main")).toHaveFocus());
+});
