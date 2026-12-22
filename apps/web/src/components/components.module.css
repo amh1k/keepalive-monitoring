@@ -45,7 +45,7 @@
   content: none;
 }
 
-/* The latest round: one lane per city */
+/* One round: one lane per city */
 .waterfall {
   --city: 104px;
   --said: 104px;
@@ -95,37 +95,75 @@
   color: var(--alert);
 }
 
-[data-state="pending"] > .said {
+[data-state="pending"] > .said,
+[data-state="none"] > .said {
   color: var(--muted);
 }
 
 .track {
   grid-area: 1 / 2;
+  position: relative;
   display: block;
   height: 18px;
   overflow: hidden;
-  background: linear-gradient(90deg, var(--line-2) 1px, transparent 1px) 0 0 / 25% 100%;
-  box-shadow: inset 0 0 0 1px var(--line);
+  background: var(--cell-off);
+  /* Forty squares, like every other exhibit. */
+  mask: linear-gradient(90deg, #000 calc(100% - 2px), transparent 0) 0 0 / 2.5% 100%;
 }
 
-.bar {
-  display: flex;
-  height: 100%;
+/* As wide as the lane, and scaled to its length from the left: a round turns into the next by transform alone. */
+.seg {
+  position: absolute;
+  inset: 0;
   transform-origin: 0 50%;
+  transition:
+    transform 0.32s var(--e-out),
+    opacity 0.2s;
 }
 
-.grow {
-  animation: grow var(--t-move) var(--e-out);
+.lane[data-landed] .seg {
+  transition-duration: var(--t-move), 0.2s;
+}
+
+.waterfall[data-still] .seg {
+  transition: none;
+}
+
+/* What was left when the check failed: hatched to the end of the lane, under the phases. */
+.track .hatch {
+  opacity: 0;
+}
+
+.track .hatch[data-phase] {
+  opacity: 1;
+}
+
+.hatch {
+  background: var(--hatch);
+}
+
+.dns {
+  background: var(--ph-dns);
+}
+
+.connect {
+  background: var(--ph-connect);
+}
+
+.tls {
+  background: var(--ph-tls);
+}
+
+.ttfb {
+  background: var(--ph-ttfb);
+}
+
+.rest {
+  background: var(--edge);
 }
 
 .land {
   animation: land var(--t-land) var(--e-land);
-}
-
-@keyframes grow {
-  from {
-    transform: scaleX(0);
-  }
 }
 
 @keyframes land {
@@ -134,46 +172,20 @@
   }
 }
 
-.seg {
-  flex: none;
-  min-width: 1px;
-  height: 100%;
-}
-
-/* What was left when the check failed: hatched to the end of the lane. */
-.seg[data-phase="failed"] {
-  flex: 1;
-}
-
-[data-phase="dns"] {
-  background: color-mix(in srgb, var(--day) 34%, transparent);
-}
-
-[data-phase="connect"] {
-  background: color-mix(in srgb, var(--day) 54%, transparent);
-}
-
-[data-phase="tls"] {
-  background: color-mix(in srgb, var(--day) 78%, transparent);
-}
-
-[data-phase="ttfb"] {
-  background: var(--day);
-}
-
-[data-phase="rest"] {
-  background: var(--edge);
-}
-
-[data-phase="failed"] {
-  background: var(--hatch);
-}
-
 .under {
   grid-area: 2 / 2 / auto / -1;
   display: grid;
   gap: 5px;
+  align-content: start;
   min-width: 0;
+  /* The numbers take two lines, or one where there is room for them. */
+  min-height: 42px;
+}
+
+@media (min-width: 1300px) {
+  .under {
+    min-height: 20px;
+  }
 }
 
 .numbers {
@@ -257,15 +269,6 @@
   font-size: 13px;
 }
 
-.hatched {
-  display: inline-block;
-  width: 12px;
-  height: 12px;
-  margin-right: 6px;
-  vertical-align: -1px;
-  background: var(--hatch);
-}
-
 .tip {
   display: grid;
   gap: 4px;
@@ -293,10 +296,6 @@
   font-family: var(--mono);
 }
 
-.tip [data-failed] > span:last-child {
-  color: var(--alert);
-}
-
 /* Recent rounds */
 .rounds {
   width: 100%;
@@ -322,6 +321,41 @@
   font-weight: 400;
 }
 
+.rounds tr[data-pick] {
+  cursor: pointer;
+}
+
+.rounds tr[data-pick]:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+
+.rounds tr[data-selected] {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.rounds tr[data-selected] .rTime {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* The whole row can be pressed; this is the part the keyboard reaches. */
+.rPick {
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
+tr[data-pick]:hover .rPick,
+tr[data-selected] .rPick {
+  text-decoration-color: var(--accent);
+}
+
 .rTime {
   font-family: var(--mono);
   font-size: 13px;
@@ -337,7 +371,7 @@
 }
 
 .rVerdict[data-verdict="UP"] {
-  color: var(--day);
+  color: var(--good);
 }
 
 .rVerdict[data-verdict="DOWN"] {
@@ -465,6 +499,14 @@
 
   .rounds tbody tr:last-child {
     border-bottom: 0;
+  }
+
+  .rounds tr[data-selected] {
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+
+  .rounds tr[data-selected] .rTime {
+    box-shadow: none;
   }
 
   .rounds td {

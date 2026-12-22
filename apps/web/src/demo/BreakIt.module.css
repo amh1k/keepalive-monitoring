@@ -1,4 +1,4 @@
-/* The break-it exhibit (approved M4 draft): switchboard, tape of rounds, expected/observed ledger. */
+/* The break-it exhibit (approved M4 draft): switchboard, alert path, tape of rounds, what was expected. */
 
 .bk {
   --lab: 86px;
@@ -183,7 +183,7 @@
   color: var(--accent);
 }
 
-/* The result: the rounds, then what was expected and what happened. */
+/* Behind the path: the rounds, and what was expected of them. */
 .main {
   display: grid;
   grid-template-columns: 384px minmax(0, 1fr);
@@ -339,23 +339,23 @@
   gap: 6px;
 }
 
-.ledger {
-  border-left: 1px solid var(--line);
+.path {
+  border-bottom: 1px solid var(--line);
+}
+
+.behind {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-}
-
-.ledger > div {
-  padding: 14px 18px 16px;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: space-between;
   min-width: 0;
-}
-
-.ledger > div + div {
   border-left: 1px solid var(--line);
 }
 
-.cap,
-.ledger h3 {
+.expected {
+  padding: 14px 18px 16px;
+}
+
+.cap {
   font: 500 14px var(--sans);
   margin: 0 0 12px;
   display: flex;
@@ -363,7 +363,7 @@
   gap: 8px;
 }
 
-.ledger h3 span + span {
+.cap span + span {
   color: var(--muted);
   font-weight: 400;
 }
@@ -392,7 +392,7 @@
 }
 
 .steps li[data-done="true"] .box {
-  background: var(--day);
+  background: var(--good);
   box-shadow: none;
 }
 
@@ -411,7 +411,56 @@
   font-size: 12px;
 }
 
+/* Every single answer: there for whoever opens it. */
+.observed {
+  border-top: 1px solid var(--line);
+}
+
+.observed summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 18px;
+  font-size: 14px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.observed summary::-webkit-details-marker {
+  display: none;
+}
+
+.observed summary::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  flex: none;
+  box-shadow: inset 0 0 0 1px var(--muted);
+}
+
+.observed[open] summary::before {
+  background: var(--text);
+  box-shadow: none;
+}
+
+.observed summary:hover > span:first-of-type {
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 4px;
+}
+
+.observed summary:focus-visible {
+  outline-offset: -3px;
+}
+
+.observed summary span + span {
+  margin-left: auto;
+  color: var(--muted);
+}
+
 .obs {
+  padding: 0 18px 16px;
   font: 13px/1.6 var(--mono);
   color: var(--muted);
 }
@@ -432,7 +481,7 @@
 }
 
 .d {
-  color: var(--day);
+  color: var(--good);
 }
 
 .foot {
@@ -468,7 +517,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .ledger {
+  .behind {
     border-left: 0;
     border-top: 1px solid var(--line);
   }
@@ -487,7 +536,9 @@
   .strip,
   .tapeWrap,
   .foot,
-  .ledger > div {
+  .expected,
+  .observed summary,
+  .obs {
     padding-inline: 12px;
   }
 
@@ -507,14 +558,5 @@
     grid-column: auto;
     grid-row: auto;
     min-height: 3.1em;
-  }
-
-  .ledger {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .ledger > div + div {
-    border-left: 0;
-    border-top: 1px solid var(--line);
   }
 }

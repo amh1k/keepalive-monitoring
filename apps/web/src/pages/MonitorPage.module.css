@@ -80,6 +80,11 @@
   align-items: start;
 }
 
+.line {
+  min-width: 0;
+  scroll-margin-top: 16px;
+}
+
 .chartMeta {
   display: flex;
   flex-wrap: wrap;

@@ -1,0 +1,67 @@
+/*
+ * One monitor's recent rounds: a column per round, a square per city, the newest on the right.
+ * --sq and --gap come from the page; --lanes is the number of cities.
+ */
+.weave {
+  --pitch: calc(var(--sq) + var(--gap));
+  /* Above the row's own link, so that a pointer reaches the titles. */
+  position: relative;
+  z-index: 1;
+  justify-self: end;
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+  width: 100%;
+  /* Whole columns only: the oldest ones that do not fit are cut off on the left. */
+  width: calc(round(down, 100% + var(--gap), var(--pitch)) - var(--gap));
+  max-width: calc(var(--rounds) * var(--pitch) - var(--gap));
+  height: calc(var(--lanes) * var(--pitch) - var(--gap));
+  /* Only sideways, so a square can drop into its place from above. */
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+.in {
+  display: flex;
+  flex: none;
+  gap: var(--gap);
+}
+
+/* The last round stands out from the ones before it. */
+.col {
+  --passed: color-mix(in srgb, var(--good) 72%, transparent);
+  flex: none;
+  width: var(--sq);
+}
+
+.col:last-child {
+  --passed: var(--good);
+}
+
+/* Every city passed. */
+.plain {
+  background: repeating-linear-gradient(var(--passed) 0 var(--sq), transparent var(--sq) var(--pitch));
+}
+
+.passed {
+  background: var(--passed);
+}
+
+.col > i {
+  width: auto;
+  height: var(--sq);
+  margin-bottom: var(--gap);
+}
+
+/* This city can still answer. */
+.waiting {
+  background: var(--line-2);
+}
+
+.unasked {
+  background: none;
+}
+
+.dim {
+  opacity: 0.35;
+}

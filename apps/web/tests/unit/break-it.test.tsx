@@ -140,6 +140,37 @@ describe("break-it exhibit", () => {
     expect(within(ex).getAllByTestId("tape-incident").map((c) => c.classList.contains("ack"))).toEqual([true, false]);
   });
 
+  it("the alert path follows the demo: quiet, then the incident and its message", async () => {
+    const t = Date.now();
+    demo = { ...demo, mode: "down_all", modeSince: isoAt(t - 25_000), rounds: [demoRound(t - 20_000, "DOWN", ["fra", "iad", "sin"])] };
+    stub(guest);
+    renderApp("/app");
+    const ex = await screen.findByRole("region", { name: "Break the demo target" });
+    const incident = within(ex).getByRole("group", { name: "Incident" });
+    expect(incident).toHaveTextContent("No incident");
+    demo = {
+      ...demo,
+      rounds: [demoRound(t - 10_000, "DOWN", ["fra", "iad", "sin"]), ...demo.rounds],
+      incident: { id: "i1", status: "OPEN", openedAt: isoAt(t - 8000), resolvedAt: null, summary: "Down in all 3 regions." },
+      feed: [{ id: "f1", event: "DOWN", status: "DELIVERED", createdAt: isoAt(t - 8000), deliveredAt: isoAt(t - 7000), summary: "Demo target is down" }],
+    };
+    await waitFor(() => expect(FakeEventSource.all).toHaveLength(1));
+    FakeEventSource.last.emit("live", { monitorId: CHAOS, verdict: "VERDICT_DOWN", verdictSinceMs: String(T), regions: {}, results: [] });
+    await waitFor(() => expect(incident).toHaveTextContent("Incident open"));
+    expect(within(ex).getByRole("listitem", { name: "Demo feed" })).toHaveTextContent("delivered in 1 s");
+  });
+
+  it("every answer is there to open, round by round", async () => {
+    const t = Date.now();
+    demo = { ...demo, mode: "down_region:sin", modeSince: isoAt(t - 45_000), rounds: [demoRound(t - 10_000, "DEGRADED", ["sin"])] };
+    stub(guest);
+    const ex = await exhibit();
+    const summary = within(ex).getByText("Every answer since the press").closest("summary")!;
+    expect(summary).toHaveTextContent("1 round");
+    await userEvent.click(summary);
+    expect(within(ex).getByText("Singapore HTTP_5XX")).toBeVisible();
+  });
+
   it("reduced motion shows a still frame", async () => {
     vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} }));
     const t = Date.now();

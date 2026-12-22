@@ -34,6 +34,13 @@
   --accent: #ffb224;
   --on-accent: #1c1203;
   --alert: #ff5d4d;
+  /* Passed, Up, recovered. Light enough to stand apart from --alert for colour-blind readers. */
+  --good: #6ee0ad;
+  /* The steps of a request, in order. Never used for a state. */
+  --ph-dns: #9085e9;
+  --ph-connect: #1ba39c;
+  --ph-tls: #c98500;
+  --ph-ttfb: #3987e5;
   --hatch: repeating-linear-gradient(135deg, var(--alert) 0 2px, transparent 2px 4px);
 
   /* Motion: four speeds (tap, land, roll, move) so every screen moves like one machine. */
@@ -53,7 +60,7 @@
   --danger-bg: color-mix(in srgb, var(--alert) 12%, transparent);
   --warn: var(--text);
   --warn-bg: var(--panel);
-  --ok: var(--day);
+  --ok: var(--good);
 
   background: var(--night);
   color: var(--text);

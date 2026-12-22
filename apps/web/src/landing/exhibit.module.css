@@ -89,19 +89,23 @@
 }
 
 .ok {
-  background: var(--day);
+  background: var(--good);
 }
 
 .ok.p1 {
-  opacity: 0.32;
+  background: var(--ph-dns);
 }
 
 .ok.p2 {
-  opacity: 0.52;
+  background: var(--ph-connect);
 }
 
 .ok.p3 {
-  opacity: 0.76;
+  background: var(--ph-tls);
+}
+
+.ok.p4 {
+  background: var(--ph-ttfb);
 }
 
 .err,

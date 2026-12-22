@@ -1,22 +1,32 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Link, useParams } from "react-router";
 import { ApiError } from "../api/client";
-import { useAcknowledge, useIncident, useRounds } from "../api/queries";
+import { keys, useAcknowledge, useIncident, useRounds } from "../api/queries";
 import type { IncidentDetail } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
+import { AlertPath } from "../components/AlertPath";
 import s from "../components/app.module.css";
 import { EventLedger } from "../components/EventLedger";
+import { incidentPath } from "../components/incidentPath";
 import { IncidentStrip } from "../components/IncidentStrip";
 import { LoadError, Loading } from "../components/LoadState";
 import { joinCities, useCityName } from "../components/regions";
 import { formatDuration, StatusCell, utcDate, utcTime } from "../components/StatusCell";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
+import { useLive } from "../live/useLive";
 
 /** Rounds come from the monitor; 200 covers more than an hour at the shortest interval. */
 const ROUNDS = 200;
 
-function Timeline({ incident }: { incident: IncidentDetail }) {
-  const rounds = useRounds(incident.monitorId, ROUNDS);
+/** Messages leave within seconds of an event, so the page looks often, but only for this long after one. */
+const SENDING_POLL_MS = 2000;
+const SENDING_WINDOW_MS = 2 * 60_000;
+
+type Rounds = ReturnType<typeof useRounds>;
+
+function Timeline({ incident, rounds }: { incident: IncidentDetail; rounds: Rounds }) {
   return (
     <section className={ex.ex} aria-label="Incident timeline">
       <div className={s.exHead}>
@@ -38,26 +48,73 @@ function Timeline({ incident }: { incident: IncidentDetail }) {
   );
 }
 
-export function IncidentPage() {
-  const { id = "" } = useParams();
-  const incident = useIncident(id);
-  const ack = useAcknowledge(id);
+/** Why the path ends at the incident: nobody to tell, or the channels are gone. */
+function NoChannels({ incident }: { incident: IncidentDetail }) {
+  if (incident.timeline.some((e) => e.kind === "ALERT_QUEUED")) return "The channels it told have been deleted since.";
+  return (
+    <>
+      No channel was set up to tell, so no message went out.{" "}
+      <Link to={`/app/monitors/${incident.monitorId}`}>Choose who gets told</Link>
+    </>
+  );
+}
+
+function Path({ incident, rounds, pressedAt }: { incident: IncidentDetail; rounds: Rounds; pressedAt: { x: number; y: number } | null }) {
+  const path = useMemo(() => incidentPath(incident, rounds.data), [incident, rounds.data]);
+  return (
+    <section className={ex.ex} aria-label="How the message got out">
+      <div className={ex.head}>
+        <span className={ex.title}>How the message got out</span>
+        <span className={ex.meta}>Times are in UTC</span>
+      </div>
+      {/* A new key once the rounds are in: learning which rounds they were is not news to play. */}
+      <AlertPath key={rounds.data ? "rounds" : "no rounds"} {...path} empty={<NoChannels incident={incident} />} pressedAt={pressedAt} />
+    </section>
+  );
+}
+
+/** Keeps the incident fresh: every live round of its monitor, and every 2 s while a message is on its way. */
+function useFreshIncident(inc: IncidentDetail) {
+  const qc = useQueryClient();
+  // The rounds first, so the path knows which rounds closed the incident when it hears that it closed.
+  const refetch = useCallback(async () => {
+    await qc.invalidateQueries({ queryKey: keys.rounds(inc.monitorId) });
+    await qc.invalidateQueries({ queryKey: keys.incident(inc.id) });
+  }, [qc, inc.id, inc.monitorId]);
+  // A resolved incident never changes again, apart from its messages.
+  useLive(inc.resolvedAt ? [] : [inc.monitorId], { onUpdate: () => void refetch(), onReady: () => void refetch() });
+
+  const onItsWay = inc.alerts.some((a) => a.status === "PENDING" || a.status === "SENDING");
+  const until = Date.parse(inc.resolvedAt ?? inc.openedAt) + SENDING_WINDOW_MS;
+  useEffect(() => {
+    if (!onItsWay) return;
+    const t = setInterval(() => {
+      if (Date.now() > until) clearInterval(t);
+      else if (!document.hidden) void qc.invalidateQueries({ queryKey: keys.incident(inc.id) });
+    }, SENDING_POLL_MS);
+    return () => clearInterval(t);
+  }, [qc, inc.id, onItsWay, until]);
+}
+
+function Incident({ inc }: { inc: IncidentDetail }) {
+  const rounds = useRounds(inc.monitorId, ROUNDS);
+  const ack = useAcknowledge(inc.id);
   const city = useCityName();
-  usePageTitle(incident.data ? `${incident.data.monitorName} ${incident.data.status === "RESOLVED" ? "incident resolved" : "is down"}` : "Incident");
+  const [pressedAt, setPressedAt] = useState<{ x: number; y: number } | null>(null);
+  const acked = useRef<HTMLSpanElement>(null);
+  useFreshIncident(inc);
 
-  if (incident.isPending) return <Loading rows={4} />;
-  if (!incident.data) {
-    if (incident.error instanceof ApiError && incident.error.status === 404) {
-      return (
-        <p role="alert">
-          This incident does not exist. <Link to="/app/incidents">Back to incidents</Link>
-        </p>
-      );
-    }
-    return <LoadError what="The incident" onRetry={() => void incident.refetch()} />;
-  }
+  // The pressed button is gone once it worked, so what replaced it takes the focus.
+  useEffect(() => {
+    if (pressedAt && inc.status === "ACKNOWLEDGED") acked.current?.focus({ preventScroll: true });
+  }, [pressedAt, inc.status]);
 
-  const inc = incident.data;
+  const acknowledge = (e: MouseEvent<HTMLButtonElement>) => {
+    const b = e.currentTarget.getBoundingClientRect();
+    setPressedAt({ x: b.left + b.width / 2 + window.scrollX, y: b.top + b.height / 2 + window.scrollY });
+    ack.mutate();
+  };
+
   const now = Date.now();
   // A time alone is enough on the day itself.
   const day = now - Date.parse(inc.openedAt) > 86_400_000 ? `${utcDate(inc.openedAt)}, ` : "";
@@ -89,7 +146,7 @@ export function IncidentPage() {
         </div>
         {inc.status === "OPEN" && (
           <div className={s.ackbar} style={{ marginTop: 6 }}>
-            <button type="button" className={cx(s.btn, s.primary)} disabled={ack.isPending} onClick={() => ack.mutate()}>
+            <button type="button" className={cx(s.btn, s.primary)} disabled={ack.isPending} onClick={acknowledge}>
               Acknowledge
             </button>
             <span className={s.muted} style={{ fontSize: 14 }}>
@@ -98,7 +155,8 @@ export function IncidentPage() {
           </div>
         )}
         {inc.status === "ACKNOWLEDGED" && inc.acknowledgedAt && (
-          <span className={s.muted} style={{ fontSize: 14 }}>
+          // As tall as the button it replaces, so the path below stays where it is.
+          <span ref={acked} tabIndex={-1} className={s.muted} style={{ fontSize: 14, minHeight: 44, marginTop: 6, alignContent: "center" }}>
             Acknowledged at {utcTime(inc.acknowledgedAt)} UTC.
           </span>
         )}
@@ -108,7 +166,8 @@ export function IncidentPage() {
           </p>
         )}
       </div>
-      <Timeline incident={inc} />
+      <Path incident={inc} rounds={rounds} pressedAt={pressedAt} />
+      <Timeline incident={inc} rounds={rounds} />
       <section className={ex.ex} aria-label="Event ledger">
         <div className={s.exHead}>
           <span className={s.t}>Ledger</span>
@@ -118,6 +177,25 @@ export function IncidentPage() {
       </section>
     </article>
   );
+}
+
+export function IncidentPage() {
+  const { id = "" } = useParams();
+  const incident = useIncident(id);
+  usePageTitle(incident.data ? `${incident.data.monitorName} ${incident.data.status === "RESOLVED" ? "incident resolved" : "is down"}` : "Incident");
+
+  if (incident.isPending) return <Loading rows={4} />;
+  if (!incident.data) {
+    if (incident.error instanceof ApiError && incident.error.status === 404) {
+      return (
+        <p role="alert">
+          This incident does not exist. <Link to="/app/incidents">Back to incidents</Link>
+        </p>
+      );
+    }
+    return <LoadError what="The incident" onRetry={() => void incident.refetch()} />;
+  }
+  return <Incident key={incident.data.id} inc={incident.data} />;
 }
 
 export default IncidentPage;

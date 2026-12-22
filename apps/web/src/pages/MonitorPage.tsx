@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../api/client";
 import {
@@ -22,19 +22,24 @@ import { Loading, LoadError } from "../components/LoadState";
 import { PolicyPicker } from "../components/PolicyPicker";
 import { formatDuration, StatusCell } from "../components/StatusCell";
 import { LatencyChart } from "../components/LatencyChart";
-import { PhaseWaterfall } from "../components/PhaseWaterfall";
+import { useCityName } from "../components/regions";
+import { RoundAnswer } from "../components/RoundAnswer";
+import { checkMinutes, MAX_ROUNDS, scaleOf } from "../components/rounds";
 import { RoundsTable } from "../components/RoundsTable";
+import { RoundTimeline } from "../components/RoundTimeline";
+import { useFit, useRoundTimeline } from "../components/useRoundTimeline";
 import { VerdictAnnouncer } from "../components/VerdictAnnouncer";
 import { usePreviousVerdict, VERDICT, VerdictBadge } from "../components/VerdictBadge";
 import { utcWhen } from "../components/when";
 import type { LiveUpdate } from "../gen/keepalive/v1/events_pb";
 import ex from "../landing/exhibit.module.css";
-import { cx } from "../landing/motion";
+import { cx, useMotion } from "../landing/motion";
 import { applyLive, applyLiveToList, checkFromLive, mergeChecks, type MonitorData } from "../live/merge";
 import { useLive } from "../live/useLive";
 import styles from "./MonitorPage.module.css";
 
-const HOUR_MS = 60 * 60_000;
+/** The table is for reading back a few rounds; the line above it reaches further. */
+const TABLE_ROWS = 20;
 const IS: Record<VerdictName, string> = { UP: "is up", DEGRADED: "is degraded", DOWN: "is down", UNKNOWN: "" };
 
 /** The name, and the one word that matters: the verdict, or "Paused" while nothing is checked. */
@@ -97,15 +102,126 @@ function loadState(q: { data: unknown; isError: boolean; refetch(): unknown }, w
   );
 }
 
+/** The rounds of the last hour on one line, the one the marker is on in full, and the newest ones as a table. */
+function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; isMember: boolean }) {
+  const [view, setView] = useState<"rounds" | "day">("rounds");
+  const checks = useChecks(m.id, minutes);
+  const rounds = useRounds(m.id, MAX_ROUNDS);
+  const latency = useLatency(m.id, 24, view === "day");
+  const city = useCityName();
+  const still = useMotion().paused;
+  const line = useRef<HTMLDivElement>(null);
+  const [trackRef, fit] = useFit();
+  const t = useRoundTimeline({ monitor: m, checks: checks.data, checksAt: checks.dataUpdatedAt, rows: rounds.data, fit });
+
+  const paused = m.pausedAt !== null;
+  const { round, following } = t;
+  const open = round !== null && t.isOpen(round);
+  const when = round && `${utcWhen(round.at)} UTC`;
+  const roundsPending = rounds.data === undefined && !rounds.isError;
+
+  const onPick = (at: number) => {
+    setView("rounds");
+    t.goTo(at);
+    // The line and the round are above the table: bring them into view if they are not.
+    if ((line.current?.getBoundingClientRect().top ?? 0) < 0) line.current?.scrollIntoView?.({ block: "start", behavior: still ? "auto" : "smooth" });
+  };
+
+  const empty = paused
+    ? `Checks are paused, and none ran in the last ${minutes === 60 ? "hour" : `${minutes / 60} hours`}.`
+    : round
+      ? `No round ran in the last ${minutes === 60 ? "hour" : `${minutes / 60} hours`}.`
+      : "Each round will add a bar per city here. The first one is on its way.";
+
+  return (
+    <>
+      <div ref={line} className={styles.line}>
+        <Panel
+          id="line-h"
+          title={view === "rounds" ? "The last rounds, one bar each" : "Latency over 24 hours"}
+          meta={
+            <div className={styles.chartMeta}>
+              <span className={parts.meta}>Times in UTC</span>
+              <div className={app.seg} role="group" aria-label="What to show">
+                <button type="button" aria-pressed={view === "rounds"} onClick={() => setView("rounds")}>
+                  Rounds
+                </button>
+                <button type="button" aria-pressed={view === "day"} onClick={() => setView("day")}>
+                  24 h latency
+                </button>
+              </div>
+            </div>
+          }
+          load={
+            view === "day"
+              ? loadState(latency, "The latency of the last 24 hours", 4)
+              : (loadState(checks, "The last rounds", 4) ?? (roundsPending ? loadState(rounds, "The last rounds", 4) : undefined))
+          }
+        >
+          {view === "day" ? (
+            <LatencyChart latency={latency.data ?? []} />
+          ) : t.view.length === 0 ? (
+            <p className={parts.empty}>{empty}</p>
+          ) : (
+            <RoundTimeline
+              rounds={t.view}
+              slots={t.slots}
+              index={t.index}
+              following={following}
+              missed={t.missed}
+              paused={paused}
+              regions={m.regions}
+              city={city}
+              isOpen={t.isOpen}
+              goTo={t.goTo}
+              follow={t.follow}
+              trackRef={trackRef}
+            />
+          )}
+        </Panel>
+      </div>
+
+      <div className={cx(styles.top, isMember && styles.two)}>
+        <Panel
+          id="round-h"
+          title={!following ? `The round at ${when}` : !round && !paused ? "The first round" : paused || t.view.length === 0 ? "The last round" : "This round, live"}
+          meta={<span className={parts.meta}>{!following ? "Not live" : (when ?? (paused ? "Not checked yet" : "Waiting for the first answers"))}</span>}
+        >
+          <RoundAnswer
+            round={round}
+            open={open}
+            following={following}
+            loading={roundsPending}
+            before={t.before}
+            regions={m.regions}
+            latest={m.latest}
+            paused={paused}
+            followRedirects={m.followRedirects}
+            failureThreshold={m.failureThreshold}
+            top={scaleOf(t.view).top}
+          />
+        </Panel>
+        {isMember && <PolicyPicker monitorId={m.id} monitorName={m.name} />}
+      </div>
+
+      <Panel
+        id="rounds-h"
+        title="Recent rounds"
+        meta={<span className={parts.meta}>Newest first, times in UTC</span>}
+        load={loadState(rounds, "The recent rounds", 4)}
+      >
+        <RoundsTable rounds={(rounds.data ?? []).slice(0, TABLE_ROWS)} selected={round?.t ?? null} canPick={t.has} onPick={onPick} />
+      </Panel>
+    </>
+  );
+}
+
 export function MonitorPage() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [view, setView] = useState<"hour" | "day">("hour");
   const monitor = useMonitor(id);
-  const checks = useChecks(id, 60);
-  const rounds = useRounds(id);
-  const latency = useLatency(id, 24, view === "day");
+  const minutes = checkMinutes(monitor.data?.intervalS);
   const pause = usePauseMonitor(id);
   const resume = useResumeMonitor(id);
   const del = useDeleteMonitor(id);
@@ -119,11 +235,11 @@ export function MonitorPage() {
       qc.setQueryData<MonitorData>(keys.monitor(id), (old) => (old ? applyLive(old, u) : old));
       const add = u.results.filter((r) => r.result).map(checkFromLive);
       qc.setQueriesData<CheckPoint[]>({ queryKey: keys.checks(id) }, (old) =>
-        old ? mergeChecks(old, add, HOUR_MS, Date.now()) : old,
+        old ? mergeChecks(old, add, minutes * 60_000, Date.now()) : old,
       );
       qc.setQueryData<MonitorSummary[]>(keys.monitors, (old) => (old ? applyLiveToList(old, u) : old));
     },
-    [qc, id],
+    [qc, id, minutes],
   );
   const onReady = useCallback(() => {
     void qc.invalidateQueries({ queryKey: keys.monitor(id), exact: true });
@@ -191,60 +307,7 @@ export function MonitorPage() {
         </p>
       ))}
 
-      <div className={cx(styles.top, isMember && styles.two)}>
-        <Panel
-          id="latest-h"
-          title="The latest round"
-          meta={
-            <span className={parts.meta}>
-              {m.asOf > 0 ? `${utcWhen(new Date(m.asOf).toISOString())} UTC` : m.pausedAt ? "Not checked yet" : "Waiting for the first answers"}
-            </span>
-          }
-        >
-          <PhaseWaterfall
-            regions={m.regions}
-            latest={m.latest}
-            intervalS={m.intervalS}
-            paused={m.pausedAt !== null}
-            followRedirects={m.followRedirects}
-          />
-        </Panel>
-        {isMember && <PolicyPicker monitorId={m.id} monitorName={m.name} />}
-      </div>
-
-      <Panel
-        id="latency-h"
-        title="Latency"
-        meta={
-          <div className={styles.chartMeta}>
-            <span className={parts.meta}>Times in UTC</span>
-            <div className={app.seg} role="group" aria-label="Chart window">
-              <button type="button" aria-pressed={view === "hour"} onClick={() => setView("hour")}>
-                Last hour
-              </button>
-              <button type="button" aria-pressed={view === "day"} onClick={() => setView("day")}>
-                24 h
-              </button>
-            </div>
-          </div>
-        }
-        load={view === "hour" ? loadState(checks, "The last hour of checks", 4) : loadState(latency, "The latency of the last 24 hours", 4)}
-      >
-        {view === "hour" ? (
-          <LatencyChart view="hour" checks={checks.data ?? []} />
-        ) : (
-          <LatencyChart view="day" latency={latency.data ?? []} />
-        )}
-      </Panel>
-
-      <Panel
-        id="rounds-h"
-        title="Recent rounds"
-        meta={<span className={parts.meta}>Newest first, times in UTC</span>}
-        load={loadState(rounds, "The recent rounds", 4)}
-      >
-        <RoundsTable rounds={rounds.data ?? []} />
-      </Panel>
+      <Rounds key={`rounds-${m.id}`} m={m} minutes={minutes} isMember={isMember} />
     </article>
   );
 }

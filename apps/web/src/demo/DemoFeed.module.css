@@ -2,6 +2,33 @@
   font: 13px/1.6 var(--mono);
 }
 
+/* The same head as the panel above it. */
+.intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 18px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--sans);
+}
+
+.intro h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: var(--display-weight);
+  font-size: 24px;
+  letter-spacing: var(--display-track);
+  line-height: 1.1;
+}
+
+.intro p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
 .rows {
   padding: 12px 18px 14px;
   display: grid;
@@ -22,7 +49,7 @@
 }
 
 .up {
-  color: var(--day);
+  color: var(--good);
 }
 
 .txt {
@@ -81,7 +108,7 @@
     grid-column: 2 / -1;
   }
 
-  .feed > :first-child,
+  .intro,
   .rows,
   .offer,
   .foot {

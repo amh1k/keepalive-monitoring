@@ -15,8 +15,17 @@ function closedBy(r: RoundRow): string {
   return n === 1 ? "The only city answered" : n === 2 ? "Both answered" : `All ${COUNT[n] ?? n} answered`;
 }
 
+type Props = {
+  rounds: RoundRow[];
+  /** The time (ms) of the round being looked at. */
+  selected?: number | null;
+  /** Whether the time line can show the round at this time. */
+  canPick?(t: number): boolean;
+  onPick?(t: number): void;
+};
+
 /** The latest finished rounds, one compact row each. A phone leaves out what an ordinary round repeats. */
-export function RoundsTable({ rounds }: { rounds: RoundRow[] }) {
+export function RoundsTable({ rounds, selected, canPick, onPick }: Props) {
   if (rounds.length === 0) return <p className={styles.empty}>No finished rounds yet. A round ends when every city has answered or time runs out.</p>;
   return (
     <table className={styles.rounds}>
@@ -30,28 +39,40 @@ export function RoundsTable({ rounds }: { rounds: RoundRow[] }) {
         </tr>
       </thead>
       <tbody>
-        {rounds.map((r) => (
-          <tr key={r.scheduledAt}>
-            <td className={styles.rTime}>
-              <time dateTime={r.scheduledAt}>{utcWhen(r.scheduledAt)}</time>
-            </td>
-            <td>
-              <span className={styles.rVerdict} data-testid="round-verdict" data-verdict={r.verdict ?? "NONE"}>
-                <i className={cx(ex.cell, r.verdict ? CELL[r.verdict] : ex.none)} aria-hidden="true" />
-                {r.verdict ? VERDICT[r.verdict] : "No data"}
-              </span>
-            </td>
-            <td>
-              {r.reporting} of {r.expectedRegions.length} answered, {r.quorum === 1 ? "1 is enough" : `${r.quorum} must agree`}
-            </td>
-            <td className={styles.rFailed} data-some={r.failures > 0 || undefined}>
-              {r.failures > 0 ? `${r.failures} failed` : "None"}
-            </td>
-            <td className={styles.rEnd} data-late={r.closeReason === "DEADLINE" || undefined}>
-              {closedBy(r)}
-            </td>
-          </tr>
-        ))}
+        {rounds.map((r) => {
+          const t = Date.parse(r.scheduledAt);
+          const pick = onPick && canPick?.(t) ? () => onPick(t) : undefined;
+          const time = <time dateTime={r.scheduledAt}>{utcWhen(r.scheduledAt)}</time>;
+          return (
+            // The button's own press reaches the row too, so one handler serves the mouse and the keyboard.
+            <tr key={r.scheduledAt} onClick={pick} data-pick={pick && true} data-selected={(pick && t === selected) || undefined}>
+              <td className={styles.rTime}>
+                {pick ? (
+                  <button type="button" className={styles.rPick} aria-pressed={t === selected}>
+                    <span className={ex.vh}>Look at the round of</span> {time}
+                  </button>
+                ) : (
+                  time
+                )}
+              </td>
+              <td>
+                <span className={styles.rVerdict} data-testid="round-verdict" data-verdict={r.verdict ?? "NONE"}>
+                  <i className={cx(ex.cell, r.verdict ? CELL[r.verdict] : ex.none)} aria-hidden="true" />
+                  {r.verdict ? VERDICT[r.verdict] : "No data"}
+                </span>
+              </td>
+              <td>
+                {r.reporting} of {r.expectedRegions.length} answered, {r.quorum === 1 ? "1 is enough" : `${r.quorum} must agree`}
+              </td>
+              <td className={styles.rFailed} data-some={r.failures > 0 || undefined}>
+                {r.failures > 0 ? `${r.failures} failed` : "None"}
+              </td>
+              <td className={styles.rEnd} data-late={r.closeReason === "DEADLINE" || undefined}>
+                {closedBy(r)}
+              </td>
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );

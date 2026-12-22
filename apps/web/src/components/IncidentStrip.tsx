@@ -61,6 +61,8 @@ export function IncidentStrip({ incident, rounds, limit, now }: {
   if (incident.acknowledgedAt) marks.push({ at: Date.parse(incident.acknowledgedAt), label: "acknowledged", tone: s.mkAck });
   if (incident.resolvedAt) marks.push({ at: Date.parse(incident.resolvedAt), label: "resolved", tone: s.mkResolved });
 
+  const shown = marks.filter((m) => m.at >= from);
+
   return (
     <div className={s.tl}>
       {cut && <p className={s.tlNote}>The strip starts at {utcTime(start)} UTC. Earlier rounds are not loaded here.</p>}
@@ -75,14 +77,14 @@ export function IncidentStrip({ incident, rounds, limit, now }: {
           />
         ))}
       </div>
-      <div className={s.tlMarks}>
-        {marks.filter((m) => m.at >= from).map((m, i) => {
+      <div className={s.tlMarks} style={{ ["--marks" as string]: shown.length }}>
+        {shown.map((m, i) => {
           const x = Math.min(1, Math.max(0, (m.at - from) / span));
           return (
             <span
               key={m.label}
-              className={cx(s.mk, m.tone, i % 2 === 1 && s.low, x > 0.7 && s.right)}
-              style={{ left: `${x * 100}%` }}
+              className={cx(s.mk, m.tone, x > 0.7 && s.right)}
+              style={{ left: `${x * 100}%`, ["--row" as string]: i }}
             >
               <span>{m.label}</span>
             </span>

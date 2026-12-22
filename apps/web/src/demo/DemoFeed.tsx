@@ -13,9 +13,9 @@ export function DemoFeed({ demo, offerAccount }: { demo: DemoState; offerAccount
   const delivered = rows.some((f) => f.event === "DOWN" && f.status === "DELIVERED");
   return (
     <section className={cx(ex.ex, s.feed)} aria-label="Demo feed">
-      <div className={app.exHead}>
-        <span className={app.t}>Demo feed</span>
-        <span className={app.m}>alerts for Demo target, newest first, in UTC</span>
+      <div className={s.intro}>
+        <h2>Demo feed</h2>
+        <p>Every message about Demo target lands here, newest first. Times are in UTC.</p>
       </div>
       <div className={s.rows}>
         {rows.length === 0 && (

@@ -10,7 +10,7 @@
 }
 
 .word[data-verdict="UP"] {
-  color: var(--day);
+  color: var(--good);
 }
 
 .word[data-verdict="DOWN"] {

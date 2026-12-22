@@ -1,4 +1,5 @@
-import { AXIS, REGIONS, TARGET, type Place, type RegionId, type Scenario } from "./heroData";
+import { AXIS, REGIONS, TARGET, type Place, type RegionId } from "./heroData";
+import { failed, type Round, type SimVerdict } from "./heroSim";
 import { LAND } from "./land";
 import { cx } from "./motion";
 import s from "./WorldMap.module.css";
@@ -63,11 +64,10 @@ export function WorldMap() {
         {REGIONS.map((r) => (
           <div
             key={r.id}
-            className={cx(s.pin, r.side === "l" && s.l, r.flipSm && s.flipSm)}
+            className={cx(s.pin, r.side === "l" && s.l)}
             style={{ left: `${left(r)}%`, top: `${top(r)}%` }}
             data-pin={r.id}
           >
-            <span className={s.ring} />
             <div className={s.sq} />
             <div className={s.lab}>
               {r.name}
@@ -84,49 +84,90 @@ export function WorldMap() {
         </div>
       </div>
       <div className={s.cap}>
-        <div className={s.wrap}>Lit by the real time of day. Each square is one city's check travelling to the server.</div>
+        <div className={s.wrap}>Lit by the real time of day. Each square is one city's check, out to the server and back.</div>
       </div>
     </div>
   );
 }
 
-export type PinState = "ok" | "bad" | null;
+type Pin = RegionId | "TGT";
+type Cell = { x: number; y: number; /** Distance to the server, in px. */ d: number; fill: string };
 
 export type MapDriver = {
-  /** Draws the checks of a round at time `t` (ms on the axis); `doneAt` holds when each city finished, in elapsed ms. */
-  frame(scen: Scenario, t: number, elapsed: number, doneAt: Partial<Record<RegionId, number>>): void;
-  pin(id: RegionId, state: PinState): void;
-  targetError(on: boolean): void;
-  ping(): void;
+  /** Draws the checks of a round at time `t` (ms on the axis). `now` moves the dashes and waves; null draws them at rest. */
+  frame(round: Round, t: number, now: number | null): void;
+  pin(id: Pin, state: "ok" | "bad"): void;
+  /** Every pin back to waiting. */
+  clear(): void;
+  /** The verdict spreads out from the server over the land, as far as it matters. */
+  wave(verdict: SimVerdict): void;
+  /** The land appears from the server outwards. Drawn by frame(). */
+  reveal(): void;
+  /** Drops any wave or reveal that is still running. */
+  settle(): void;
   destroy(): void;
 };
+
+const REVEAL_MS = 1300;
+const WAVE_MS = 1500;
+const WAVE_REACH: Record<SimVerdict, number> = { UP: 0.55, DEGRADED: 0.3, DOWN: 0.95 };
+/** A check that timed out stops this far along its way. */
+const STUCK = 0.42;
 
 /** Sizes the canvases, keeps the day/night shading and local clocks current, and draws the travelling checks. */
 export function createMapDriver(root: HTMLElement, onResize: () => void): MapDriver {
   const cellsCv = root.querySelector<HTMLCanvasElement>("[data-cells]")!;
   const fxCv = root.querySelector<HTMLCanvasElement>("[data-fx]")!;
+  const land = cellsCv.getContext("2d");
   const fx = fxCv.getContext("2d");
   const pins = new Map<string, HTMLElement>();
   root.querySelectorAll<HTMLElement>("[data-pin]").forEach((p) => pins.set(p.dataset.pin!, p));
   const color = (name: string) => getComputedStyle(root).getPropertyValue(`--${name}`).trim() || "#888888";
+  const palette = { night: color("map-night"), day: color("day"), good: color("good"), alert: color("alert"), path: color("edge") };
   let W = 0;
   let H = 0;
-  const proj = (p: Place): Pt => ({ x: ((p.lon - LON_W) / (LON_E - LON_W)) * W, y: ((LAT_TOP - p.lat) / (LAT_TOP - LAT_BOT)) * H });
+  let side = 2;
+  let reach = 0;
+  let cells: Cell[] = [];
+  let waves: { from: number | null; verdict: SimVerdict }[] = [];
+  let revealing: { from: number | null } | null = null;
+  const proj = (p: { lon: number; lat: number }): Pt => ({
+    x: ((p.lon - LON_W) / (LON_E - LON_W)) * W,
+    y: ((LAT_TOP - p.lat) / (LAT_TOP - LAT_BOT)) * H,
+  });
 
-  function drawCells() {
-    const ctx = cellsCv.getContext("2d");
-    if (!ctx) return;
-    ctx.clearRect(0, 0, W, H);
+  /** Places every land cell and lights it by the sun at this moment. */
+  function layOut() {
     const now = new Date();
-    const n = rgb(color("map-night"));
-    const d = rgb(color("day"));
-    const size = Math.max(1.5, (W / (LON_E - LON_W)) * STEP * 0.56);
-    for (const [lon, lat] of getLandCells()) {
-      const t = Math.max(0, Math.min(1, (sunAlt(lon, lat, now) + 0.1) / 0.28));
-      const c = n.map((v, i) => Math.round(v + (d[i] - v) * t * 0.62));
-      ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
-      const p = proj({ name: "", lon, lat });
-      ctx.fillRect(Math.round(p.x - size / 2), Math.round(p.y - size / 2), Math.round(size), Math.round(size));
+    const n = rgb(palette.night);
+    const d = rgb(palette.day);
+    const server = proj(TARGET);
+    side = Math.max(2, Math.round((W / (LON_E - LON_W)) * STEP * 0.56));
+    cells = getLandCells().map(([lon, lat]) => {
+      const lit = Math.max(0, Math.min(1, (sunAlt(lon, lat, now) + 0.1) / 0.28)) * 0.62;
+      const [r, g, b] = n.map((v, i) => Math.round(v + (d[i] - v) * lit));
+      const p = proj({ lon, lat });
+      return {
+        x: Math.round(p.x - side / 2),
+        y: Math.round(p.y - side / 2),
+        d: Math.hypot(p.x - server.x, p.y - server.y),
+        fill: `rgb(${r},${g},${b})`,
+      };
+    });
+    reach = cells.reduce((m, c) => Math.max(m, c.d), 0);
+  }
+
+  /** Draws the land; `k` below 1 shows only what the reveal has reached. */
+  function drawLand(k = 1) {
+    if (!land) return;
+    land.clearRect(0, 0, W, H);
+    const radius = k * reach * 1.05;
+    for (const c of cells) {
+      if (k < 1 && c.d > radius) continue;
+      const size = k < 1 ? side * Math.min(1, (radius - c.d) / 60) : side;
+      const inset = (side - size) / 2;
+      land.fillStyle = c.fill;
+      land.fillRect(c.x + inset, c.y + inset, size, size);
     }
   }
 
@@ -140,7 +181,9 @@ export function createMapDriver(root: HTMLElement, onResize: () => void): MapDri
       cv.height = Math.round(H * dpr);
       cv.getContext("2d")?.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
-    drawCells();
+    if (!land) return;
+    layOut();
+    if (!revealing) drawLand();
   }
 
   const tzFmt = new Map(
@@ -153,13 +196,19 @@ export function createMapDriver(root: HTMLElement, onResize: () => void): MapDri
     }
   }
 
-  function arc(ctx: CanvasRenderingContext2D, a: Pt, c: Pt, b: Pt, from: number, to: number) {
-    ctx.beginPath();
-    const n = 48;
-    for (let i = 0; i <= n; i++) {
-      const p = bez(a, c, b, from + ((to - from) * i) / n);
-      if (i) ctx.lineTo(p.x, p.y);
-      else ctx.moveTo(p.x, p.y);
+  function drawWaves(ctx: CanvasRenderingContext2D, now: number) {
+    waves = waves.filter((w) => now - (w.from ??= now) < WAVE_MS);
+    for (const w of waves) {
+      const k = (now - w.from!) / WAVE_MS;
+      const radius = (1 - (1 - k) ** 2) * reach * WAVE_REACH[w.verdict];
+      ctx.fillStyle = w.verdict === "UP" ? palette.good : palette.alert;
+      for (const c of cells) {
+        const off = Math.abs(c.d - radius);
+        if (off >= 42) continue;
+        ctx.globalAlpha = (1 - off / 42) * (1 - k) * 0.95;
+        ctx.fillRect(c.x, c.y, side, side);
+      }
+      ctx.globalAlpha = 1;
     }
   }
 
@@ -167,96 +216,99 @@ export function createMapDriver(root: HTMLElement, onResize: () => void): MapDri
   clocks();
   const minute = setInterval(() => {
     clocks();
-    drawCells();
+    if (!land) return;
+    layOut();
+    if (!revealing) drawLand();
   }, 60_000);
   let rz = 0;
-  let lastW = W;
   const resized = () => {
     clearTimeout(rz);
     rz = window.setTimeout(() => {
-      if (root.getBoundingClientRect().width === lastW) return;
+      const r = root.getBoundingClientRect();
+      if (r.width === W && r.height === H) return;
       size();
-      lastW = W;
       onResize();
     }, 120);
   };
   window.addEventListener("resize", resized);
-  // Web fonts can shift the layout after the first paint.
-  void document.fonts?.ready.then(() => {
-    size();
-    onResize();
-  });
 
   return {
-    frame(scen, t, elapsed, doneAt) {
+    frame(round, t, now) {
       if (!fx) return;
-      const P = { line2: color("line-2"), alert: color("alert"), day: color("day") };
+      if (revealing && now !== null) {
+        const k = Math.min(1, (now - (revealing.from ??= now)) / REVEAL_MS);
+        drawLand(1 - (1 - k) ** 3);
+        if (k === 1) revealing = null;
+      }
       fx.clearRect(0, 0, W, H);
-      const tp = proj(TARGET);
+      if (now !== null) drawWaves(fx, now);
+      const server = proj(TARGET);
       for (const r of REGIONS) {
-        const l = scen.lanes[r.id];
-        const a = proj(r);
-        const c = ctrl(a, tp);
+        const l = round.lanes[r.id];
+        const from = proj(r);
+        const mid = ctrl(from, server);
+        const path = (stroke: string, width: number, alpha: number) => {
+          fx.beginPath();
+          fx.moveTo(from.x, from.y);
+          fx.quadraticCurveTo(mid.x, mid.y, server.x, server.y);
+          fx.strokeStyle = stroke;
+          fx.lineWidth = width;
+          fx.globalAlpha = alpha;
+          fx.stroke();
+          fx.globalAlpha = 1;
+        };
         fx.setLineDash([2, 5]);
-        fx.strokeStyle = P.line2;
-        fx.lineWidth = 1;
-        arc(fx, a, c, tp, 0, 1);
-        fx.stroke();
+        fx.lineDashOffset = now === null ? 0 : -now / 60;
+        path(palette.path, 1, 1);
         fx.setLineDash([]);
         if (t <= 0) continue;
-        const stopped = l.fail && t >= AXIS;
-        const pr = l.fail ? Math.min(t / AXIS, 1) * 0.42 : Math.min(t / l.total, 1);
-        fx.strokeStyle = l.fail ? P.alert : P.day;
-        fx.globalAlpha = 0.85;
-        fx.lineWidth = 1.5;
-        arc(fx, a, c, tp, 0, pr);
-        fx.stroke();
+
+        const u = l.timedOut ? Math.min(t / AXIS, 1) * STUCK : Math.min(t / l.total, 1);
+        if (!l.timedOut && u >= 1) {
+          path(failed(l) ? palette.alert : palette.good, 1.5, 0.35);
+          continue;
+        }
+        // There and back: the request goes out, and the answer comes home. A timeout never gets there.
+        const back = l.timedOut ? 0 : Math.max(0, u * 2 - 1);
+        const out = l.timedOut ? u : Math.min(1, u * 2);
+        fx.fillStyle = l.timedOut || (back > 0 && failed(l)) ? palette.alert : palette.good;
+        for (let i = 0; i < 14; i++) {
+          const p = bez(from, mid, server, back > 0 ? Math.min(1, 1 - back + i * 0.018) : Math.max(0, out - i * 0.018));
+          const sz = 7 - i * 0.35;
+          fx.globalAlpha = (1 - i / 14) * 0.95;
+          fx.fillRect(p.x - sz / 2, p.y - sz / 2, sz, sz);
+        }
         fx.globalAlpha = 1;
-        const p = bez(a, c, tp, pr);
-        if (stopped) {
-          fx.strokeStyle = P.alert;
+        if (l.timedOut && t >= AXIS) {
+          const p = bez(from, mid, server, STUCK);
+          fx.strokeStyle = palette.alert;
           fx.lineWidth = 2;
           fx.beginPath();
-          fx.moveTo(p.x - 5, p.y - 5);
-          fx.lineTo(p.x + 5, p.y + 5);
-          fx.moveTo(p.x + 5, p.y - 5);
-          fx.lineTo(p.x - 5, p.y + 5);
+          fx.moveTo(p.x - 6, p.y - 6);
+          fx.lineTo(p.x + 6, p.y + 6);
+          fx.moveTo(p.x + 6, p.y - 6);
+          fx.lineTo(p.x - 6, p.y + 6);
           fx.stroke();
-        } else if (pr < 1) {
-          fx.fillStyle = l.fail ? P.alert : P.day;
-          fx.fillRect(Math.round(p.x - 3), Math.round(p.y - 3), 6, 6);
-        }
-        const done = doneAt[r.id];
-        if (done != null && !l.fail) {
-          const age = elapsed - done;
-          if (age >= 0 && age < 900) {
-            const k = age / 900;
-            const sz = 14 + k * 30;
-            fx.strokeStyle = l.status ? P.alert : P.day;
-            fx.globalAlpha = 1 - k;
-            fx.lineWidth = 1;
-            fx.strokeRect(Math.round(tp.x - sz / 2) + 0.5, Math.round(tp.y - sz / 2) + 0.5, Math.round(sz), Math.round(sz));
-            fx.globalAlpha = 1;
-          }
         }
       }
     },
     pin(id, state) {
-      const p = pins.get(id);
-      if (!p) return;
-      p.classList.toggle(s.ok, state === "ok");
-      p.classList.toggle(s.bad, state === "bad");
+      pins.get(id)?.classList.add(s[state]);
     },
-    targetError(on) {
-      pins.get("TGT")?.classList.toggle(s.err, on);
+    clear() {
+      for (const p of pins.values()) p.classList.remove(s.ok, s.bad);
     },
-    ping() {
-      for (const r of REGIONS) {
-        const p = pins.get(r.id);
-        if (!p) continue;
-        p.classList.remove(s.ping);
-        void p.offsetWidth;
-        p.classList.add(s.ping);
+    wave(verdict) {
+      waves.push({ from: null, verdict });
+    },
+    reveal() {
+      revealing = { from: null };
+    },
+    settle() {
+      waves = [];
+      if (revealing) {
+        revealing = null;
+        drawLand();
       }
     },
     destroy() {

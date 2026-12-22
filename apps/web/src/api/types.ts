@@ -85,8 +85,8 @@ export type CheckPoint = {
   isColdStart: boolean;
 };
 
-/** One closed round on the dashboard: which regions answered, and whether each passed. */
-export type HistoryRound = { scheduledAt: string; verdict: VerdictName; regions: Record<string, boolean> };
+/** One closed round on the dashboard: every region that was asked, true for passed, null for no answer. */
+export type HistoryRound = { scheduledAt: string; verdict: VerdictName; regions: Record<string, boolean | null> };
 
 export type RoundRow = {
   scheduledAt: string;

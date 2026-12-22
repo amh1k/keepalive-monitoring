@@ -1,11 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Link } from "react-router";
-import { keys, useMonitors, useRegions } from "../api/queries";
-import type { MonitorSummary, VerdictName } from "../api/types";
+import { keys, useHistory, useMonitors, useRegions } from "../api/queries";
+import type { HistoryRound, MonitorSummary, VerdictName } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import app from "../components/app.module.css";
+import { addLiveAnswers, type LiveByMonitor, type LiveRounds } from "../components/historyRounds";
+import { HistoryWeave, ROUNDS } from "../components/HistoryWeave";
 import { Loading, LoadError } from "../components/LoadState";
 import { RegionChips, useChanges } from "../components/RegionChips";
 import { joinCities, useCityName } from "../components/regions";
@@ -166,23 +168,36 @@ function Since({ verdict, since }: { verdict: VerdictName | null; since: number 
   return forDuration(now - since);
 }
 
-/** One monitor. Memoized: a live update changes one monitor's object, so only its row renders again. */
-const Row = memo(function Row({ m, allRegions }: { m: MonitorSummary; allRegions: string[] }) {
+type RowProps = {
+  m: MonitorSummary;
+  allRegions: string[];
+  past: HistoryRound[] | undefined;
+  live: LiveRounds | undefined;
+  fill: RefObject<boolean>;
+};
+
+/** One monitor. Memoized: a live update changes one monitor's data, so only its row renders again. */
+const Row = memo(function Row({ m, allRegions, past, live, fill }: RowProps) {
   const verdict = verdictNow(m);
+  const status = m.state?.regionStatus;
+  // Before its first round has closed, a monitor does not say which cities check it.
+  const closedOnce = m.state !== null && (m.state.verdict !== "UNKNOWN" || sinceMs(m) > 0);
+  const cities = [...new Set([...(closedOnce ? [] : allRegions), ...Object.keys(status ?? {})])].sort();
+  const lanes = [...new Set([...allRegions, ...cities])].sort();
+  const to = `/app/monitors/${m.id}`;
   return (
     <li className={styles.row} data-id={m.id} data-testid={`monitor-row-${m.id}`}>
       <div className={styles.title}>
-        <Link to={`/app/monitors/${m.id}`} className={styles.name}>
+        <Link to={to} className={styles.name}>
           {m.name}
         </Link>
         <span className={styles.host}>{hostOf(m.target)}</span>
       </div>
-      {/* A paused monitor's last answers can be days old, so they are not shown as if they were current. */}
-      {!m.pausedAt && (
-        <div className={styles.votes}>
-          <RegionChips regions={verdict ? [] : allRegions} status={m.state?.regionStatus} />
-        </div>
-      )}
+      <div className={styles.votes}>
+        <HistoryWeave to={to} past={past} live={live} lanes={lanes} current={cities} fill={fill} dim={m.pausedAt !== null} />
+        {/* A paused monitor's last answers can be days old, so they are not shown as if they were current. */}
+        {!m.pausedAt && <RegionChips codes={cities} lanes={lanes} status={status} />}
+      </div>
       <div className={styles.verdict}>
         {m.pausedAt ? <span className={styles.paused}>Paused</span> : <VerdictBadge verdict={verdict} />}
         <span className={styles.since}>{m.pausedAt ? "no checks are sent" : <Since verdict={verdict} since={sinceMs(m)} />}</span>
@@ -191,8 +206,17 @@ const Row = memo(function Row({ m, allRegions }: { m: MonitorSummary; allRegions
   );
 });
 
+const NO_ROUNDS: HistoryRound[] = [];
+type WallProps = {
+  rows: MonitorSummary[];
+  allRegions: string[];
+  history: Record<string, HistoryRound[]> | undefined;
+  live: LiveByMonitor;
+  fill: RefObject<boolean>;
+};
+
 /** The rows in order. When that order changes, every row that moved slides from its old place to the new one. */
-function Wall({ rows, allRegions }: { rows: MonitorSummary[]; allRegions: string[] }) {
+function Wall({ rows, allRegions, history, live, fill }: WallProps) {
   const { paused } = useMotion();
   const ref = useRef<HTMLUListElement>(null);
   const before = useRef<{ top: Map<string, number>; rows: MonitorSummary[] }>({ top: new Map(), rows: [] });
@@ -224,7 +248,14 @@ function Wall({ rows, allRegions }: { rows: MonitorSummary[]; allRegions: string
   return (
     <ul className={styles.wall} ref={ref}>
       {rows.map((m) => (
-        <Row key={m.id} m={m} allRegions={allRegions} />
+        <Row
+          key={m.id}
+          m={m}
+          allRegions={allRegions}
+          past={history && (history[m.id] ?? NO_ROUNDS)}
+          live={live[m.id]}
+          fill={fill}
+        />
       ))}
     </ul>
   );
@@ -253,6 +284,9 @@ export function Dashboard() {
   const qc = useQueryClient();
   const me = useMe();
   const monitors = useMonitors();
+  const history = useHistory(ROUNDS);
+  // Answers from the live stream: they can come before the history does, and the history can lag behind them.
+  const [live, setLive] = useState<LiveByMonitor>({});
   const regions = useRegions();
   const city = useCityName();
   const list = monitors.data ?? NO_MONITORS;
@@ -269,6 +303,7 @@ export function Dashboard() {
         (u: LiveUpdate) => {
           // A round for the demo target: the demo state (rounds, incident, feed) is the source of truth.
           if (u.monitorId === chaos) void qc.invalidateQueries({ queryKey: demoKey });
+          setLive((old) => addLiveAnswers(old, u));
           qc.setQueryData<MonitorSummary[]>(keys.monitors, (old) => (old ? applyLiveToList(old, u) : old));
         },
         [qc, chaos],
@@ -276,6 +311,8 @@ export function Dashboard() {
       onReady: useCallback(() => {
         void qc.invalidateQueries({ queryKey: keys.monitors, exact: true });
         void qc.invalidateQueries({ queryKey: demoKey });
+        // Rounds that closed while the stream was down. A call already on its way is left to finish.
+        void qc.invalidateQueries({ queryKey: keys.history }, { cancelRefetch: false });
       }, [qc]),
     },
   );
@@ -287,6 +324,12 @@ export function Dashboard() {
 
   const rows = useMemo(() => inOrder(list), [list]);
   const watched = useMemo(() => list.map((m) => ({ id: m.id, name: m.name, verdict: verdictNow(m) })), [list]);
+  // The squares fill in once: with the first history of this visit, unless it was still here from the last one.
+  const fill = useRef(history.data === undefined);
+  const filled = history.data !== undefined && list.length > 0;
+  useEffect(() => {
+    if (filled) fill.current = false;
+  }, [filled]);
   const empty = monitors.isSuccess && list.length === 0;
   // Until the list has loaded, or when loading it again failed, the page can't say how things are.
   const now = empty
@@ -336,7 +379,20 @@ export function Dashboard() {
       {monitors.isError && <LoadError what="Your monitors" onRetry={() => void monitors.refetch()} />}
       {rows.length > 0 && (
         <section className={ex.ex} aria-label="Monitors">
-          <Wall rows={rows} allRegions={allRegions} />
+          <div className={styles.wallHead} aria-hidden="true">
+            <span>Monitor</span>
+            <span>Recent rounds, the newest on the right</span>
+            <span>Verdict</span>
+          </div>
+          <Wall rows={rows} allRegions={allRegions} history={history.data} live={live} fill={fill} />
+          {history.isError && !history.data && (
+            <p className={styles.noHistory}>
+              Past rounds could not be loaded. New ones still show here as they land.{" "}
+              <button type="button" className={app.linkbtn} onClick={() => void history.refetch()}>
+                Try again
+              </button>
+            </p>
+          )}
         </section>
       )}
     </section>

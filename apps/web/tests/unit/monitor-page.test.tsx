@@ -117,6 +117,10 @@ describe("monitor page", () => {
 
   it("a new monitor shows a waiting lane per city, and each fills when its answer arrives", async () => {
     monitor = detail({ state: null, latest: [] });
+    server.use(
+      http.get(url(`/api/v2/monitors/${MID}/checks`), () => HttpResponse.json({ checks: [] })),
+      http.get(url(`/api/v2/monitors/${MID}/rounds`), () => HttpResponse.json({ rounds: [] })),
+    );
     await openPage();
     for (const code of ["fra", "iad", "sin"]) {
       expect(screen.getByTestId(`region-chip-${code}`)).toHaveAttribute("data-state", "pending");
@@ -150,12 +154,12 @@ describe("monitor page", () => {
       ),
     );
     await openPage();
-    const chart = screen.getByTestId("latency-chart");
-    await waitFor(() => expect(chart).toHaveAttribute("data-points", "5"));
-    expect(chart).toHaveAttribute("data-failures", "1");
-    const legend = within(screen.getByRole("list", { name: "Cities in the chart" }));
-    expect(legend.getByText(/Frankfurt/)).toHaveTextContent("1 failed");
-    expect(legend.getByText(/Virginia/)).not.toHaveTextContent("failed");
+    const states = async (code: string) =>
+      [...(await screen.findByTestId(`track-${code}`)).querySelectorAll("[data-state]")].map((b) => b.getAttribute("data-state"));
+    expect(await states("fra")).toEqual(["pass", "fail", "pass"]);
+    expect(await states("iad")).toEqual(["pass", "pass", "pass"]);
+    // A failed bar has no measured height.
+    expect(screen.getByTestId("track-fra").querySelector<HTMLElement>('[data-state="fail"]')!.style.height).toBe("");
   });
 
   it("says that checks and rounds failed to load, and loads them on a retry", async () => {
@@ -167,20 +171,20 @@ describe("monitor page", () => {
       http.get(url(`/api/v2/monitors/${MID}/latency`), () => fail()),
     );
     await openPage();
-    const latency = screen.getByRole("region", { name: "Latency" });
+    const latency = screen.getByRole("region", { name: "The last rounds, one bar each" });
     const rounds = screen.getByRole("region", { name: "Recent rounds" });
     expect(await within(latency).findByRole("alert")).toHaveTextContent("could not be loaded");
     expect(await within(rounds).findByRole("alert")).toHaveTextContent("could not be loaded");
-    expect(screen.queryByTestId("latency-chart")).toBeNull();
+    expect(screen.queryByTestId("round-timeline")).toBeNull();
     expect(within(rounds).queryByText(/No finished rounds/)).toBeNull();
 
     broken = false;
     await userEvent.click(within(latency).getByRole("button", { name: "Try again" }));
     await userEvent.click(within(rounds).getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(screen.getByTestId("latency-chart")).toHaveAttribute("data-points", "3"));
+    expect(await screen.findByTestId("round-timeline")).toHaveAttribute("data-rounds", "1");
     expect(await within(rounds).findByTestId("round-verdict")).toHaveTextContent("Up");
 
-    await userEvent.click(within(latency).getByRole("button", { name: "24 h" }));
+    await userEvent.click(within(latency).getByRole("button", { name: "24 h latency" }));
     expect(await within(latency).findByRole("alert")).toHaveTextContent("could not be loaded");
   });
 
@@ -218,7 +222,9 @@ describe("monitor page", () => {
 
   it("monitor page applies a live update", async () => {
     await openPage();
-    await waitFor(() => expect(screen.getByTestId("latency-chart")).toHaveAttribute("data-points", "3"));
+    const bars = () => screen.getByTestId("round-timeline").querySelectorAll('i[data-state="pass"]').length;
+    await screen.findByTestId("round-timeline");
+    expect(bars()).toBe(3);
     expect(screen.getByTestId("verdict-badge")).toHaveTextContent("Up");
     expect(FakeEventSource.last.url).toContain(`/api/v2/live?monitors=${MID}`);
     expect(FakeEventSource.last.init).toEqual({ withCredentials: true });
@@ -232,8 +238,8 @@ describe("monitor page", () => {
     const chip = screen.getByTestId("region-chip-iad");
     expect(chip).toHaveAttribute("data-state", "up");
     expect(chip).toHaveTextContent("345 ms");
-    // The first update failed, so only the second adds a chart point.
-    await waitFor(() => expect(screen.getByTestId("latency-chart")).toHaveAttribute("data-points", "4"));
+    // The first update failed, so only the second adds a bar with a time.
+    await waitFor(() => expect(bars()).toBe(4));
   });
 
   it("monitor page reloads over REST on every ready", async () => {

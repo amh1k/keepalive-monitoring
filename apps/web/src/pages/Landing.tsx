@@ -8,6 +8,7 @@ import { usePageTitle } from "../app/usePageTitle";
 import { formMessage } from "../auth/messages";
 import { startSession, useMe } from "../auth/session";
 import { readAddress } from "../landing/address";
+import { AlertPathExhibit } from "../landing/AlertPathExhibit";
 import { BotRequest } from "../landing/BotRequest";
 import { CertCountdown } from "../landing/CertCountdown";
 import { Hero } from "../landing/HeroRound";
@@ -284,6 +285,21 @@ export function Landing() {
               <CertCountdown />
               <KeywordScan />
             </div>
+          </div>
+        </div>
+      </section>
+
+      <section className={styles.sec} id="alert">
+        <div className={styles.wrap}>
+          <div className={styles.secHead}>
+            <h2 className={styles.display}>Two bad rounds, then one message each</h2>
+            <p className={styles.lede}>
+              Keepalive opens one incident and tells each of your channels once, not once per failed check. If a channel
+              doesn't answer, it tries again after 5 seconds, then 30, up to 8 times.
+            </p>
+          </div>
+          <div className={styles.secBody}>
+            <AlertPathExhibit />
           </div>
         </div>
       </section>

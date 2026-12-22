@@ -7,7 +7,7 @@
   width: min(1240px, 100% - 48px);
   margin-inline: auto;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 540px);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 560px);
   gap: 56px;
   align-items: start;
   padding-top: 44px;
@@ -15,35 +15,105 @@
 
 /* Round console */
 .console {
-  --name-w: 92px;
-  --res-w: 84px;
+  --name-w: 112px;
+  --res-w: 78px;
+  --gap: 12px;
 }
 
 .host {
   font-size: 14px;
 }
 
+.headRow {
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.invite {
+  color: var(--text);
+}
+
 .body {
   padding: 18px 18px 14px;
 }
 
-.row {
+.lanes {
+  position: relative;
   display: grid;
-  grid-template-columns: var(--name-w) minmax(0, 1fr) var(--res-w);
   gap: 12px;
-  align-items: center;
+  padding: 8px 0 24px;
 }
 
-.axis {
+.lane {
+  display: grid;
+  grid-template-columns: var(--name-w) minmax(0, 1fr) var(--res-w);
+  gap: var(--gap);
+  align-items: center;
+  min-height: 28px;
   position: relative;
+  z-index: 1;
+}
+
+/* The grid lines, the playhead and the axis share the lanes' middle column. */
+.over {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  bottom: 20px;
+  left: calc(var(--name-w) + var(--gap));
+  right: calc(var(--res-w) + var(--gap));
+  pointer-events: none;
+}
+
+.over.lines {
+  z-index: 0;
+  background: linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 25% 100%;
+  border-right: 1px solid var(--line);
+}
+
+.playhead {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+
+.playhead.on {
+  opacity: 1;
+}
+
+.playhead::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 1px;
+  background: var(--accent);
+}
+
+.playhead span {
+  position: absolute;
+  bottom: -19px;
+  left: 0;
+  transform: translateX(-50%);
+  font: 12px/16px var(--mono);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.over.axis {
+  top: auto;
+  bottom: 0;
   height: 16px;
-  font: 11px var(--mono);
+  font: 12px/16px var(--mono);
   color: var(--muted);
+  transition: opacity 0.2s;
+}
+
+.over.axis.off {
+  opacity: 0;
 }
 
 .axis span {
   position: absolute;
-  top: 0;
   transform: translateX(-50%);
   white-space: nowrap;
 }
@@ -56,97 +126,67 @@
   transform: translateX(-100%);
 }
 
-.lanes {
-  position: relative;
-  display: grid;
-  gap: 14px;
-  margin-top: 8px;
-  padding-bottom: 22px;
+/* A plug: the square slides to the right when it is in. */
+.plug {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: 400 14px/1.3 var(--sans);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-.lanes::before,
-.phLayer {
+.sw {
+  position: relative;
+  width: 26px;
+  height: 14px;
+  flex: none;
+  box-shadow: inset 0 0 0 1px var(--edge);
+  transition: box-shadow var(--t-tap);
+}
+
+.sw::after {
   content: "";
   position: absolute;
-  top: -4px;
-  bottom: 18px;
-  left: calc(var(--name-w) + 12px);
-  right: calc(var(--res-w) + 12px);
-}
-
-.lanes::before {
-  background: linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 25% 100%;
-  border-right: 1px solid var(--line);
-  z-index: 0;
-}
-
-.lane {
-  position: relative;
-  z-index: 1;
-}
-
-.phLayer {
-  z-index: 2;
-  pointer-events: none;
-}
-
-.ph {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 1px;
-  background: var(--accent);
-  opacity: 0;
-}
-
-.ph.on {
-  opacity: 1;
-}
-
-.ph span {
-  position: absolute;
-  bottom: -18px;
-  left: 0;
-  transform: translateX(-50%);
-  font: 11px var(--mono);
-  color: var(--accent);
-  white-space: nowrap;
-}
-
-.name {
-  font-size: 14px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.name i {
-  width: 8px;
-  height: 8px;
-  background: var(--line-2);
-  flex: none;
-  transition: background-color 0.2s;
-}
-
-.lane.ok .name i {
-  background: var(--day);
-}
-
-.lane.bad .name i {
+  left: 2px;
+  top: 2px;
+  width: 10px;
+  height: 10px;
   background: var(--alert);
+  transition:
+    transform 0.32s var(--e-land),
+    background-color 0.2s;
+}
+
+.plug[aria-checked="true"] .sw::after {
+  transform: translateX(12px);
+  background: var(--good);
+}
+
+.plug:hover .sw {
+  box-shadow: inset 0 0 0 1px var(--text);
 }
 
 .track {
   display: grid;
   grid-template-columns: repeat(40, minmax(0, 1fr));
   gap: 2px;
-  height: 16px;
+  height: 18px;
 }
 
 .track > b {
   width: auto;
   height: auto;
+  animation-duration: 0.9s;
+  transition:
+    background-color 0.16s,
+    opacity 0.16s;
 }
 
 .res {
@@ -164,11 +204,15 @@
   color: var(--alert);
 }
 
+.server {
+  margin-bottom: 10px;
+}
+
 .legend {
   display: flex;
-  gap: 16px;
+  gap: 4px 14px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
 }
 
@@ -185,99 +229,161 @@
   align-items: center;
   padding: 16px 18px;
   border-top: 1px solid var(--line);
-}
-
-.ballotLabel {
-  margin: 0 0 6px;
-  font-size: 12px;
-  color: var(--muted);
+  min-height: 132px;
 }
 
 .ballot {
   display: grid;
-  grid-template-columns: repeat(3, 52px);
-  gap: 10px;
+  grid-template-columns: repeat(3, 54px);
+  gap: 8px;
 }
 
 .slot {
   display: grid;
-  gap: 5px;
+  gap: 6px;
   justify-items: start;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
 }
 
 .slot b {
+  position: relative;
   display: block;
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--line-2);
+  width: 30px;
+  height: 30px;
+  box-shadow: inset 0 0 0 1px var(--line-2);
 }
 
-.slot.ok b {
+.slot b::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+
+.slot.ok b::after,
+.slot.fail b::after {
   background: var(--day);
-  border-color: var(--day);
+  opacity: 1;
 }
 
-.slot.fail b {
-  background: repeating-linear-gradient(135deg, var(--alert) 0 3px, transparent 3px 6px);
-  border-color: var(--alert);
-}
-
-.slot.err b {
+.slot.fail b::after {
   background: var(--alert);
-  border-color: var(--alert);
 }
 
-.slot.drop b {
-  animation: drop 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
+/* The vote shows when the square that flew here has landed. */
+.slot.landing b::after {
+  animation: land var(--t-land) var(--e-land) 400ms backwards;
 }
 
-@keyframes drop {
-  from {
-    transform: translateY(-10px);
+@keyframes land {
+  0% {
+    transform: scale(1.22);
     opacity: 0;
+  }
+  1% {
+    opacity: 1;
   }
 }
 
-.vMask {
-  overflow: hidden;
+/* While votes are coming in, the last verdict dims: it is old news, not the answer. */
+.verdict > * {
+  transition: opacity 0.2s;
+}
+
+.verdict.counting > * {
+  opacity: 0.38;
 }
 
 .vWord {
-  font-family: var(--display);
-  font-weight: var(--display-weight);
-  letter-spacing: var(--display-track);
   font-size: 42px;
-  line-height: 1.1;
-  transform: translateY(105%);
-  transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.vWord.up {
-  color: var(--day);
+/* The badge rolls right-aligned words; here they start at the left edge, and the old one keeps its colour. */
+.vWord [data-was] {
+  min-width: 5em;
 }
 
-.vWord.deg,
-.vWord.down {
-  color: var(--alert);
-}
-
-.verdict.show .vWord {
-  transform: none;
+.vWord [data-was]::before {
+  right: auto;
+  left: 0;
 }
 
 .vText {
   margin: 2px 0 0;
   font-size: 14px;
   color: var(--muted);
-  min-height: 3em;
-  opacity: 0;
-  transition: opacity 0.3s 0.15s;
+  min-height: 3.1em;
+  text-wrap: pretty;
 }
 
-.verdict.show .vText {
-  opacity: 1;
+.fade {
+  animation: fade 0.32s 0.2s backwards;
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+.after {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 64px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.past {
+  flex: none;
+  width: 179px;
+  overflow: hidden;
+}
+
+.past > span {
+  display: flex;
+  gap: 3px;
+}
+
+.slide {
+  animation: slide var(--t-land) var(--e-move);
+}
+
+@keyframes slide {
+  from {
+    transform: translateX(13px);
+  }
+}
+
+/* A fresh round shows once its square has flown down from the votes. */
+.slide > :last-child {
+  animation: arrive 950ms;
+}
+
+@keyframes arrive {
+  0%,
+  99% {
+    opacity: 0;
+  }
+}
+
+/* The layer the flying squares are drawn on. */
+.fx {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.fx i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform;
 }
 
 .bar {
@@ -287,12 +393,13 @@
   align-items: center;
   padding: 10px 18px;
   border-top: 1px solid var(--line);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
 }
 
 .bar button {
   min-height: 24px;
+  white-space: nowrap;
 }
 
 @media (max-width: 1060px) {
@@ -307,14 +414,28 @@
     width: calc(100% - 32px);
   }
 
-  .axis span:nth-child(2),
-  .axis span:nth-child(4) {
-    display: none;
+  .console {
+    --name-w: 106px;
+    --res-w: 66px;
+    --gap: 8px;
   }
 
-  .console {
-    --name-w: 76px;
-    --res-w: 70px;
+  .plug {
+    gap: 7px;
+    min-height: 32px;
+  }
+
+  .track {
+    gap: 1px;
+  }
+
+  /* Cells this thin would be all outline: keep only the hatching. */
+  .track > b {
+    box-shadow: none;
+  }
+
+  .res {
+    font-size: 12px;
   }
 
   .foot {
@@ -324,5 +445,29 @@
 
   .vWord {
     font-size: 34px;
+  }
+
+  /* Room for the longest verdict, so nothing below it moves. */
+  .vText {
+    min-height: 4.65em;
+  }
+
+  .after {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .after p {
+    min-height: 3.1em;
+  }
+}
+
+@media (max-width: 380px) {
+  .track {
+    gap: 0;
+  }
+
+  .axis span:nth-child(2) {
+    display: none;
   }
 }

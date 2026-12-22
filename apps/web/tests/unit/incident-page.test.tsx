@@ -168,6 +168,64 @@ describe("incident page", () => {
     await waitFor(() => expect(screen.getByTestId("incident-status")).toHaveAttribute("data-status", "ACKNOWLEDGED"));
     expect(acks).toBe(1);
     expect(screen.queryByRole("button", { name: "Acknowledge" })).toBeNull();
+    // The button that had the focus is gone: what replaced it takes the focus.
+    expect(screen.getByText("Acknowledged at 12:02:00 UTC.")).toHaveFocus();
+  });
+
+  it("the alert path shows the rounds that opened it and each channel's message", async () => {
+    inc = incidentDetail({
+      firstFailureAt: isoAt(T - 63_000),
+      alerts: [
+        { id: "a1", channelId: "c1", channelName: "#ops", channelType: "SLACK", event: "DOWN", status: "DELIVERED", attempts: 2, lastError: null, deliveredAt: isoAt(T + 7000) },
+        { id: "a2", channelId: "c2", channelName: "Bot", channelType: "WEBHOOK", event: "DOWN", status: "FAILED", attempts: 1, lastError: "HTTP 404", deliveredAt: null },
+      ],
+    });
+    stub();
+    rounds = [round(T + 57_000, "DOWN"), round(T - 3000, "DOWN"), round(T - 63_000, "DOWN"), round(T - 123_000, "UP")];
+    renderApp(`/app/incidents/${IID}`);
+    const path = await screen.findByRole("region", { name: "How the message got out" });
+    await waitFor(() => expect(within(path).getByText("Second in a row")).toBeInTheDocument());
+    expect(within(path).getByText("11:58:57")).toBeInTheDocument();
+    expect(within(path).getByText("11:59:57")).toBeInTheDocument();
+    const list = within(path).getByRole("list", { name: "Down message" });
+    expect(within(list).getByRole("listitem", { name: "#ops" })).toHaveTextContent("delivered at 12:00:07 on try 2");
+    expect(within(list).getByRole("listitem", { name: "Bot" })).toHaveTextContent("HTTP 404");
+  });
+
+  it("the path claims no second round when the rounds can't be loaded", async () => {
+    inc = incidentDetail();
+    stub();
+    server.use(http.get(url(`/api/v2/monitors/${MID}/rounds`), () => apiError(500, "INTERNAL")));
+    renderApp(`/app/incidents/${IID}`);
+    const path = await screen.findByRole("region", { name: "How the message got out" });
+    await screen.findByRole("alert");
+    expect(within(path).getByText("First bad round")).toBeInTheDocument();
+    expect(within(path).queryByText(/in a row/)).toBeNull();
+  });
+
+  it("with no channel to tell the path says so, and tells a deleted channel apart", async () => {
+    inc = incidentDetail({ timeline: [{ id: "1", at: isoAt(T), kind: "OPENED", actor: "system", data: {} }] });
+    stub();
+    const first = renderApp(`/app/incidents/${IID}`);
+    expect(await screen.findByText(/No channel was set up to tell, so no message went out/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Choose who gets told" })).toHaveAttribute("href", `/app/monitors/${MID}`);
+    first.unmount();
+    inc = incidentDetail(); // a message was queued, but its channel is gone
+    stub();
+    renderApp(`/app/incidents/${IID}`);
+    expect(await screen.findByText("The channels it told have been deleted since.")).toBeInTheDocument();
+  });
+
+  it("a live round refetches the incident, so the path moves by itself", async () => {
+    inc = incidentDetail();
+    stub();
+    renderApp(`/app/incidents/${IID}`);
+    await waitFor(() => expect(FakeEventSource.all).toHaveLength(1));
+    expect(FakeEventSource.last.url).toContain(MID);
+    inc = incidentDetail({ status: "RESOLVED", resolvedAt: isoAt(T + 50_000), durationMs: 50_000 });
+    FakeEventSource.last.emit("live", { monitorId: MID, verdict: "VERDICT_UP", verdictSinceMs: String(T), regions: {}, results: [] });
+    await waitFor(() => expect(screen.getByTestId("incident-status")).toHaveAttribute("data-status", "RESOLVED"));
+    expect(screen.getByRole("group", { name: "Incident" })).toHaveTextContent("Recovered after 50 s. It was failing with HTTP_5XX.");
   });
 
   it("a resolved incident has no Acknowledge button", async () => {

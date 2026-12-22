@@ -1,149 +1,148 @@
 import { useState } from "react";
 import type { LatestResult } from "../api/types";
 import ex from "../landing/exhibit.module.css";
-import { cx } from "../landing/motion";
+import { cx, useMotion } from "../landing/motion";
 import styles from "./components.module.css";
 import { useCityName } from "./regions";
+import { axisFor, cellState, failure, ms, PHASE_ORDER, segments, sum, type Answer, type CellState, type Round } from "./rounds";
 import { utcWhen } from "./when";
 
-const PHASES = [
-  ["dns", "dnsMs", "DNS"],
-  ["connect", "connectMs", "Connect"],
-  ["tls", "tlsMs", "TLS"],
-  ["ttfb", "ttfbMs", "First byte"],
-] as const;
+const CELL: Record<CellState, string> = { pass: ex.ok!, fail: ex.fail!, wait: ex.wait!, none: ex.none!, out: ex.none! };
+const CHIP: Record<CellState, string> = { pass: "up", fail: "down", wait: "pending", none: "none", out: "none" };
 
-type Segment = { phase: string; name: string; ms: number };
-
-/** The phases that happened. What is left of the total is transfer time only when the first byte arrived. */
-function segments(r: LatestResult, restName: string): Segment[] {
-  const out: Segment[] = [];
-  for (const [phase, key, name] of PHASES) {
-    const ms = r[key];
-    if (ms != null) out.push({ phase, name, ms });
-  }
-  const used = sum(out);
-  if (r.totalMs != null && r.totalMs > used && (r.ok || r.ttfbMs != null)) {
-    out.push({ phase: "rest", name: restName, ms: r.totalMs - used });
-  }
-  return out;
-}
-
-const sum = (segs: Segment[]) => segs.reduce((n, s) => n + s.ms, 0);
-const ms = (n: number) => `${n.toLocaleString("en-US")} ms`;
-
-const SHORT: Record<string, string> = {
-  LATENCY_EXCEEDED: "too slow",
-  KEYWORD_MISSING: "text missing",
-  KEYWORD_PRESENT: "text found",
-  TOO_MANY_REDIRECTS: "redirects",
-  BLOCKED_UNSAFE_TARGET: "blocked",
-  TIMEOUT_BODY: "cut off",
+type LaneProps = {
+  region: string;
+  city: string;
+  /** The round's time, or null before the first one. */
+  at: number | null;
+  state: CellState;
+  answer: Answer | undefined;
+  axis: number;
+  following: boolean;
+  waiting: string;
+  missedSince: string | null;
+  restName: string;
 };
 
-/** What came back, in two words: "HTTP 503", "too slow", "no answer". */
-function failure(r: LatestResult): string {
-  if (r.errorClass?.startsWith("HTTP_") && r.statusCode) return `HTTP ${r.statusCode}`;
-  return SHORT[r.errorClass ?? ""] ?? "no answer";
-}
+function Lane({ region, city, at, state, answer: a, axis, following, waiting, missedSince, restName }: LaneProps) {
+  // The cell lands and the bar takes its time only for an answer that arrived while the newest round was on screen.
+  const got = a ? at : null;
+  const [seen, setSeen] = useState({ got, at, following, landed: false });
+  if (got !== seen.got || at !== seen.at || following !== seen.following) {
+    const arrived = following && seen.following && got !== null && got !== seen.got && got >= (seen.at ?? 0);
+    setSeen({ got, at, following, landed: arrived || (seen.landed && got === seen.got) });
+  }
+  const { landed } = seen;
 
-/** The end of the shared scale: the next 1, 2, 4, 6 or 8 times a power of ten. */
-function axisFor(max: number): number {
-  const unit = 10 ** Math.floor(Math.log10(Math.max(10, max)));
-  return ([1, 2, 4, 6, 8].find((k) => k * unit >= max) ?? 10) * unit;
-}
+  const segs = a ? segments(a, restName) : [];
+  const failed = state === "fail";
+  const said =
+    state === "wait" ? waiting : state === "out" ? "not asked" : state === "none" ? "no answer" : failed ? failure(a!) : a!.totalMs != null ? ms(a!.totalMs) : "answered";
+  const numbers = segs.map((s) => ({ phase: s.phase as string, text: `${s.name} ${ms(s.ms)}` }));
+  if (failed && a!.totalMs != null) numbers.push({ phase: "failed", text: `Failed at ${ms(a!.totalMs)}` });
+  const detail = a?.errorDetail && (!failed || a.errorDetail !== failure(a)) ? a.errorDetail : null;
 
-type LaneProps = { region: string; city: string; result: LatestResult | undefined; axis: number; waiting: string; missedSince: string | null; restName: string };
-
-function Lane({ region, city, result: r, axis, waiting, missedSince, restName }: LaneProps) {
-  // The bar grows and the cell lands only for a result that arrived while the lane was on screen.
-  const at = r?.scheduledAt ?? null;
-  const [seen, setSeen] = useState({ at, landed: false });
-  if (at !== seen.at) setSeen({ at, landed: at !== null });
-  const landed = seen.landed && at !== null;
-
-  const segs = r ? segments(r, restName) : [];
-  const state = !r ? "pending" : r.ok ? "up" : "down";
-  const said = !r ? waiting : !r.ok ? failure(r) : r.totalMs != null ? ms(r.totalMs) : "answered";
-  const numbers = segs.map((s) => ({ phase: s.phase, text: `${s.name} ${ms(s.ms)}` }));
-  if (r && !r.ok && r.totalMs != null) numbers.push({ phase: "failed", text: `Failed at ${ms(r.totalMs)}` });
+  let start = 0;
+  const bars = PHASE_ORDER.map((phase) => {
+    const seg = segs.find((s) => s.phase === phase);
+    const from = start;
+    const len = seg ? Math.max(seg.ms / axis, 0.003) : 0;
+    start += len;
+    return { phase, from, len, on: seg !== undefined };
+  });
 
   return (
     <li className={styles.lane} data-testid={`waterfall-${region}`} data-landed={landed || undefined}>
-      <span className={styles.laneLabel} data-testid={`region-chip-${region}`} data-state={state}>
+      <span className={styles.laneLabel} data-testid={`region-chip-${region}`} data-state={CHIP[state]}>
         <span className={styles.city}>
-          <i key={at} className={cx(ex.cell, !r ? (waiting === "asking" ? ex.wait : ex.none) : r.ok ? ex.ok : ex.fail, landed && styles.land)} aria-hidden="true" />
+          <i key={landed ? got : "still"} className={cx(ex.cell, waiting === "asking" || state !== "wait" ? CELL[state] : ex.none, landed && styles.land)} aria-hidden="true" />
           {city}
         </span>{" "}
         <span className={styles.said}>{said}</span>
       </span>
-      <span className={styles.track} aria-hidden="true">
-        {r && (
-          <span key={at} className={cx(styles.bar, landed && styles.grow)}>
-            {segs.map((s) => (
-              <span key={s.phase} className={styles.seg} data-phase={s.phase} style={{ width: `${(s.ms / axis) * 100}%` }} />
-            ))}
-            {!r.ok && <span className={styles.seg} data-phase="failed" />}
-          </span>
-        )}
+      {/* Every phase is always there and only its place and length change, so one round grows or shrinks into the next. */}
+      <span className={styles.track} aria-hidden="true" data-track data-end={Math.min(1, start)}>
+        <span className={cx(styles.seg, styles.hatch)} data-phase={failed ? "failed" : undefined} />
+        {bars.map((b) => (
+          <span
+            key={b.phase}
+            className={cx(styles.seg, styles[b.phase])}
+            data-phase={b.on ? b.phase : undefined}
+            style={{ transform: `translateX(${b.from * 100}%) scaleX(${b.len})` }}
+          />
+        ))}
       </span>
-      {r && (
-        <span className={styles.under}>
+      {/* The line for the numbers is kept while a city is still asked, so an answer moves nothing below it. */}
+      <span className={styles.under}>
+        {numbers.length > 0 && (
           <span className={styles.numbers}>
             {numbers.map((n, i) => (
               <span key={n.phase} className={styles.number}>
-                <i className={styles.swatch} data-phase={n.phase} aria-hidden="true" />
+                <i className={cx(styles.swatch, styles[n.phase === "failed" ? "hatch" : n.phase])} data-phase={n.phase} aria-hidden="true" />
                 {n.text}
                 {i < numbers.length - 1 && <span className={ex.vh}>, </span>}
               </span>
             ))}
           </span>
-          {!r.ok && (r.errorClass || r.errorDetail) && (
-            <span className={styles.why}>
-              {r.errorClass && <b>{r.errorClass}</b>} {r.errorDetail !== failure(r) && r.errorDetail}
-            </span>
-          )}
-          {missedSince && <span className={styles.missed}>No newer answer since {missedSince} UTC.</span>}
-        </span>
-      )}
+        )}
+        {a && !a.ok && (a.errorClass || detail) && (
+          <span className={styles.why}>
+            {a.errorClass && <b>{a.errorClass}</b>} {detail}
+          </span>
+        )}
+        {missedSince && <span className={styles.missed}>No newer answer since {missedSince} UTC.</span>}
+      </span>
     </li>
   );
 }
 
-type Props = { regions: string[]; latest: LatestResult[]; intervalS: number; paused: boolean; followRedirects: boolean };
+type Props = {
+  round: Round | null;
+  open: boolean;
+  /** The newest round is shown, and the next one will replace it. */
+  following: boolean;
+  regions: string[];
+  latest: LatestResult[];
+  paused: boolean;
+  followRedirects: boolean;
+  /** The scale of the line above, so bars can be compared from round to round. */
+  top: number;
+};
 
 /** One lane per city: what came back, a bar of the request's phases on a shared scale, and every number in writing. */
-export function PhaseWaterfall({ regions, latest, intervalS, paused, followRedirects }: Props) {
+export function PhaseWaterfall({ round, open, following, regions, latest, paused, followRedirects, top }: Props) {
+  const still = useMotion().paused;
   const cityName = useCityName();
-  // Results of a region that was switched off stay in the API for a day; they are not part of the round.
-  const codes = regions.length > 0 ? regions : latest.map((r) => r.region);
-  const shown = latest.filter((r) => codes.includes(r.region));
-  const newest = Math.max(0, ...shown.map((r) => Date.parse(r.scheduledAt)));
+  const codes = round ? round.expected : regions;
   const restName = followRedirects ? "Redirects and transfer" : "Transfer";
   // A request that never got an answer would squash every other bar, so its wait is hatched instead of measured.
-  const longest = Math.max(0, ...shown.map((r) => sum(segments(r, restName)) * (r.ok ? 1 : 1.1)));
-  const axis = axisFor(longest);
+  const longest = Math.max(0, ...Object.values(round?.answers ?? {}).map((a) => sum(segments(a, restName)) * (a.ok ? 1 : 1.1)));
+  const axis = Math.max(top, axisFor(longest));
   return (
-    <div className={styles.waterfall}>
+    <div className={styles.waterfall} data-still={still || undefined}>
       <ul className={styles.lanes}>
         {codes.map((code) => {
-          const r = shown.find((x) => x.region === code);
-          const missed = !paused && r && newest - Date.parse(r.scheduledAt) > intervalS * 1000;
+          const state = round ? cellState(round, code, open) : "wait";
+          const last = latest.find((r) => r.region === code);
+          const missed = following && !paused && round && state === "none" && !round.answers[code] && last && Date.parse(last.scheduledAt) < round.t;
           return (
             <Lane
               key={code}
               region={code}
               city={cityName(code)}
-              result={r}
+              at={round?.t ?? null}
+              state={state}
+              answer={round?.answers[code]}
               axis={axis}
-              waiting={paused ? "not checked" : "asking"}
-              missedSince={missed ? utcWhen(r.scheduledAt) : null}
+              following={following}
+              waiting={!round && paused ? "not checked" : "asking"}
+              missedSince={missed ? utcWhen(last.scheduledAt) : null}
               restName={restName}
             />
           );
         })}
       </ul>
-      {shown.length > 0 && (
+      {round && (
         <div className={styles.axis} aria-hidden="true">
           <span>0</span>
           <span>{(axis / 2).toLocaleString("en-US")}</span>

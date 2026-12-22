@@ -1,11 +1,13 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { DemoRound, DemoState } from "../api/types";
+import { AlertPath } from "../components/AlertPath";
 import app from "../components/app.module.css";
 import { utcTime } from "../components/StatusCell";
 import { VERDICT as WORD } from "../components/VerdictBadge";
 import ex from "../landing/exhibit.module.css";
 import { cx, useMotion } from "../landing/motion";
 import s from "./BreakIt.module.css";
+import { demoPath, type SeenRounds } from "./demoPath";
 import { CITY, observe, PANEL_MODES, type PanelMode } from "./scenarios";
 import { useSetMode } from "./useDemo";
 
@@ -117,63 +119,77 @@ function Tape({ demo }: { demo: DemoState }) {
   );
 }
 
-function Ledger({ demo, mode }: { demo: DemoState; mode: PanelMode }) {
-  const steps = observe(mode, demo, Date.now());
+/** The path the alert takes, live: the demo's rounds, its incident and the message in the demo feed. */
+function Path({ demo }: { demo: DemoState }) {
+  const seen = useRef<SeenRounds>({});
+  const path = useMemo(() => demoPath(demo, seen.current), [demo]);
+  return (
+    <div className={s.path} role="group" aria-label="The way the alert takes">
+      <AlertPath {...path} />
+    </div>
+  );
+}
+
+function Expected({ demo, mode }: { demo: DemoState; mode: PanelMode }) {
+  return (
+    <div className={s.expected}>
+      <h3 className={s.cap}>
+        <span>Expected</span>
+        <span>{SWITCHES.find((w) => isOn(w, mode))?.name}</span>
+      </h3>
+      <ul className={s.steps} aria-label="Expected">
+        {observe(mode, demo, Date.now()).map((st) => (
+          <li key={st.id} data-done={st.done ? "true" : "false"}>
+            <span className={s.box} aria-hidden="true" />
+            <span>{st.label}</span>
+            <span className={s.ts}>{st.at ? utcTime(st.at) : "open"}</span>
+            {st.note && <span className={s.sub}>{st.note}</span>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** What every city answered in each round since the press, for whoever wants the detail. */
+function Observed({ demo }: { demo: DemoState }) {
   const since = Date.parse(demo.modeSince);
   const rounds = demo.rounds
     .filter((r) => Date.parse(r.scheduledAt) >= since)
     .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
   return (
-    <div className={s.ledger}>
-      <div>
-        <h3>
-          <span>Expected</span>
-          <span>{SWITCHES.find((w) => isOn(w, mode))?.name}</span>
-        </h3>
-        <ul className={s.steps} aria-label="Expected">
-          {steps.map((st) => (
-            <li key={st.id} data-done={st.done ? "true" : "false"}>
-              <span className={s.box} aria-hidden="true" />
-              <span>{st.label}</span>
-              <span className={s.ts}>{st.at ? utcTime(st.at) : "open"}</span>
-              {st.note && <span className={s.sub}>{st.note}</span>}
-            </li>
-          ))}
-        </ul>
-      </div>
-      <div>
-        <h3>
-          <span>What happened</span>
-          <span>{rounds.length === 1 ? "1 round" : `${rounds.length} rounds`}</span>
-        </h3>
-        <div className={s.obs}>
-          {rounds.length === 0 && <span>Waiting for the first round after the press.</span>}
-          {rounds.map((r) => (
-            <div key={r.scheduledAt} className={s.obsLine}>
-              <span>{utcTime(r.scheduledAt)}</span>
-              <span>
-                {REGIONS.map((code, i) => {
-                  const c = r.regions[code];
-                  return (
-                    <span key={code}>
-                      {i > 0 && ", "}
-                      <span className={c && !c.ok ? s.a : undefined}>
-                        {CITY[code]} {c == null ? "no answer yet" : c.ok ? (c.totalMs != null ? `${c.totalMs} ms` : "passed") : (c.errorClass ?? "failed")}
-                      </span>
+    <details className={s.observed}>
+      <summary>
+        <span>Every answer since the press</span>
+        <span>{rounds.length === 1 ? "1 round" : `${rounds.length} rounds`}</span>
+      </summary>
+      <div className={s.obs}>
+        {rounds.length === 0 && <span>Waiting for the first round after the press.</span>}
+        {rounds.map((r) => (
+          <div key={r.scheduledAt} className={s.obsLine}>
+            <span>{utcTime(r.scheduledAt)}</span>
+            <span>
+              {REGIONS.map((code, i) => {
+                const c = r.regions[code];
+                return (
+                  <span key={code}>
+                    {i > 0 && ", "}
+                    <span className={c && !c.ok ? s.a : undefined}>
+                      {CITY[code]} {c == null ? "no answer yet" : c.ok ? (c.totalMs != null ? `${c.totalMs} ms` : "passed") : (c.errorClass ?? "failed")}
                     </span>
-                  );
-                })}
-                . <b className={r.verdict === "UP" ? s.d : r.verdict ? s.a : undefined}>{r.verdict ? WORD[r.verdict] : "Still open"}</b>
-              </span>
-            </div>
-          ))}
-        </div>
+                  </span>
+                );
+              })}
+              . <b className={r.verdict === "UP" ? s.d : r.verdict ? s.a : undefined}>{r.verdict ? WORD[r.verdict] : "Still open"}</b>
+            </span>
+          </div>
+        ))}
       </div>
-    </div>
+    </details>
   );
 }
 
-/** The guest dashboard's break-it exhibit: switchboard, tape and the expected/observed ledger. */
+/** The guest dashboard's break-it exhibit: the switchboard, the alert path it sets off, and the rounds behind it. */
 export function BreakIt({ demo }: { demo: DemoState }) {
   const setMode = useSetMode();
   const { paused } = useMotion();
@@ -255,6 +271,8 @@ export function BreakIt({ demo }: { demo: DemoState }) {
         )}
       </div>
 
+      <Path demo={demo} />
+
       <div className={s.main}>
         <div className={s.tapeWrap}>
           <h3 className={s.cap}>
@@ -284,7 +302,10 @@ export function BreakIt({ demo }: { demo: DemoState }) {
             </span>
           </div>
         </div>
-        <Ledger demo={demo} mode={mode} />
+        <div className={s.behind}>
+          <Expected demo={demo} mode={mode} />
+          <Observed demo={demo} />
+        </div>
       </div>
       <div className={s.foot}>
         {demo.fastLane ? (

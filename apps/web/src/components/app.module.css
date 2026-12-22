@@ -179,7 +179,7 @@
 }
 
 .res {
-  color: var(--day);
+  color: var(--good);
 }
 
 .mute {
@@ -386,7 +386,8 @@
 
 .tlMarks {
   position: relative;
-  height: 64px;
+  /* One line per mark, so close ones never overlap. */
+  height: calc(8px + 22px * var(--marks, 1));
   margin-top: 4px;
 }
 
@@ -403,26 +404,27 @@
   position: absolute;
   left: 0;
   top: -36px;
-  height: 44px;
+  height: calc(44px + 22px * var(--row, 0));
   width: 1px;
   background: currentColor;
 }
 
 .mk span {
   display: block;
-  padding: 10px 0 0 6px;
+  padding: calc(10px + 22px * var(--row, 0)) 0 0 6px;
 }
 
-.mk.low::before {
-  height: 66px;
+/* Near the right edge the whole mark hangs to the left of its line, so it never widens the page. */
+.mk.right {
+  transform: translateX(-100%);
 }
 
-.mk.low span {
-  padding-top: 32px;
+.mk.right::before {
+  left: auto;
+  right: 0;
 }
 
 .mk.right span {
-  transform: translateX(-100%);
   padding-left: 0;
   padding-right: 6px;
 }
@@ -440,7 +442,7 @@
 }
 
 .mkResolved {
-  color: var(--day);
+  color: var(--good);
 }
 
 .tlAxis {
@@ -494,7 +496,7 @@
 }
 
 .kResolved {
-  color: var(--day);
+  color: var(--good);
 }
 
 /* Channels */
@@ -669,8 +671,8 @@
 }
 
 .tog input:checked {
-  background: var(--day);
-  border-color: var(--day);
+  background: var(--good);
+  border-color: var(--good);
 }
 
 .tog input:checked + span {

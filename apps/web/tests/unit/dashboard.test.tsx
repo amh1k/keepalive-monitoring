@@ -132,7 +132,8 @@ describe("dashboard", () => {
         return [...(this.parentElement?.children ?? [])].indexOf(this) * 70;
       });
       HTMLElement.prototype.animate = function (this: HTMLElement, frames: Keyframe[], opts: KeyframeAnimationOptions) {
-        slides(this.dataset.testid, frames[0]!.transform, opts.duration);
+        // The rows only: the squares inside them move too (history-weave.test.tsx).
+        if (this.dataset.testid) slides(this.dataset.testid, frames[0]!.transform, opts.duration);
         return {} as Animation;
       } as unknown as HTMLElement["animate"];
     });
