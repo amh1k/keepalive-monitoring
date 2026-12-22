@@ -42,7 +42,7 @@ var documentedPermissions = map[string]map[string][]string{
 	},
 	"ka_scheduler": {
 		"monitors": readOnly, "regions": readOnly,
-		"heartbeats":    {"SELECT", "UPDATE(published_ping_at)"},
+		"heartbeats":    {"SELECT", "UPDATE(published_ping_at)", "UPDATE(next_due_at)", "UPDATE(schedule_error)"},
 		"probes":        readInsUpd,
 		"system_events": {"INSERT"},
 	},
@@ -56,6 +56,7 @@ var documentedPermissions = map[string]map[string][]string{
 		"incident_events": readInsert, "outbox": readInsert, "cagg_backfill": readInsert,
 		"check_results":  {"SELECT", "INSERT", "UPDATE(is_cold_start)"},
 		"chaos_sessions": readOnly, "chaos_truth": readOnly,
+		"latency_1h": readOnly,
 	},
 	"ka_notifier": {
 		"notification_channels": readOnly,
@@ -273,6 +274,50 @@ func TestForbiddenStatementsAreRefusedForServiceLogins(t *testing.T) {
 			expectDenied(t, err)
 		})
 	}
+}
+
+// The scheduler writes when a cron job is next due and why its schedule can't be used, and nothing
+// else about it: the API owns the schedule, the pings and armed_at.
+func TestSchedulerWritesOnlyItsHeartbeatColumns(t *testing.T) {
+	err := inWorld(t, func(ctx context.Context, tx pgx.Tx, w world) error {
+		job := insertID(t, ctx, tx, `
+			WITH m AS (INSERT INTO monitors (user_id, type, name, regions) VALUES ($1, 'HEARTBEAT', 'job', '{}') RETURNING id)
+			INSERT INTO heartbeats (monitor_id, token_hash, token_prefix, period_s)
+			SELECT id, sha256(gen_random_uuid()::text::bytea), 'hb_', 3600 FROM m RETURNING monitor_id`, w.A.user)
+		asRole(t, ctx, tx, "ka_scheduler_svc")
+		tag, err := tx.Exec(ctx, `UPDATE heartbeats SET next_due_at = now(), schedule_error = 'bad expression', published_ping_at = now()
+		                          WHERE monitor_id = $1`, job)
+		if err == nil && tag.RowsAffected() != 1 {
+			t.Errorf("updated %d rows, want 1", tag.RowsAffected())
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatalf("the scheduler can't write its own columns: %v", err)
+	}
+	for _, set := range []string{"armed_at = now()", "period_s = 60", "cron_expr = NULL", "last_ping_at = now()"} {
+		t.Run(set, func(t *testing.T) {
+			err := inWorld(t, func(ctx context.Context, tx pgx.Tx, w world) error {
+				asRole(t, ctx, tx, "ka_scheduler_svc")
+				return exec(ctx, tx, `UPDATE heartbeats SET `+set+` WHERE false`)
+			})
+			expectDenied(t, err)
+		})
+	}
+}
+
+// Slowdown detection compares a check with the same hour on earlier days.
+func TestEvaluatorReadsLatency1h(t *testing.T) {
+	read := func(sql string) error {
+		return inWorld(t, func(ctx context.Context, tx pgx.Tx, w world) error {
+			asRole(t, ctx, tx, "ka_evaluator_svc")
+			return exec(ctx, tx, sql)
+		})
+	}
+	if err := read(`SELECT * FROM latency_1h LIMIT 1`); err != nil {
+		t.Fatalf("the evaluator can't read latency_1h: %v", err)
+	}
+	expectDenied(t, read(`SELECT * FROM latency_1m LIMIT 1`))
 }
 
 func serviceLogins() []string {

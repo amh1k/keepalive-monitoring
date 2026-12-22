@@ -26,6 +26,7 @@ describe("schemas", () => {
     expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: ["DOWN"] }] }).success).toBe(true);
     expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: [] }] }).success).toBe(false);
     expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: ["DEGRADED"] }] }).success).toBe(false);
+    expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: ["DOWN", "RECOVERED", "CERT_EXPIRY"] }] }).success).toBe(true);
     expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: ["DOWN"] }, { channelId: ID, events: ["RECOVERED"] }] }).success).toBe(false);
   });
 });

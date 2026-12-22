@@ -528,7 +528,7 @@ CREATE TYPE notify_event        AS ENUM ('DOWN', 'RECOVERED', 'DEGRADED', 'ANOMA
                                          'CERT_EXPIRY', 'TEST');
 CREATE TYPE outbox_status       AS ENUM ('PENDING', 'SENDING', 'DELIVERED', 'FAILED');
 CREATE TYPE deploy_source       AS ENUM ('WEBHOOK', 'GITHUB', 'DEMO');
-CREATE TYPE accuracy_kind       AS ENUM ('DETECTION', 'FALSE_ALERT', 'MISSED_OUTAGE', 'RECOVERY');
+CREATE TYPE accuracy_kind       AS ENUM ('DETECTION', 'FALSE_ALERT', 'MISSED_OUTAGE', 'RECOVERY', 'HELD_BACK');
 ```
 
 ### 4.2 Accounts and access
@@ -712,6 +712,9 @@ CREATE TABLE heartbeats (
   last_run_ms   integer,                                  -- /start → ping, when both arrived
   published_ping_at timestamptz,                          -- the last ping the scheduler put on the stream
   processed_ping_at timestamptz,                          -- the last ping the evaluator committed
+  armed_at          timestamptz  NOT NULL DEFAULT now(),  -- misses count from the later of the last ping and this
+  next_due_at       timestamptz,                          -- written by the scheduler, for display
+  schedule_error    text         CHECK (length(schedule_error) <= 200),  -- written by the scheduler
   FOREIGN KEY (monitor_id, monitor_type) REFERENCES monitors (id, type) ON DELETE CASCADE,
   CONSTRAINT heartbeats_schedule CHECK ((period_s IS NULL) <> (cron_expr IS NULL))
 );
@@ -1116,7 +1119,8 @@ CREATE TABLE outbox (
   FOREIGN KEY (channel_id, user_id)  REFERENCES notification_channels (id, user_id) ON DELETE CASCADE,
   FOREIGN KEY (incident_id, user_id) REFERENCES incidents (id, user_id)             ON DELETE CASCADE,
   CONSTRAINT outbox_delivered CHECK ((status = 'DELIVERED') = (delivered_at IS NOT NULL)),
-  CONSTRAINT outbox_channel_or_account CHECK (channel_id IS NOT NULL OR payload->>'kind' = 'confirm_account')
+  CONSTRAINT outbox_channel_or_account CHECK (channel_id IS NOT NULL OR coalesce(payload->>'kind', '') IN
+    ('confirm_account', 'reset_password', 'reset_provider_only', 'password_changed'))
 );
 -- The notifier's only hot query. The partial index holds just the rows still in flight, so it stays
 -- tiny while DELIVERED rows accumulate.
@@ -1225,7 +1229,7 @@ Each service connects as its own login role, a member of one of these group role
 |---|---|---|---|---|
 | `users`, `user_identities`, `refresh_tokens`, `api_tokens` | read/write | – | – | – |
 | `monitors` | read/write | read | read | – |
-| `heartbeats` | read/write | read, update `published_ping_at` | read, update `processed_ping_at` | – |
+| `heartbeats` | read/write | read, update `published_ping_at`, `next_due_at`, `schedule_error` | read, update `processed_ping_at` | – |
 | `regions` | read | read | read | – |
 | `probes` | read | read/write | – | – |
 | `notification_channels` | read/write | – | read | read |
@@ -1236,7 +1240,7 @@ Each service connects as its own login role, a member of one of these group role
 | `rounds` | read | – | read, insert, update | – |
 | `regressions`, `accuracy_measurements` | read | – | read, insert | – |
 | `check_results` | read | – | read, insert, update `is_cold_start` | – |
-| roll-ups (`latency_1m`, `latency_1h`, `uptime_1h`) | read | – | – | – |
+| roll-ups (`latency_1m`, `latency_1h`, `uptime_1h`) | read | – | read `latency_1h` | – |
 | `incidents` | read, update **ack columns only**, delete (with their monitor) | – | read/write | read `id`, `status` (escalation check) |
 | `incident_events` (append-only; rows go only when their incident is deleted with its monitor) | read, insert | – | read, insert | insert |
 | `outbox` | read, insert (tests), update **retry columns only** | – | read, insert | read, update, delete |
@@ -1275,7 +1279,7 @@ GRANT UPDATE (status, attempts, next_attempt_at, last_error) ON outbox TO ka_api
 
 -- scheduler
 GRANT SELECT ON monitors, heartbeats, regions TO ka_scheduler;
-GRANT UPDATE (published_ping_at) ON heartbeats TO ka_scheduler;
+GRANT UPDATE (published_ping_at, next_due_at, schedule_error) ON heartbeats TO ka_scheduler;
 GRANT UPDATE (processed_ping_at) ON heartbeats TO ka_evaluator;
 GRANT SELECT, INSERT, UPDATE ON probes TO ka_scheduler;
 GRANT INSERT ON system_events TO ka_scheduler;
@@ -1288,6 +1292,7 @@ GRANT SELECT, INSERT, UPDATE ON rounds TO ka_evaluator;
 GRANT SELECT, INSERT ON regressions, system_events, incident_events, outbox,
   accuracy_measurements, cagg_backfill TO ka_evaluator;
 GRANT SELECT, INSERT, UPDATE (is_cold_start) ON check_results TO ka_evaluator;
+GRANT SELECT ON latency_1h TO ka_evaluator;
 
 -- notifier
 GRANT SELECT ON notification_channels TO ka_notifier;
@@ -1511,11 +1516,12 @@ If Redis rejects the append, `published_ping_at` isn't updated and the next poll
 | `regressions` | 1 year | housekeeping job |
 | `chaos_sessions`, `chaos_truth` | 30 days after the session expires | housekeeping job |
 | `system_events`, `accuracy_measurements` | 90 days | housekeeping job |
+| `deploys` | 180 days | housekeeping job |
 
 The housekeeping deletes run **inside Postgres** on TimescaleDB's built-in job scheduler, so no service needs delete rights for cleanup, and nothing can run twice in parallel:
 
 ```sql
-CREATE PROCEDURE ka_housekeeping(job_id integer, config jsonb)
+CREATE OR REPLACE PROCEDURE ka_housekeeping(job_id integer, config jsonb)
 LANGUAGE plpgsql AS $$
 BEGIN
   DELETE FROM users                 WHERE is_guest AND guest_expires_at < now();
@@ -1528,6 +1534,7 @@ BEGIN
   DELETE FROM chaos_sessions        WHERE expires_at < now() - INTERVAL '30 days';
   DELETE FROM system_events         WHERE at < now() - INTERVAL '90 days';
   DELETE FROM accuracy_measurements WHERE measured_at < now() - INTERVAL '90 days';
+  DELETE FROM deploys               WHERE deployed_at < now() - INTERVAL '180 days';
 END $$;
 
 SELECT add_job('ka_housekeeping', INTERVAL '10 minutes');
