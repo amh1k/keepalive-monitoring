@@ -24,6 +24,7 @@ import { liveRouter } from "./live/routes.js";
 import { monitorsRouter } from "./monitors/routes.js";
 import { pingLimitKey, pingRouter } from "./ping/routes.js";
 import { regionsRouter } from "./regions/routes.js";
+import { clearsPages, publicStatusRouter } from "./status/public.js";
 import { statusRouter } from "./status/routes.js";
 
 export type Deps = {
@@ -124,6 +125,10 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
     unknown: limiter(deps, "hb-unknown", 15 * MIN, 60),
   }));
 
+  // Public status pages, on their own host in production (D90). No rate limit: visitors share Cloudflare's
+  // addresses, and the page memory protects the database.
+  app.use("/s", publicStatusRouter(deps));
+
   app.use("/api", cors({ origin: config.webOrigins, credentials: true }));
   app.use("/api", (req, _res, next) => {
     if (STATE_CHANGING.has(req.method)) {
@@ -148,11 +153,11 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
 
   app.use("/api/v2/live", liveRouter(deps, new LiveHub(deps.subscriber, deps.log), opts.heartbeatMs));
   app.use("/api/v2/regions", regionsRouter(deps));
-  app.use("/api/v2/monitors", monitorsRouter(deps));
+  app.use("/api/v2/monitors", clearsPages(deps), monitorsRouter(deps));
   // Test sends: 5 per 10 min per user (the route runs after requireUser).
   app.use("/api/v2/channels", channelsRouter(deps, { test: limiter(deps, "test", 10 * MIN, 5, (req) => req.user!.id) }));
   app.use("/api/v2/alerts", alertsRouter(deps));
-  app.use("/api/v2/incidents", incidentsRouter(deps));
+  app.use("/api/v2/incidents", clearsPages(deps), incidentsRouter(deps));
   app.use("/api/v2/status-pages", statusRouter(deps));
   app.use("/api/v2/demo", demoRouter(deps));
   app.use("/api/v2/ack", ackRouter(deps, limiter(deps, "ack", 15 * MIN, 20)));

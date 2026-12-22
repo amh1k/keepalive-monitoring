@@ -3,6 +3,7 @@ import type { Deps } from "../app.js";
 import { isUniqueViolation } from "../lib/db.js";
 import { HttpError, someErrorInChain } from "../lib/errors.js";
 import { freedSlugKey } from "../lib/rediskeys.js";
+import { pageMemory } from "./public.js";
 import type { CreatePage, PutPageMonitors, UpdatePage } from "./schemas.js";
 
 export const PAGE_LIMIT = 2;
@@ -97,6 +98,20 @@ async function claimingSlug<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * Runs a change and then drops the slugs it touched from the public page's memory: after the commit, or a
+ * visitor in between would store the old page again, and also after an error, because a commit whose answer
+ * got lost looks like one.
+ */
+async function changingPage<T>(deps: Deps, run: (touches: (slug: string) => void) => Promise<T>): Promise<T> {
+  const slugs = new Set<string>();
+  try {
+    return await run((slug) => void slugs.add(slug));
+  } finally {
+    for (const slug of slugs) pageMemory(deps).forget(slug);
+  }
+}
+
 export const listPages = (deps: Deps, userId: string): Promise<StatusPageView[]> => loadViews(deps, deps.prisma, userId);
 
 export const getPage = (deps: Deps, userId: string, id: string): Promise<StatusPageView> =>
@@ -124,8 +139,10 @@ export async function createPage(deps: Deps, user: User, input: CreatePage): Pro
 }
 
 export async function updatePage(deps: Deps, userId: string, id: string, patch: UpdatePage): Promise<StatusPageView> {
-  return claimingSlug(() => deps.prisma.$transaction(async (tx) => {
+  return changingPage(deps, (touches) => claimingSlug(() => deps.prisma.$transaction(async (tx) => {
     const cur = await lockPage(tx, userId, id);
+    touches(cur.slug);
+    if (patch.slug !== undefined) touches(patch.slug);
     if (patch.published && !deps.config.statusUrl) {
       throw new HttpError(409, "STATUS_NOT_CONFIGURED", "Status pages can't be published on this server yet");
     }
@@ -143,24 +160,25 @@ export async function updatePage(deps: Deps, userId: string, id: string, patch: 
       await reserveFreed(deps, cur.slug, userId);
     }
     return loadView(deps, tx, userId, id);
-  }));
+  })));
 }
 
 export async function deletePage(deps: Deps, userId: string, id: string): Promise<void> {
-  await deps.prisma.$transaction(async (tx) => {
+  await changingPage(deps, (touches) => deps.prisma.$transaction(async (tx) => {
     const { slug } = await lockPage(tx, userId, id);
+    touches(slug);
     await reserveFreed(deps, slug, userId);
     // Its monitor rows cascade.
     await tx.status_pages.deleteMany({ where: { id, user_id: userId } });
-  });
+  }));
 }
 
 /** Replaces the whole ordered list; the order of the request is the order of the page. */
 export async function replaceMonitors(
   deps: Deps, userId: string, id: string, items: PutPageMonitors["monitors"],
 ): Promise<StatusPageView> {
-  return deps.prisma.$transaction(async (tx) => {
-    await lockPage(tx, userId, id);
+  return changingPage(deps, (touches) => deps.prisma.$transaction(async (tx) => {
+    touches((await lockPage(tx, userId, id)).slug);
     const owned = await tx.monitors.findMany({
       where: { id: { in: items.map((m) => m.monitorId) }, user_id: userId, deleted_at: null },
       select: { id: true, is_demo: true },
@@ -182,7 +200,7 @@ export async function replaceMonitors(
     // The list is part of the page: updatedAt moves with it.
     await tx.$executeRaw`UPDATE status_pages SET updated_at = now() WHERE id = ${id}::uuid AND user_id = ${userId}::uuid`;
     return loadView(deps, tx, userId, id);
-  });
+  }));
 }
 
 /** The given name, else the one it has on this page, else the next free "Service N": never the monitor's own, which may be private. */

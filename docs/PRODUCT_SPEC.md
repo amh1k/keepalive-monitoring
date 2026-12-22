@@ -238,9 +238,10 @@ The probe decides whether a check is up from every rule of its monitor (status r
 - **Generic webhook:** body `{id, idempotencyKey, event, occurredAt, payload}` with headers `X-Keepalive-Event`, `X-Keepalive-Idempotency-Key`, `X-Keepalive-Timestamp` (Unix seconds) and `X-Keepalive-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`, using the channel's own secret.
 
 ### 4.9 Public status pages
-- `https://<domain>/s/<slug>` or a custom domain **[stretch]**.
-- Shows chosen monitors (display names only, never URLs unless the user allows it), 90-day uptime bars per day, current status, active and past incidents with user-written updates.
-- **Must stay online while our core is down:** pages are served through Cloudflare with caching and *serve stale on error* (section 12). If the origin is unreachable, visitors still see the last snapshot with an "updated N min ago" note.
+- `https://status.<domain>/<slug>`: complete HTML from the API, readable without JavaScript. Custom domains **[stretch]**.
+- Shows the chosen monitors under their public names (never the private name, URL, error, city or diagnosis), 90 UTC days each, the current state, and the incidents of the last 30 days with the owner's updates. "Unavailable" means an open incident. Without a recent result the state is "No recent data".
+- Unknown, unpublished and malformed addresses get the same 404. In production, pages are served only on the host of `KA_STATUS_URL`.
+- **Readable while our core is down, as a best effort:** Cloudflare may serve the last page for up to a day (section 12.5). A location without a copy can't. The page shows its render time. Not yet verified on the live zone.
 - Members have up to 2 pages with 20 monitors each; guests have none. A monitor's public name starts as "Service N". A deleted or renamed address stays reserved for its former owner for 30 days. An incident takes up to 20 public updates, which can't be edited.
 - Optional: email subscription to incident updates **[stretch]**.
 
@@ -1052,7 +1053,7 @@ The Oracle free tier is the biggest risk in this plan. Known issues from the res
 - **Deploy trigger and releases (M3 D39):** the deploy runs after CI succeeds for a push to `v2`; images are built natively on amd64 and arm64 runners and tagged `sha-<12 hex>` (production never uses `latest`). Each release lives in `/opt/keepalive/releases/<sha>`, laid out like the repo, with a `current` symlink; the 5 newest are kept.
 - **`deploy.sh <release-dir> <image-tag>`** writes `KA_IMAGE_TAG` to `/opt/keepalive/release.env`, then: `pull` → `up -d --wait db redis` → `run --rm migrate` → `run --rm db-roles` → `up -d --wait --remove-orphans` → `image prune`. A failed migration stops the deploy before the API restarts. Rollback is `deploy.sh` with an older release and its tag.
 - **Migrations:** a one-off container run before the new API version starts.
-- **Status pages and stale-if-error:** Cloudflare caches status-page HTML for 30 s; a cache rule serves stale content when the origin errors, so the page survives a core outage.
+- **Status pages:** Caddy serves `status.<domain>` and rewrites every path to `/s/...`, so the rest of the API can't be reached there. Pages send `Cache-Control: public, max-age=30, stale-while-revalidate=30, stale-if-error=86400` (no `s-maxage`: it would switch off both stale rules), a 404 sends `max-age=10`, and a database failure is 503 with `no-store`. The API keeps a rendered page for 30 seconds and clears it when the owner changes something. Cloudflare needs a Cache Rule for this host (eligible for cache, use the origin's header, bypass without one), and Always Online must be off.
 
 ### 12.6 Upgrade path (only if budget appears later)
 

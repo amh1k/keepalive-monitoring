@@ -1,0 +1,345 @@
+/* The public status page. Colours, fonts and cells: apps/web/src/styles/tokens.css and landing/exhibit.module.css. */
+@font-face {
+  font-family: "Chakra Petch";
+  font-weight: 600;
+  font-display: swap;
+  src: url("chakra.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Funnel Sans";
+  font-weight: 400;
+  font-display: swap;
+  src: url("funnel.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: dark;
+  --night: #140e24;
+  --panel: #1b1431;
+  --line: #30264f;
+  --line-2: #4a3d73;
+  --text: #f5efff;
+  --muted: #aea3cf;
+  --accent: #ffb224;
+  --alert: #ff5d4d;
+  --good: #6ee0ad;
+  --none: #7c6db0;
+  --display: "Chakra Petch", system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--night);
+  color: var(--text);
+  font: 16px/1.55 "Funnel Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-synthesis: none;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased;
+}
+
+main,
+footer {
+  max-width: 976px;
+  margin: 0 auto;
+  padding: 0 20px;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd {
+  margin: 0;
+  padding: 0;
+  font-weight: inherit;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+h1,
+h2,
+h3,
+.now {
+  font-family: var(--display);
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  line-height: 1.15;
+}
+
+a {
+  color: var(--text);
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+header {
+  padding: 56px 0 40px;
+}
+
+h1 {
+  font-size: 20px;
+}
+
+.now {
+  display: flex;
+  gap: 0.4em;
+  margin: 28px 0 14px;
+  font-size: clamp(30px, 6vw, 52px);
+  line-height: 1.06;
+  text-wrap: balance;
+}
+
+.now .c {
+  width: 0.5em;
+  height: 0.5em;
+  margin-top: 0.29em;
+}
+
+/* Cells */
+.c {
+  display: block;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.ok {
+  background: var(--good);
+}
+
+.part {
+  background: repeating-linear-gradient(135deg, var(--alert) 0 2px, transparent 2px 4px);
+  box-shadow: inset 0 0 0 1px var(--alert);
+}
+
+.bad {
+  background: var(--alert);
+}
+
+.none {
+  box-shadow: inset 0 0 0 1px var(--none);
+}
+
+/* The frame with corner ticks */
+.ex {
+  position: relative;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.ex::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  --h: linear-gradient(var(--muted), var(--muted));
+  background:
+    var(--h) 0 0 / 12px 1px,
+    var(--h) 0 0 / 1px 12px,
+    var(--h) 100% 0 / 12px 1px,
+    var(--h) 100% 0 / 1px 12px,
+    var(--h) 0 100% / 12px 1px,
+    var(--h) 0 100% / 1px 12px,
+    var(--h) 100% 100% / 12px 1px,
+    var(--h) 100% 100% / 1px 12px;
+  background-repeat: no-repeat;
+}
+
+.service {
+  padding: 20px 20px 16px;
+}
+
+.service + .service {
+  border-top: 1px solid var(--line);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 20px;
+}
+
+h3 {
+  font-size: 18px;
+}
+
+.state {
+  display: flex;
+  gap: 9px;
+}
+
+.state .c {
+  margin-top: 6px;
+}
+
+.days {
+  display: grid;
+  grid-template-columns: repeat(90, 1fr);
+  gap: 2px;
+  margin: 14px 0 8px;
+}
+
+.days .c {
+  width: auto;
+  height: auto;
+  aspect-ratio: 1;
+}
+
+.scale {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+details {
+  margin-top: 8px;
+  font-size: 14px;
+}
+
+summary {
+  width: fit-content;
+  padding: 3px 0;
+  cursor: pointer;
+}
+
+details ul {
+  columns: 220px;
+  padding: 6px 0 4px;
+  color: var(--muted);
+}
+
+section {
+  margin-top: 56px;
+}
+
+h2 {
+  margin-bottom: 18px;
+  font-size: 24px;
+}
+
+.incident {
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+}
+
+.updates {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.updates li {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 2px 20px;
+}
+
+.updates p {
+  max-width: 68ch;
+  white-space: pre-line;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 26px;
+  margin-bottom: 14px;
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.how p {
+  max-width: 68ch;
+  color: var(--muted);
+}
+
+footer {
+  margin-top: 64px;
+  padding-block: 22px 40px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+/* Three rows of 30 days, or the squares would be too small. */
+@media (max-width: 760px) {
+  header {
+    padding: 32px 0 28px;
+  }
+
+  .days {
+    grid-template-columns: repeat(30, 1fr);
+  }
+
+  .service {
+    padding-inline: 14px;
+  }
+
+  .updates li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media print {
+  :root {
+    color-scheme: light;
+    --night: #fff;
+    --panel: #fff;
+    --line: #bbb;
+    --text: #000;
+    --muted: #444;
+    --alert: #c8281a;
+    --good: #2c9c6a;
+    --none: #777;
+  }
+
+  header {
+    padding-top: 0;
+  }
+
+  .service,
+  .incident,
+  .updates li {
+    break-inside: avoid;
+  }
+
+  .ex::before {
+    content: none;
+  }
+}

@@ -16,6 +16,15 @@ api-v2.{$KA_DOMAIN} {
 	}
 }
 
+# Public status pages (M5 D90). Every path becomes /s/..., so the rest of the API can't be reached through this host.
+status.{$KA_DOMAIN} {
+	tls /certs/origin.pem /certs/origin.key
+	rewrite * /s{uri}
+	reverse_proxy 127.0.0.1:3000 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+
 # The guests' demo target (the chaos target). expired.target.<domain> is not here: it is DNS-only
 # and served by the chaos target itself on :8443 with an expired certificate (D57).
 target.{$KA_DOMAIN} {
