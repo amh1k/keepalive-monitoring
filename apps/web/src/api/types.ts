@@ -300,3 +300,18 @@ export type DemoState = {
   limits: { nextClickAt: string | null; clicksLeftThisHour: number };
   fastLane: boolean;
 };
+
+/* ---------- M5: status pages (apps/api/src/status) ---------- */
+
+export type StatusPageMonitor = { monitorId: string; displayName: string };
+
+export type StatusPage = {
+  id: string;
+  slug: string;
+  title: string;
+  published: boolean;
+  /** Where visitors read it. Null when the server has no address for status pages. */
+  url: string | null;
+  updatedAt: string;
+  monitors: (StatusPageMonitor & { position: number })[];
+};

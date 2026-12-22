@@ -6,7 +6,7 @@ import { joinCities, useCityName } from "./regions";
 import { utcTime } from "./StatusCell";
 
 const ACTOR: Record<TimelineEvent["actor"], string> = { system: "system", user: "you", link: "from a link" };
-const TONE: Record<string, string | undefined> = { OPENED: s.kOpened, ALERT_FAILED: s.kOpened, ACKNOWLEDGED: s.kAck, RESOLVED: s.kResolved };
+const TONE: Record<string, string | undefined> = { OPENED: s.kOpened, ALERT_FAILED: s.kOpened, ACKNOWLEDGED: s.kAck, RESOLVED: s.kResolved, STATUS_UPDATE: s.kPublic };
 
 const CHANNEL: Record<string, string> = { WEBHOOK: "Webhook", DISCORD: "Discord", SLACK: "Slack", EMAIL: "Email" };
 
@@ -63,6 +63,9 @@ export function eventSentence(e: TimelineEvent, alerts: IncidentAlert[], city: (
       return `Incident acknowledged${because}`;
     case "RESOLVED":
       return `Incident resolved${because}`;
+    // The owner's own words, as visitors of the status page read them.
+    case "STATUS_UPDATE":
+      return `Public update: ${text(d.body) ?? "no text"}`;
     // Kinds the database allows but nothing writes yet.
     default:
       return `${words(e.kind)}${channel ? `, ${channel}` : ""}${event ? `, ${message}` : ""}${how}${because}`;

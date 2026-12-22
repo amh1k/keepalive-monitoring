@@ -499,6 +499,11 @@
   color: var(--good);
 }
 
+/* A public update keeps the line breaks it was written with. */
+.kPublic {
+  white-space: pre-line;
+}
+
 /* Channels */
 .chl {
   display: grid;

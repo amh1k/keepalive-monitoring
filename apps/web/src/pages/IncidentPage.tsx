@@ -12,8 +12,10 @@ import { EventLedger } from "../components/EventLedger";
 import { incidentPath } from "../components/incidentPath";
 import { IncidentStrip } from "../components/IncidentStrip";
 import { LoadError, Loading } from "../components/LoadState";
+import { PublicUpdate } from "../components/PublicUpdate";
 import { joinCities, useCityName } from "../components/regions";
 import { formatDuration, StatusCell, utcDate, utcTime } from "../components/StatusCell";
+import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import { useLive } from "../live/useLive";
@@ -182,6 +184,7 @@ function Incident({ inc }: { inc: IncidentDetail }) {
       </div>
       <Path incident={inc} rounds={rounds} pressedAt={pressedAt} />
       <Timeline incident={inc} rounds={rounds} />
+      {features.statusPages && <PublicUpdate incident={inc} />}
       <section className={ex.ex} aria-label="Event log">
         <div className={s.exHead}>
           <span className={s.t}>Events</span>

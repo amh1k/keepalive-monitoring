@@ -4,6 +4,7 @@ import { EmailBanner } from "../components/EmailBanner";
 import { GuestBanner } from "../components/GuestBanner";
 import { useMe, useSignOut } from "../auth/session";
 import { useIncidents } from "../api/queries";
+import { features } from "../features";
 import { MotionProvider, MotionToggle, useMotion } from "../landing/motion";
 import { Mark, SiteFooter, SiteNav } from "./PublicChrome";
 import styles from "./Layout.module.css";
@@ -117,6 +118,14 @@ function AppShell() {
                         >
                           Alerts
                         </Link>
+                        {features.statusPages && (
+                          <Link
+                            to="/app/status-pages"
+                            aria-current={here("/app/status-pages") && "page"}
+                          >
+                            Status pages
+                          </Link>
+                        )}
                         <Link
                           to="/app/settings"
                           aria-current={here("/app/settings") && "page"}

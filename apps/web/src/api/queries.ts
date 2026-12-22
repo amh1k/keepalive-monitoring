@@ -2,6 +2,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryClient,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -28,6 +29,9 @@ import type {
   MonitorSummary,
   Region,
   RoundRow,
+  StatusPage,
+  StatusPageMonitor,
+  TimelineEvent,
   UpdateMonitorInput,
 } from "./types";
 
@@ -51,6 +55,8 @@ export const keys = {
   deliveries: (channelId: string) => ["channels", channelId, "deliveries"] as const,
   alert: (id: string) => ["alerts", id] as const,
   policies: (monitorId: string) => ["monitors", monitorId, "policies"] as const,
+  statusPages: ["statusPages"] as const,
+  statusPage: (id: string) => ["statusPages", id] as const,
 };
 
 /** The REST safety net (D22, D26): every 60 s while visible, restarted by every load, and on focus. */
@@ -195,6 +201,8 @@ export function useDeleteMonitor(id: string): UseMutationResult<void, ApiError, 
     mutationFn: () => api<void>(base(id), { method: "DELETE" }),
     onSuccess: async () => {
       qc.removeQueries({ queryKey: keys.monitor(id) });
+      // It has left every status page too.
+      void qc.invalidateQueries({ queryKey: keys.statusPages });
       await qc.invalidateQueries({ queryKey: keys.monitors, exact: true });
     },
   });
@@ -370,5 +378,108 @@ export function useUnlink(): UseMutationResult<void, ApiError, Provider> {
   return useMutation({
     mutationFn: (p) => api<void>(`/api/v2/auth/identities/${p}`, { method: "DELETE" }),
     onSettled: () => qc.invalidateQueries({ queryKey: keys.signInMethods }),
+  });
+}
+
+/* ---------- M5: status pages ---------- */
+
+const page = (id: string) => `/api/v2/status-pages/${encodeURIComponent(id)}`;
+
+/** Offline, these fail at once: a change that waited for the connection would be sent when nobody expects it. */
+const AT_ONCE = { networkMode: "always" } as const;
+const TIMEOUT_MS = 20_000;
+
+/** Puts the server's answer in the cache. A read that began before the change must not overwrite it. */
+async function storePage(qc: QueryClient, p: StatusPage): Promise<void> {
+  await qc.cancelQueries({ queryKey: keys.statusPage(p.id), exact: true });
+  qc.setQueryData(keys.statusPage(p.id), p);
+  await qc.invalidateQueries({ queryKey: keys.statusPages, exact: true });
+}
+
+/** After an error the change may still have been made, or something it needs is gone: read everything again. */
+function rereadPages(qc: QueryClient): void {
+  void qc.invalidateQueries({ queryKey: keys.statusPages });
+  void qc.invalidateQueries({ queryKey: keys.monitors, exact: true });
+}
+
+export function useStatusPages(enabled = true): UseQueryResult<StatusPage[]> {
+  return useQuery({
+    queryKey: keys.statusPages,
+    queryFn: async () => (await api<{ statusPages: StatusPage[] }>("/api/v2/status-pages")).statusPages,
+    enabled,
+  });
+}
+
+export function useStatusPage(id: string): UseQueryResult<StatusPage> {
+  return useQuery({
+    queryKey: keys.statusPage(id),
+    queryFn: async () => (await api<{ statusPage: StatusPage }>(page(id), { timeoutMs: TIMEOUT_MS })).statusPage,
+    ...AT_ONCE,
+  });
+}
+
+export function useCreateStatusPage(): UseMutationResult<StatusPage, ApiError, { title: string; slug: string }> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input) =>
+      (await api<{ statusPage: StatusPage }>("/api/v2/status-pages", { method: "POST", json: input, timeoutMs: TIMEOUT_MS })).statusPage,
+    onSuccess: (p) => storePage(qc, p),
+    onError: () => rereadPages(qc),
+    ...AT_ONCE,
+  });
+}
+
+export type StatusPagePatch = { title?: string; slug?: string; published?: boolean };
+
+export function useUpdateStatusPage(id: string): UseMutationResult<StatusPage, ApiError, StatusPagePatch> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (patch) =>
+      (await api<{ statusPage: StatusPage }>(page(id), { method: "PATCH", json: patch, timeoutMs: TIMEOUT_MS })).statusPage,
+    onSuccess: (p) => storePage(qc, p),
+    onError: () => rereadPages(qc),
+    ...AT_ONCE,
+  });
+}
+
+/** Replaces the whole ordered list. */
+export function useSavePageMonitors(id: string): UseMutationResult<StatusPage, ApiError, StatusPageMonitor[]> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (monitors) =>
+      (await api<{ statusPage: StatusPage }>(`${page(id)}/monitors`, { method: "PUT", json: { monitors }, timeoutMs: TIMEOUT_MS })).statusPage,
+    onSuccess: (p) => storePage(qc, p),
+    onError: () => rereadPages(qc),
+    ...AT_ONCE,
+  });
+}
+
+export function useDeleteStatusPage(id: string): UseMutationResult<void, ApiError, void> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<void>(page(id), { method: "DELETE", timeoutMs: TIMEOUT_MS }),
+    onSuccess: async () => {
+      qc.removeQueries({ queryKey: keys.statusPage(id) });
+      await qc.invalidateQueries({ queryKey: keys.statusPages, exact: true });
+    },
+    onError: () => rereadPages(qc),
+    ...AT_ONCE,
+  });
+}
+
+export function usePostUpdate(incidentId: string): UseMutationResult<TimelineEvent, ApiError, string> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (message) =>
+      (await api<{ update: TimelineEvent }>(`/api/v2/incidents/${encodeURIComponent(incidentId)}/updates`, {
+        method: "POST", json: { message }, timeoutMs: TIMEOUT_MS,
+      })).update,
+    onSuccess: (update) => {
+      qc.setQueryData<IncidentDetail>(keys.incident(incidentId), (old) =>
+        old && !old.timeline.some((e) => e.id === update.id) ? { ...old, timeline: [...old.timeline, update] } : old,
+      );
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.incident(incidentId) }),
+    ...AT_ONCE,
   });
 }

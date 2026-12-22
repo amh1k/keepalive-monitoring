@@ -1,4 +1,4 @@
-import type { Alert, Channel, Delivery, DemoRound, DemoState, Incident, IncidentDetail, LatestResult, MonitorDetail, MonitorSummary, RoundRow } from "../src/api/types";
+import type { Alert, Channel, Delivery, DemoRound, DemoState, Incident, IncidentDetail, LatestResult, MonitorDetail, MonitorSummary, RoundRow, StatusPage } from "../src/api/types";
 
 export const MID = "11111111-1111-4111-8111-111111111111";
 export const MID2 = "22222222-2222-4222-8222-222222222222";
@@ -158,5 +158,18 @@ export function demoState(over: Partial<DemoState> = {}): DemoState {
     monitors: { chaos: CHAOS, sleepy: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", public: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
     rounds: [], incident: null, feed: [],
     limits: { nextClickAt: null, clicksLeftThisHour: 30 }, fastLane: true, ...over,
+  };
+}
+
+/* ---------- M5: status pages ---------- */
+
+export const PID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+/** A page that isn't published, with one monitor on it. */
+export function statusPage(over: Partial<StatusPage> = {}): StatusPage {
+  const slug = over.slug ?? "acme";
+  return {
+    id: PID, slug, title: "Acme status", published: false, url: `https://status.example.com/${slug}`, updatedAt: isoAt(T),
+    monitors: [{ monitorId: MID, displayName: "Service 1", position: 0 }], ...over,
   };
 }
