@@ -409,6 +409,49 @@ describeDb("cron job monitors", () => {
     expect((await s.c.patch(url(id)).set("Cookie", s.cookie).send({})).body.monitor.configVersion).toBe(1);
   });
 
+  it("services are saved without moving the schedule", async () => {
+    const s = await member();
+    const res = await create(s, { services: ["worker"] });
+    expect(res.body.monitor.services).toEqual(["worker"]);
+    const id = res.body.monitor.id as string;
+    const before = await row(id);
+    const changed = await s.c.patch(url(id)).set("Cookie", s.cookie).send({ services: ["jobs", "api"] });
+    expect(changed.status).toBe(200);
+    expect(changed.body.monitor).toMatchObject({ services: ["api", "jobs"], configVersion: 1 });
+    expect(await row(id)).toEqual(before);
+    const renamed = await s.c.patch(url(id)).set("Cookie", s.cookie).send({ name: "Other" });
+    expect(renamed.body.monitor).toMatchObject({ name: "Other", services: ["api", "jobs"], configVersion: 2 });
+  });
+
+  it("the rounds say why a run failed", async () => {
+    const s = await member();
+    const { id } = await cron(s);
+    const { rows: [{ t0 }] } = await ownerDb().query(`SELECT date_trunc('milliseconds', now()) - interval '1 hour' AS t0`);
+    const at = (min: number) => new Date(t0.getTime() + min * 60_000);
+    const round = (when: Date, verdict: string, failures: number) => ownerDb().query(
+      `INSERT INTO rounds (scheduled_at, monitor_id, expected_regions, quorum, deadline_at, verdict, reporting, failures, closed_at, close_reason)
+       VALUES ($1, $2, '{hb}', 1, $1, $3::verdict, 1, $4, $1, 'ALL_REPORTED')`, [when, id, verdict, failures]);
+    const result = (when: Date, monitorId: string, source: string, region: string, error: string | null) => ownerDb().query(
+      `INSERT INTO check_results (scheduled_at, monitor_id, region, source, probe_id, started_at, received_at, ok, error_class)
+       VALUES ($1, $2, $3, $4::result_source, 'api', $1, $1, $5::text IS NULL, $5)`, [when, monitorId, region, source, error]);
+    await round(at(0), "DOWN", 1);
+    await result(at(0), id, "HEARTBEAT_MISSED", "hb", "HEARTBEAT_MISSED");
+    await round(at(1), "DOWN", 1);
+    await result(at(1), id, "HEARTBEAT_PING", "hb", "HEARTBEAT_FAILED");
+    await round(at(2), "UP", 0);
+    await result(at(2), id, "HEARTBEAT_PING", "hb", null);
+    await round(at(3), "DOWN", 1); // its result is gone
+    // Neither another region nor another monitor at the same time counts.
+    await result(at(3), id, "PROBE", "fra", "TIMEOUT");
+    await result(at(3), (await cron(s)).id, "HEARTBEAT_MISSED", "hb", "HEARTBEAT_MISSED");
+
+    const { rounds } = (await s.c.get(url(id, "/rounds")).set("Cookie", s.cookie)).body;
+    expect(rounds.map((r: { scheduledAt: string; errorClass: string | null }) => [r.scheduledAt, r.errorClass])).toEqual([
+      [at(3).toISOString(), null], [at(2).toISOString(), null],
+      [at(1).toISOString(), "HEARTBEAT_FAILED"], [at(0).toISOString(), "HEARTBEAT_MISSED"],
+    ]);
+  });
+
   it("the list, history, rounds and checks work without a target", async () => {
     const s = await member();
     const { id } = await cron(s);

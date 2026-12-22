@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { servicesSchema } from "../deploys/schemas.js";
 import { formatHostPort, parseHostPort, UnsafeMonitorUrlError, validateMonitorUrl } from "../lib/ssrf.js";
 
 const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
@@ -72,6 +73,7 @@ const fields = {
   maxLatencyMs: z.number().int().positive().max(30000).nullable(),
   tlsWarnDays: z.number().int().min(1).max(90),
   tags: z.array(z.string().min(1).max(32)).max(20),
+  services: servicesSchema,
 };
 
 type Shape = {
@@ -121,6 +123,7 @@ const createHttpSchema = z
     maxLatencyMs: fields.maxLatencyMs.default(null),
     tlsWarnDays: fields.tlsWarnDays.default(14),
     tags: fields.tags.default([]),
+    services: fields.services.default([]),
   })
   .strict()
   .superRefine(checkCrossFields);
@@ -136,6 +139,7 @@ const portFields = {
   failureThreshold: fields.failureThreshold,
   recoveryThreshold: fields.recoveryThreshold,
   tags: fields.tags,
+  services: fields.services,
 };
 const portDefaults = {
   ...portFields,
@@ -146,6 +150,7 @@ const portDefaults = {
   failureThreshold: fields.failureThreshold.default(2),
   recoveryThreshold: fields.recoveryThreshold.default(2),
   tags: fields.tags.default([]),
+  services: fields.services.default([]),
 };
 const tcpTarget = hostPortSchema();
 const tlsTarget = hostPortSchema(443);
@@ -178,6 +183,7 @@ const createHeartbeatSchema = z
     name: fields.name,
     periodS: schedule.periodS,
     graceS: schedule.graceS.default(300),
+    services: fields.services.default([]),
   })
   .strict();
 export type CreateHeartbeat = z.infer<typeof createHeartbeatSchema>;
@@ -196,7 +202,7 @@ export function parseCreateMonitor(body: unknown): CreateMonitor {
   throw r.error;
 }
 
-/** Partial; `type` can't change. Leaving out `headers` keeps them. */
+/** Partial; `type` can't change. Leaving out `headers` or `services` keeps them. */
 export const updateMonitorSchema = z
   .object({
     name: fields.name,
@@ -217,6 +223,7 @@ export const updateMonitorSchema = z
     maxLatencyMs: fields.maxLatencyMs,
     tlsWarnDays: fields.tlsWarnDays,
     tags: fields.tags,
+    services: fields.services,
   })
   .partial()
   .strict()
@@ -231,7 +238,7 @@ export const updateTlsSchema = z
   .superRefine(checkCrossFields);
 
 /** All that can change about a cron job monitor. */
-export const updateHeartbeatSchema = z.object({ name: fields.name, tags: fields.tags, ...schedule }).partial().strict();
+export const updateHeartbeatSchema = z.object({ name: fields.name, tags: fields.tags, services: fields.services, ...schedule }).partial().strict();
 export type UpdateHeartbeat = z.infer<typeof updateHeartbeatSchema>;
 
 const intParam = (def: number, min: number, max: number) =>

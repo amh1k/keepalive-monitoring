@@ -130,7 +130,7 @@ describe("cron job monitors", () => {
   const good = (extra: object) => createMonitorSchema.safeParse({ ...cron, ...extra }).success;
 
   it("a name, a period and a grace, nothing else", () => {
-    expect(createMonitorSchema.parse(cron)).toEqual({ ...cron, graceS: 300 });
+    expect(createMonitorSchema.parse(cron)).toEqual({ ...cron, graceS: 300, services: [] });
     for (const [periodS, want] of [[60, true], [2_592_000, true], [59, false], [2_592_001, false], [90.5, false], ["60", false], [null, false]] as const) {
       expect(good({ periodS }), String(periodS)).toBe(want);
     }
@@ -189,7 +189,7 @@ describe("TCP and TLS monitors", () => {
   const messages = (r: { success: boolean; error?: { issues: { message: string }[] } }) => r.error?.issues.map((i) => i.message) ?? [];
 
   it("defaults, and the target as it will be stored", () => {
-    const common = { timeoutMs: 10000, intervalS: 60, quorum: null, failureThreshold: 2, recoveryThreshold: 2, tags: [] };
+    const common = { timeoutMs: 10000, intervalS: 60, quorum: null, failureThreshold: 2, recoveryThreshold: 2, tags: [], services: [] };
     expect(createMonitorSchema.parse(tcp)).toEqual({ ...tcp, ...common, target: "db.example.com:5432" });
     expect(createMonitorSchema.parse(tls)).toEqual({ ...tls, ...common, target: "mail.example.com:443", tlsWarnDays: 14 });
     expect(createMonitorSchema.parse({ ...tls, target: "mail.example.com:993" })).toMatchObject({ target: "mail.example.com:993" });
@@ -238,6 +238,31 @@ describe("TCP and TLS monitors", () => {
     for (const bad of [{ intervalS: 10 }, { timeoutMs: 1 }, { regions: ["fra"], quorum: 2 }, { name: "" }]) {
       expect(updateTcpSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
       expect(createMonitorSchema.safeParse({ ...tls, ...bad }).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+});
+
+describe("services", () => {
+  const types = [
+    [base, updateMonitorSchema],
+    [{ type: "TCP", name: "Database", target: "db.example.com:5432" }, updateTcpSchema],
+    [{ type: "TLS", name: "Mail", target: "mail.example.com" }, updateTlsSchema],
+    [{ type: "HEARTBEAT", name: "Backup", periodS: 3600 }, updateHeartbeatSchema],
+  ] as const;
+
+  it("every type takes up to 5 unique names, none by default, and an update has no default", () => {
+    for (const [body, update] of types) {
+      expect(createMonitorSchema.parse(body).services, body.type).toEqual([]);
+      expect(update.parse({}), body.type).toEqual({});
+      for (const [services, want] of [
+        [[], true], [["api"], true], [["a", "b", "c", "d", "e"], true], [["A.b_c-1", "a".repeat(64)], true],
+        [["a", "b", "c", "d", "e", "f"], false], [["api", "api"], false], [[""], false], [["a".repeat(65)], false],
+        [["my api"], false], [["api\n"], false], [[1], false], ["api", false], [null, false],
+      ] as const) {
+        const label = `${body.type} ${JSON.stringify(services)}`;
+        expect(createMonitorSchema.safeParse({ ...body, services }).success, label).toBe(want);
+        expect(update.safeParse({ services }).success, label).toBe(want);
+      }
     }
   });
 });

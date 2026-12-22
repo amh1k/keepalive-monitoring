@@ -1,4 +1,4 @@
-import type { Prisma } from "../../generated/prisma/client.js";
+import { Prisma } from "../../generated/prisma/client.js";
 import type { Deps } from "../app.js";
 import { MonitorEvent_Op } from "../gen/keepalive/v1/events_pb.js";
 import { isDenied } from "../lib/denylist.js";
@@ -156,6 +156,28 @@ async function loadHeartbeat(deps: Deps, m: MonitorRow): Promise<HeartbeatRow | 
   return deps.prisma.heartbeats.findUnique({ where: { monitor_id: m.id }, select: HEARTBEAT_COLUMNS });
 }
 
+/** The services linked to a monitor the caller has checked to be the user's. */
+async function loadServices(deps: Deps, monitorId: string): Promise<string[]> {
+  const rows = await deps.prisma.monitor_deploy_links.findMany({ where: { monitor_id: monitorId }, select: { service: true } });
+  return rows.map((r) => r.service).sort();
+}
+
+const linkServices = (tx: Prisma.TransactionClient, monitorId: string, services: string[]) =>
+  tx.monitor_deploy_links.createMany({ data: services.map((service) => ({ monitor_id: monitorId, service })) });
+
+/**
+ * Replaces a monitor's services. The lock keeps two changes from mixing their lists. The monitor's row is not
+ * written: configVersion is for the scheduler, which doesn't know services.
+ */
+async function replaceServices(tx: Prisma.TransactionClient, userId: string, id: string, services: string[]): Promise<void> {
+  const mine = await tx.$queryRaw<unknown[]>`
+    SELECT 1 AS mine FROM monitors
+    WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL FOR NO KEY UPDATE`;
+  if (mine.length !== 1) throw notFound();
+  await tx.monitor_deploy_links.deleteMany({ where: { monitor_id: id } });
+  await linkServices(tx, id, services);
+}
+
 async function loadOwned(deps: Deps, userId: string, id: string): Promise<MonitorRow> {
   const row = await deps.prisma.monitors.findFirst({
     where: { id, user_id: userId, deleted_at: null },
@@ -261,7 +283,7 @@ export async function createMonitor(deps: Deps, user: User, input: CreateHttpMon
     await assertRoom(deps, tx, user.id, false);
     // After the monitor limit: a create that stops there checks nothing, so it doesn't use up the day.
     await countTarget(deps, tx, user.id, input.type, pair);
-    return tx.monitors.create({
+    const row = await tx.monitors.create({
       data: {
         user_id: user.id,
         type: input.type,
@@ -279,10 +301,14 @@ export async function createMonitor(deps: Deps, user: User, input: CreateHttpMon
       },
       select: MONITOR_COLUMNS,
     });
+    await linkServices(tx, row.id, input.services);
+    return row;
   });
   await publishMonitorEvent(deps, row.id, MonitorEvent_Op.CREATED);
   // The same shape as getMonitor: a new monitor has no state and no results yet.
-  return { ...monitorView(deps.config.encKeys, row as MonitorRow, null), state: null, tls: null, latest: [] };
+  return {
+    ...monitorView(deps.config.encKeys, row as MonitorRow, null, [...input.services].sort()), state: null, tls: null, latest: [],
+  };
 }
 
 /** A cron job monitor and its ping URL, which only this answer and a rotation carry. */
@@ -302,11 +328,12 @@ export async function createHeartbeat(deps: Deps, user: User, input: CreateHeart
       data: { monitor_id: row.id, token_hash: hash, token_prefix: prefix, period_s: input.periodS, grace_s: input.graceS },
       select: HEARTBEAT_COLUMNS,
     });
+    await linkServices(tx, row.id, input.services);
     return { row, hb };
   });
   await publishMonitorEvent(deps, row.id, MonitorEvent_Op.CREATED);
   return {
-    monitor: { ...monitorView(deps.config.encKeys, row as MonitorRow, hb), state: null, tls: null, latest: [] },
+    monitor: { ...monitorView(deps.config.encKeys, row as MonitorRow, hb, [...input.services].sort()), state: null, tls: null, latest: [] },
     pingUrl: base + token,
   };
 }
@@ -314,9 +341,10 @@ export async function createHeartbeat(deps: Deps, user: User, input: CreateHeart
 /** The config, its state, and the newest result per region from the last 24 h (the phase waterfall). */
 export async function getMonitor(deps: Deps, userId: string, id: string) {
   const row = await loadOwned(deps, userId, id);
-  const [{ state, tls }, hb, latest] = await Promise.all([
+  const [{ state, tls }, hb, services, latest] = await Promise.all([
     loadState(deps, row),
     loadHeartbeat(deps, row),
+    loadServices(deps, id),
     deps.prisma.$queryRaw<Record<string, unknown>[]>`
       SELECT DISTINCT ON (region)
              region, scheduled_at, started_at, received_at, source::text AS source, ok, status_code, error_class,
@@ -327,7 +355,7 @@ export async function getMonitor(deps: Deps, userId: string, id: string) {
       ORDER BY region, scheduled_at DESC`,
   ]);
   return {
-    ...monitorView(deps.config.encKeys, row, hb),
+    ...monitorView(deps.config.encKeys, row, hb, services),
     state,
     tls,
     latest: latest.map((r) => ({
@@ -380,11 +408,18 @@ export async function updateMonitor(deps: Deps, user: User, id: string, patch: U
     ...(patch.tlsWarnDays !== undefined && { tls_warn_days: patch.tlsWarnDays }),
     ...(patch.tags !== undefined && { tags: patch.tags }),
   };
-  if (Object.keys(data).length > 0) {
-    const { count } = await deps.prisma.monitors.updateMany({ where: { id, user_id: user.id, deleted_at: null }, data });
-    if (count !== 1) throw notFound();
-    await publishMonitorEvent(deps, id, MonitorEvent_Op.UPDATED);
+  const configured = Object.keys(data).length > 0;
+  const { services } = patch;
+  if (configured || services) {
+    await deps.prisma.$transaction(async (tx) => {
+      if (configured) {
+        const { count } = await tx.monitors.updateMany({ where: { id, user_id: user.id, deleted_at: null }, data });
+        if (count !== 1) throw notFound();
+      }
+      if (services) await replaceServices(tx, user.id, id, services);
+    });
   }
+  if (configured) await publishMonitorEvent(deps, id, MonitorEvent_Op.UPDATED);
   return getMonitor(deps, user.id, id);
 }
 
@@ -396,17 +431,22 @@ export async function monitorType(deps: Deps, userId: string, id: string): Promi
 
 /** Only a period or grace that differs from the stored one re-arms. */
 export async function updateHeartbeat(deps: Deps, userId: string, id: string, patch: UpdateHeartbeat) {
-  if (Object.values(patch).some((v) => v !== undefined)) {
+  const { services, ...config } = patch;
+  const configured = Object.values(config).some((v) => v !== undefined);
+  if (configured || services) {
     await deps.prisma.$transaction(async (tx) => {
-      // Written for a new schedule too: configVersion and updatedAt move with every change.
-      const count = await tx.$executeRaw`
-        UPDATE monitors SET name = coalesce(${patch.name ?? null}::text, name), tags = coalesce(${patch.tags ?? null}::text[], tags)
-        WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL`;
-      if (count !== 1) throw notFound();
-      await changeSchedule(tx, id, patch);
+      if (configured) {
+        // Written for a new schedule too: configVersion and updatedAt move with it.
+        const count = await tx.$executeRaw`
+          UPDATE monitors SET name = coalesce(${config.name ?? null}::text, name), tags = coalesce(${config.tags ?? null}::text[], tags)
+          WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL`;
+        if (count !== 1) throw notFound();
+        await changeSchedule(tx, id, config);
+      }
+      if (services) await replaceServices(tx, userId, id, services);
     });
-    await publishMonitorEvent(deps, id, MonitorEvent_Op.UPDATED);
   }
+  if (configured) await publishMonitorEvent(deps, id, MonitorEvent_Op.UPDATED);
   return getMonitor(deps, userId, id);
 }
 
@@ -457,18 +497,25 @@ async function assertOwned(deps: Deps, userId: string, id: string): Promise<void
   if (n !== 1) throw notFound();
 }
 
+/** `errorClass` says why a cron job's run failed or is unknown. The other types have one per region, so theirs is null. */
 export async function listRounds(deps: Deps, userId: string, id: string, limit: number) {
-  await assertOwned(deps, userId, id);
+  const type = await monitorType(deps, userId, id);
+  if (type === undefined) throw notFound();
+  const [column, join] = type === "HEARTBEAT"
+    ? [Prisma.sql`c.error_class`, Prisma.sql`
+        LEFT JOIN check_results c ON c.monitor_id = r.monitor_id AND c.scheduled_at = r.scheduled_at AND c.region = 'hb'`]
+    : [Prisma.sql`NULL::text`, Prisma.empty];
   const rows = await deps.prisma.$queryRaw<Record<string, unknown>[]>`
-    SELECT scheduled_at, expected_regions, quorum::int AS quorum, verdict::text AS verdict, reporting::int AS reporting,
-           failures::int AS failures, closed_at, close_reason::text AS close_reason
-    FROM rounds
-    WHERE monitor_id = ${id}::uuid AND closed_at IS NOT NULL
-    ORDER BY scheduled_at DESC
+    SELECT r.scheduled_at, r.expected_regions, r.quorum::int AS quorum, r.verdict::text AS verdict, r.reporting::int AS reporting,
+           r.failures::int AS failures, r.closed_at, r.close_reason::text AS close_reason, ${column} AS error_class
+    FROM rounds r ${join}
+    WHERE r.monitor_id = ${id}::uuid AND r.closed_at IS NOT NULL
+    ORDER BY r.scheduled_at DESC
     LIMIT ${limit}`;
   return rows.map((r) => ({
     scheduledAt: r.scheduled_at, expectedRegions: r.expected_regions, quorum: r.quorum, verdict: r.verdict,
     reporting: r.reporting, failures: r.failures, closedAt: r.closed_at, closeReason: r.close_reason,
+    errorClass: r.error_class,
   }));
 }
 

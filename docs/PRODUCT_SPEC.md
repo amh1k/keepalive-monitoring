@@ -199,7 +199,9 @@ The probe decides whether a check is up from every rule of its monitor (status r
 - **Cold-start detection:** for monitors flagged "may sleep" (or detected automatically), a slow first request after an idle gap is labelled **cold start** instead of anomaly (section 8.5). This matters to the niche: people on free hosting tiers see these constantly.
 
 ### 4.6 Deploy awareness
-- **Generic deploy webhook:** `POST /api/v2/deploys` with a project token: `{ service, version, commit, url }`. A one-line `curl` goes in any CI pipeline.
+- **Generic deploy webhook:** `POST /api/v2/deploys` with `Authorization: Bearer ka_…` and `{ service, version, commit?, url? }`. A one-line `curl` goes in any CI pipeline. It answers 201, or 200 when the service's newest deploy is the same version and commit and at most 10 minutes old, with `linkedMonitors`. 60 requests an hour per token.
+- **API tokens:** a member can have 5. A token is shown once, can be revoked at any time and can only report deploys. A password reset doesn't revoke it.
+- **Linking:** a monitor of any type, cron jobs included, names up to 5 services whose deploys belong to it.
 - **GitHub integration [Proposal, phase 6]:** a GitHub webhook on `deployment_status` or `push` to the default branch.
 - Deploys show as vertical markers on every chart of the linked monitors. Regressions and incidents within a configurable window (default 15 min) after a deploy are tagged "possibly caused by deploy X".
 

@@ -35,6 +35,7 @@ function setup(o: { portChecks?: boolean; guest?: boolean; redis?: "down"; monit
     $transaction: async (fn: (tx: unknown) => unknown) => fn(prisma),
     regions: { findMany: async () => [{ code: "fra" }] },
     monitor_state: { findUnique: async () => null },
+    monitor_deploy_links: { findMany: async () => [], createMany: async () => ({ count: 0 }) },
     monitors: {
       create: async ({ data }: { data: Row }) => {
         const row = { ...data, id: `m${rows.length}` };

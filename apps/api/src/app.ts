@@ -11,6 +11,8 @@ import { ackRouter } from "./ack/routes.js";
 import { authRouter } from "./auth/routes.js";
 import { channelsRouter } from "./channels/routes.js";
 import type { Config } from "./config.js";
+import { deploysRouter, deployWebhook, tokensRouter } from "./deploys/routes.js";
+import { deployLimitKey } from "./deploys/tokens.js";
 import type { PrismaClient } from "./lib/db.js";
 import { errorHandler, HttpError, notFoundHandler } from "./lib/errors.js";
 import type { Logger } from "./lib/log.js";
@@ -129,6 +131,12 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
   // addresses, and the page memory protects the database.
   app.use("/s", publicStatusRouter(deps));
 
+  // CI sends no Origin: before the check, and with its own body parser. Other methods go on to the web app's routes.
+  app.post("/api/v2/deploys", deployWebhook(deps, {
+    token: limiter(deps, "deploy", 60 * MIN, 60, deployLimitKey),
+    unknown: limiter(deps, "deploy-unknown", 15 * MIN, 60),
+  }));
+
   app.use("/api", cors({ origin: config.webOrigins, credentials: true }));
   app.use("/api", (req, _res, next) => {
     if (STATE_CHANGING.has(req.method)) {
@@ -159,6 +167,8 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
   app.use("/api/v2/alerts", alertsRouter(deps));
   app.use("/api/v2/incidents", clearsPages(deps), incidentsRouter(deps));
   app.use("/api/v2/status-pages", statusRouter(deps));
+  app.use("/api/v2/deploys", deploysRouter(deps));
+  app.use("/api/v2/tokens", tokensRouter(deps));
   app.use("/api/v2/demo", demoRouter(deps));
   app.use("/api/v2/ack", ackRouter(deps, limiter(deps, "ack", 15 * MIN, 20)));
 

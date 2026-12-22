@@ -343,6 +343,7 @@ describeDb("monitors", () => {
       {
         scheduledAt: t1.toISOString(), expectedRegions: ["fra", "iad"], quorum: 2, verdict: "UP", reporting: 2,
         failures: 0, closedAt: new Date(t1.getTime() + 5000).toISOString(), closeReason: "ALL_REPORTED",
+        errorClass: null, // one per region here, so the round has none
       },
     ]);
     expect((await get("/rounds")).body.rounds).toHaveLength(2);
@@ -445,6 +446,62 @@ describeDb("monitors", () => {
   });
 
   // TCP and TLS monitors need the switch (D105), so they get an app of their own.
+  it("services are saved, kept, replaced and cleared without a new config version", async () => {
+    const s = await member();
+    const res = await create(s, { services: ["web", "api"] });
+    expect(res.status).toBe(201);
+    expect(res.body.monitor.services).toEqual(["api", "web"]);
+    const id = res.body.monitor.id as string;
+    const url = `/api/v2/monitors/${id}`;
+    const patch = (body: object) => s.c.patch(url).set("Cookie", s.cookie).send(body);
+    const read = async () => (await s.c.get(url).set("Cookie", s.cookie)).body.monitor;
+    const links = async () =>
+      (await ownerDb().query("SELECT service FROM monitor_deploy_links WHERE monitor_id = $1 ORDER BY service", [id])).rows.map((r) => r.service);
+    expect((await read()).services).toEqual(["api", "web"]);
+
+    const { updatedAt } = await read();
+    const sub = new Redis(env.redisUrl!);
+    const got: string[] = [];
+    sub.on("message", (_ch, msg) => {
+      const e = fromJsonString(MonitorEventSchema, msg);
+      if (e.monitorId === id) got.push(MonitorEvent_Op[e.op]);
+    });
+    await sub.subscribe(MONITOR_EVENTS_CHANNEL);
+    try {
+      const swapped = await patch({ services: ["worker"] });
+      expect(swapped.status).toBe(200);
+      expect(swapped.body.monitor).toMatchObject({ services: ["worker"], configVersion: 1, updatedAt });
+      const renamed = await patch({ name: "Renamed" });
+      expect(renamed.body.monitor).toMatchObject({ name: "Renamed", services: ["worker"], configVersion: 2 });
+      const both = await patch({ name: "Again", services: ["api"] });
+      expect(both.body.monitor).toMatchObject({ name: "Again", services: ["api"], configVersion: 3 });
+      // Only the two changes that the scheduler has to know.
+      await vi.waitFor(() => expect(got).toEqual(["UPDATED", "UPDATED"]));
+    } finally {
+      sub.disconnect();
+    }
+
+    for (const services of [["a", "b", "c", "d", "e", "f"], ["api", "api"], ["my api"]]) {
+      const bad = await patch({ name: "Not saved", services });
+      expect(bad.status).toBe(400);
+      expect(bad.body.error.code).toBe("VALIDATION_FAILED");
+    }
+    expect(await read()).toMatchObject({ name: "Again", services: ["api"] });
+
+    // Parallel changes: one list wins, they don't mix.
+    const lists = [["a", "b"], ["b", "c"], ["c", "d"], ["d", "a"]];
+    for (const r of await Promise.all(lists.map((services) => patch({ services })))) expect(r.status).toBe(200);
+    expect(lists.map((l) => [...l].sort())).toContainEqual(await links());
+
+    expect((await patch({ services: [] })).body.monitor.services).toEqual([]);
+    expect(await links()).toEqual([]);
+
+    const other = await member();
+    const theirs = await other.c.patch(url).set("Cookie", other.cookie).send({ services: ["api"] });
+    expect(theirs.status).toBe(404);
+    expect(await links()).toEqual([]);
+  });
+
   describe("ports and certificates", () => {
     let on: TestApp;
     beforeAll(async () => {

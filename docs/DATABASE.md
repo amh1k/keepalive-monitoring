@@ -778,6 +778,8 @@ CREATE INDEX status_page_monitors_monitor_idx ON status_page_monitors (monitor_i
 - The **position** constraint is `DEFERRABLE`, so reordering a status page (swapping two positions) works in one transaction.
 - No index on `tags`: users have at most 20 monitors, so tag filtering happens in memory.
 - **When `probes` is written (M3 D33):** only the scheduler leader writes it. Successful calls are coalesced per `probe_id` (`aws:<AWS region>`) and upserted every 5 s, plus once more when leadership ends: `version`, `health` and `last_batch_at` come from the newest batch, and `last_cold_start_at` is set only by a batch that was a cold start (otherwise the old value is kept). Failed or skipped calls don't touch the row: the probe didn't answer, so there is no version or health to record. A failed flush keeps its rows for the next one.
+- **Deploys (M5):** only the API writes `deploys`. The same version and commit as the service's newest deploy, within 10 minutes, is one row; an advisory lock per user and service makes parallel repeats wait. `url` is stored encoded, `http` or `https` only, without credentials. `monitor_deploy_links` holds at most 5 services per monitor (the API checks this). Changing them doesn't write `monitors`, so `config_version` stays.
+- **`api_tokens`:** `token_hash` is the SHA-256 of `ka_` plus 43 base64url characters. At most 5 unrevoked per member, none for guests. `last_used_at` is written at most once a minute. Revoking sets `revoked_at`.
 
 ### 4.4 Evaluation and time series
 
@@ -1550,6 +1552,7 @@ Resuming a paused monitor or changing its schedule sets `armed_at = now()` and b
 | `chaos_sessions`, `chaos_truth` | 30 days after the session expires | housekeeping job |
 | `system_events`, `accuracy_measurements` | 90 days | housekeeping job |
 | `deploys` | 180 days | housekeeping job |
+| `api_tokens`, also revoked ones | as long as the user | cascades from `users` |
 
 The housekeeping deletes run **inside Postgres** on TimescaleDB's built-in job scheduler, so no service needs delete rights for cleanup, and nothing can run twice in parallel:
 

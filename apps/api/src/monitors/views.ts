@@ -46,8 +46,8 @@ function heartbeatView(h: HeartbeatRow) {
   };
 }
 
-/** The config as the API shows it: header names only, never values. `h` is a cron job's own row. */
-export function monitorView(ring: KeyRing, m: MonitorRow, h: HeartbeatRow | null) {
+/** The config as the API shows it: header names only, never values. `h` is a cron job's own row, `services` its deploy links. */
+export function monitorView(ring: KeyRing, m: MonitorRow, h: HeartbeatRow | null, services: string[]) {
   return {
     id: m.id,
     type: m.type,
@@ -69,6 +69,7 @@ export function monitorView(ring: KeyRing, m: MonitorRow, h: HeartbeatRow | null
     recoveryThreshold: m.recovery_threshold,
     tlsWarnDays: m.tls_warn_days,
     tags: m.tags,
+    services,
     configVersion: m.config_version,
     pausedAt: m.paused_at,
     createdAt: m.created_at,

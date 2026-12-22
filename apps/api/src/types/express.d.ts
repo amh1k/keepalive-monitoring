@@ -5,6 +5,8 @@ declare global {
     interface Request {
       /** Set by requireUser. iat: when the access token was signed, in Unix seconds. */
       user?: { id: string; isGuest: boolean; iat: number };
+      /** Set by requireToken on the deploy webhook: the token's owner. */
+      tokenUser?: { id: string; tokenId: string };
       /** Request id, also sent back as X-Request-Id. */
       id?: string;
       /** Logger carrying the request id. */
