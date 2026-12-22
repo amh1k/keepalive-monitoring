@@ -25,7 +25,7 @@ export function expectedSteps(mode: PanelMode): Pick<Step, "id" | "label">[] {
   if (r) {
     return [
       { id: "regions", label: `${CITY[r] ?? r} fails` },
-      { id: "verdict", label: "verdict DEGRADED" },
+      { id: "verdict", label: "verdict Degraded" },
       { id: "no_incident", label: "no incident" },
       { id: "no_alert", label: "no alert" },
     ];
@@ -34,7 +34,7 @@ export function expectedSteps(mode: PanelMode): Pick<Step, "id" | "label">[] {
     case "down_all":
       return [
         { id: "regions", label: "all three fail" },
-        { id: "verdict", label: "verdict DOWN" },
+        { id: "verdict", label: "verdict Down" },
         { id: "incident", label: "incident opens" },
         { id: "alert", label: "one alert in the feed" },
       ];
@@ -42,12 +42,12 @@ export function expectedSteps(mode: PanelMode): Pick<Step, "id" | "label">[] {
       return [
         { id: "regions", label: "all three pass" },
         { id: "resolved", label: "incident resolves" },
-        { id: "recovered", label: "RECOVERED in the feed" },
+        { id: "recovered", label: "Recovered alert in the feed" },
       ];
     case "slow:1500":
       return [
-        { id: "latency", label: "every region about 1.5 s slower" },
-        { id: "verdict", label: "verdict stays UP" },
+        { id: "latency", label: "every city about 1.5 s slower" },
+        { id: "verdict", label: "verdict stays Up" },
       ];
     case "flaky:30":
       return [
@@ -56,7 +56,7 @@ export function expectedSteps(mode: PanelMode): Pick<Step, "id" | "label">[] {
       ];
     case "tls_expired":
       return [
-        { id: "tls", label: "TLS_EXPIRED everywhere" },
+        { id: "tls", label: "certificate expired in every city" },
         { id: "incident", label: "incident with the diagnosis" },
         { id: "alert", label: "alert in the feed" },
       ];
@@ -99,7 +99,7 @@ export function observe(mode: PanelMode, s: DemoState, now: number): Step[] {
         const singles = rounds.slice(0, FLAKY_ROUNDS).filter((x) => failures(x) === 1).length;
         const seen = Math.min(rounds.length, FLAKY_ROUNDS);
         return rounds.length >= FLAKY_ROUNDS
-          ? step(rounds[FLAKY_ROUNDS - 1]!.scheduledAt, { note: `${singles} single-region failures in ${FLAKY_ROUNDS} rounds` })
+          ? step(rounds[FLAKY_ROUNDS - 1]!.scheduledAt, { note: `${singles} single-city failures in ${FLAKY_ROUNDS} rounds` })
           : step(null, { note: `${seen} of ${FLAKY_ROUNDS} rounds` });
       }
       case "verdict": {
@@ -124,7 +124,7 @@ export function observe(mode: PanelMode, s: DemoState, now: number): Step[] {
         const broke = id === "no_incident" ? incidentAfterClick : s.feed.some((f) => Date.parse(f.createdAt) >= since);
         if (broke) return { id, label, done: false, at: null, note: id === "no_incident" ? "an incident opened" : "an alert was sent" };
         if (rounds.length >= quiet) {
-          const note = r && id === "no_alert" ? "this is the false alarm other tools would have sent" : undefined;
+          const note = r && id === "no_alert" ? "a monitor in one city would have woken you for this" : undefined;
           return step(rounds[quiet - 1]!.scheduledAt, note ? { note } : {});
         }
         return step(null, { note: `${rounds.length} of ${quiet} rounds, nothing sent` });

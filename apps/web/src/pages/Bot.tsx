@@ -1,3 +1,4 @@
+import { usePageTitle } from "../app/usePageTitle";
 import ex from "../landing/exhibit.module.css";
 import styles from "./Prose.module.css";
 
@@ -9,6 +10,7 @@ const REGIONS = [
 
 /** What KeepaliveBot is, where it runs from, and how to opt out (spec 4.1, D30, D34). */
 export function Bot() {
+  usePageTitle("KeepaliveBot");
   return (
     <article className={styles.prose}>
       <h1>KeepaliveBot</h1>
@@ -21,9 +23,10 @@ export function Bot() {
       <p>Every request carries these headers:</p>
       <div className={ex.ex}>
         <pre className={styles.code}>
-          User-Agent: KeepaliveBot/2 (+https://v2.&lt;domain&gt;/bot){"\n"}X-Keepalive-Region: &lt;region&gt;
+          User-Agent: KeepaliveBot/2 (+{window.location.origin}/bot){"\n"}X-Keepalive-Region: fra
         </pre>
       </div>
+      <p>The region is the code of the city that sent the request, from the list below.</p>
       <p>
         Response bodies are never stored. Only the status, the timings and, for keyword checks, whether the text was
         found are kept.

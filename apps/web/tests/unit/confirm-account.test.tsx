@@ -35,6 +35,7 @@ describe("email confirmation", () => {
     await userEvent.type(screen.getByLabelText("Password"), "correct horse");
     await userEvent.click(screen.getByRole("button", { name: "Create account" }));
     expect(await screen.findByRole("heading", { name: "Check your inbox" })).toBeInTheDocument();
+    expect(document.title).toBe("Check your inbox | Keepalive");
     expect(screen.getByText("ada@example.com")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Send the link again" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Sent. The newest link is the one that works.");

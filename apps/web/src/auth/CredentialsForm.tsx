@@ -26,7 +26,7 @@ export function CredentialsForm({ mode, submitLabel, onSubmit }: Props) {
     try {
       await onSubmit(values);
     } catch (e) {
-      setFormError(formMessage(e));
+      setFormError(formMessage(e, mode === "login" ? "We couldn't sign you in." : "We couldn't create your account."));
     }
   });
 

@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { api, type ApiError } from "../api/client";
 import { keys } from "../api/queries";
 import type { User } from "../api/types";
+import { usePageTitle } from "../app/usePageTitle";
 import s from "../components/app.module.css";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
@@ -19,6 +20,7 @@ const FAILED: Record<string, string> = {
 
 /** /confirm-account/:token. Nothing happens until the button is pressed (link prefetchers, D64). */
 export function ConfirmAccount() {
+  usePageTitle("Finish creating your account");
   const { token = "" } = useParams();
   const qc = useQueryClient();
   const navigate = useNavigate();

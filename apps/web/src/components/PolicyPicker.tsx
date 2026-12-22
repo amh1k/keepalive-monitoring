@@ -5,8 +5,12 @@ import type { PolicyEvent } from "../api/types";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import s from "./app.module.css";
+import styles from "./components.module.css";
+import { Loading, LoadError } from "./LoadState";
 
 const EVENTS: PolicyEvent[] = ["DOWN", "RECOVERED"];
+const WHEN: Record<PolicyEvent, string> = { DOWN: "When it goes down", RECOVERED: "When it is back" };
+const TYPE: Record<string, string> = { WEBHOOK: "Webhook", DISCORD: "Discord", SLACK: "Slack", EMAIL: "Email" };
 
 /** The monitor page's "Alerts" section: one row per channel, two switches, saved as one set. */
 export function PolicyPicker({ monitorId, monitorName }: { monitorId: string; monitorName: string }) {
@@ -39,42 +43,56 @@ export function PolicyPicker({ monitorId, monitorName }: { monitorId: string; mo
   };
 
   const titleId = `alerts-h-${monitorId}`;
+  // Saving replaces the whole set, so nothing can be picked until the current one is known.
+  const ready = channels.data && policies.data;
+  const failed = !ready && (channels.isError || policies.isError);
+  const retry = () => {
+    if (!channels.data) void channels.refetch();
+    if (!policies.data) void policies.refetch();
+  };
   return (
-    <section className={cx(ex.ex, s.pol)} aria-labelledby={titleId}>
-      <div className={s.exHead}>
-        <h2 id={titleId} className={s.t} style={{ fontSize: 14, margin: 0 }}>
-          Alerts for {monitorName}
-        </h2>
-        <span className={s.m}>DOWN · RECOVERED</span>
+    <section className={ex.ex} aria-labelledby={titleId}>
+      <div className={styles.head}>
+        <h2 id={titleId}>Alerts for {monitorName}</h2>
       </div>
-      {channels.isSuccess && list.length === 0 && (
-        <p className={s.empty} style={{ margin: 0 }}>
+      {!ready && (
+        <div className={failed ? styles.failed : styles.loading}>
+          {failed ? <LoadError what="The alert settings" onRetry={retry} /> : <Loading rows={2} />}
+        </div>
+      )}
+      {ready && list.length === 0 && (
+        <p className={styles.empty}>
           No channels yet. <Link to="/app/channels">Add one on the Alerts page</Link> to get told when this monitor goes down.
         </p>
       )}
-      {list.map((c) => (
-        <div key={c.id} className={s.pr} data-testid={`policy-${c.id}`}>
-          <div>
-            <b>{c.name}</b>
-            <span className={s.t}>
-              {c.type} · {c.target}
-              {!c.verified && " · not confirmed yet"}
-            </span>
+      {ready &&
+        list.map((c) => (
+          <div key={c.id} className={styles.policy} role="group" aria-label={c.name} data-testid={`policy-${c.id}`}>
+            <div className={styles.who}>
+              <b>{c.name}</b>
+              <span>
+                {TYPE[c.type] ?? c.type}, {c.target}
+              </span>
+              {!c.verified && <span>Not confirmed yet</span>}
+            </div>
+            <div className={styles.picks}>
+              {EVENTS.map((ev) => (
+                <label key={ev} className={cx(s.tog, styles.pick, ev === "DOWN" && s.dn)}>
+                  <input type="checkbox" checked={(picked[c.id] ?? []).includes(ev)} onChange={() => toggle(c.id, ev)} />
+                  <span>{WHEN[ev]}</span>
+                </label>
+              ))}
+            </div>
           </div>
-          {EVENTS.map((ev) => (
-            <label key={ev} className={cx(s.tog, ev === "DOWN" && s.dn)}>
-              <input type="checkbox" checked={(picked[c.id] ?? []).includes(ev)} onChange={() => toggle(c.id, ev)} />
-              <span>{ev}</span>
-            </label>
-          ))}
-        </div>
-      ))}
-      {list.length > 0 && (
-        <div className={s.polFoot} style={{ borderTop: "1px solid var(--line)" }}>
+        ))}
+      {ready && list.length > 0 && (
+        <div className={styles.foot}>
           <button type="button" className={cx(s.btn, s.primary, s.sm)} disabled={save.isPending} onClick={onSave}>
             Save alerts
           </button>
-          {saved && <span className={s.muted}>Saved.</span>}
+          <span role="status" className={s.muted}>
+            {saved && "Saved."}
+          </span>
           {save.error && (
             <span role="alert" className={s.err}>
               {save.error.message}

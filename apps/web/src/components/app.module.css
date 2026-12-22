@@ -28,6 +28,11 @@
   letter-spacing: 0.05em;
 }
 
+.kicker a {
+  display: inline-block;
+  padding-block: 5px;
+}
+
 .muted {
   color: var(--muted);
 }
@@ -82,6 +87,7 @@
 }
 
 .linkbtn {
+  min-height: 24px;
   background: none;
   border: 0;
   padding: 0;
@@ -96,6 +102,7 @@
 
 .seg {
   display: inline-flex;
+  justify-self: start;
   flex-wrap: wrap;
   border: 1px solid var(--line-2);
 }
@@ -179,12 +186,13 @@
   color: var(--muted);
 }
 
-.ack {
+/* Doubled so they win over the plain .cell whatever the stylesheet order. */
+.ack.ack {
   background: repeating-linear-gradient(90deg, var(--accent) 0 2px, transparent 2px 4px);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-.acc {
+.acc.acc {
   background: var(--accent);
 }
 
@@ -233,7 +241,7 @@
 
 .inc {
   display: grid;
-  grid-template-columns: 150px minmax(0, 1fr) 230px 110px;
+  grid-template-columns: 150px minmax(0, 1fr) 170px 100px;
   gap: 18px;
   align-items: center;
   padding: 14px 18px;
@@ -250,6 +258,8 @@
 
 .who a {
   display: block;
+  min-height: 24px;
+  overflow-wrap: anywhere;
   font-weight: 500;
   text-decoration: none;
 }
@@ -257,22 +267,27 @@
 .who span {
   display: block;
   font-size: 13px;
+  line-height: 1.45;
   color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .stripCol {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   min-width: 0;
 }
 
 .miniStrip {
   display: flex;
-  gap: 3px;
-  overflow: hidden;
+  gap: 2px;
+}
+
+/* All 24 cells fit, so the last one (resolved) is never cut off. */
+.miniStrip > i {
+  flex: 0 1 10px;
+  min-width: 0;
 }
 
 .dur {
@@ -294,6 +309,19 @@
 .empty {
   padding: 18px;
   color: var(--muted);
+}
+
+/* The shared loading and error blocks inside a frame: the frame is already there. */
+.inEx > [role="status"] {
+  border: 0;
+}
+
+.inEx > [role="status"]::before {
+  content: none;
+}
+
+.inEx > [role="alert"] {
+  border-width: 0 0 0 2px;
 }
 
 /* Incident page */
@@ -342,6 +370,18 @@
 .tlCells > i {
   width: auto;
   height: auto;
+}
+
+/* Narrow cells: flat stripes keep Degraded apart from Down where the slanted hatch would fill in. */
+.tlCells.dense > [data-verdict="DEGRADED"] {
+  background: repeating-linear-gradient(0deg, var(--alert) 0 2px, transparent 2px 5px);
+  box-shadow: none;
+}
+
+.tlNote {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--muted);
 }
 
 .tlMarks {
@@ -435,8 +475,7 @@
 }
 
 .evl .k {
-  white-space: nowrap;
-  width: 1%;
+  overflow-wrap: anywhere;
 }
 
 .evl .w {
@@ -465,7 +504,7 @@
 
 .ch {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr) 190px auto;
+  grid-template-columns: 96px minmax(0, 1fr) minmax(0, 280px) auto;
   gap: 16px;
   align-items: center;
   padding: 14px 18px;
@@ -502,6 +541,7 @@
 
 .nm button {
   text-align: left;
+  max-width: 100%;
 }
 
 .resCol {
@@ -523,9 +563,14 @@
 
 .acts {
   display: flex;
-  gap: 8px;
+  gap: 8px 14px;
   justify-content: flex-end;
   flex-wrap: wrap;
+}
+
+.acts .linkbtn {
+  min-height: 34px;
+  padding: 0 4px;
 }
 
 .pips {
@@ -602,31 +647,8 @@
 }
 
 /* Policies */
-.pol {
-  display: grid;
-}
-
-.pr {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 10px 16px;
-  align-items: center;
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--line);
-}
-
-.pr b {
-  font-weight: 500;
-}
-
-.pr span.t {
-  display: block;
-  font: 12px var(--mono);
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-
 .tog {
+  min-height: 34px;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -660,15 +682,6 @@
   border-color: var(--alert);
 }
 
-.polFoot {
-  display: flex;
-  gap: 14px;
-  align-items: center;
-  flex-wrap: wrap;
-  padding: 14px 18px;
-  font-size: 13px;
-}
-
 /* Link pages */
 .linkPage {
   max-width: 34rem;
@@ -691,6 +704,10 @@
 .linkPage p {
   color: var(--muted);
   margin: 0;
+}
+
+.linkPage p.err {
+  color: var(--alert);
 }
 
 .done {
@@ -721,6 +738,15 @@
   .resCol {
     grid-column: 2 / -1;
   }
+
+  .resCol:empty {
+    display: none;
+  }
+
+  .acts {
+    grid-column: 3;
+    grid-row: 1;
+  }
 }
 
 @media (max-width: 640px) {
@@ -745,9 +771,17 @@
     grid-column: 1 / -1;
   }
 
-  .dl .hideSm,
-  .evl .w {
+  .acts {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .dl .hideSm {
     display: none;
+  }
+
+  .evl .w {
+    white-space: normal;
   }
 
   .dl th,
@@ -756,15 +790,7 @@
     padding-inline: 12px;
   }
 
-  .pr {
-    grid-template-columns: minmax(0, 1fr) auto;
-    padding: 12px;
-  }
-
-  .pr > div:first-child {
-    grid-column: 1 / -1;
-  }
-
+  .exHead,
   .exBody,
   .tl {
     padding-inline: 12px;

@@ -25,7 +25,7 @@ describe("app shell", () => {
   it("the app shell uses Sodium", async () => {
     stub(member);
     const { container } = renderApp("/app");
-    await screen.findByRole("heading", { name: "Monitors" });
+    await screen.findByRole("heading", { name: "What should we watch?" });
     const shell = container.querySelector(".sodium");
     expect(shell).not.toBeNull();
     const pause = screen.getByRole("button", { name: "Pause motion" });

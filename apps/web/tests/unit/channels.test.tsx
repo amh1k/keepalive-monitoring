@@ -6,7 +6,7 @@ import type { Alert, Channel } from "../../src/api/types";
 import { FakeEventSource } from "../fakeEventSource";
 import { AID, alertRow, channel, CID, CID2, delivery, isoAt, regions, T } from "../fixtures";
 import { renderApp } from "../render";
-import { apiError, member, server, url } from "../server";
+import { apiError, guest, member, server, url } from "../server";
 
 let channels: Channel[];
 let created: unknown[];
@@ -57,7 +57,9 @@ function stub() {
 
 async function open() {
   renderApp("/app/channels");
-  return screen.findByRole("heading", { name: "Alert channels" });
+  const h = await screen.findByRole("heading", { name: "Alert channels" });
+  expect(document.title).toBe("Alert channels | Keepalive");
+  return h;
 }
 
 describe("channels", () => {
@@ -94,6 +96,56 @@ describe("channels", () => {
     expect(await within(form).findByText("s3cr3t-once")).toBeInTheDocument();
     expect(within(form).getByRole("button", { name: "Copy secret" })).toBeInTheDocument();
     expect(created.at(-1)).toEqual({ type: "WEBHOOK", name: "#ops", config: { url: "https://hooks.example.com/k" } });
+  });
+
+  it("a saved channel is named, the fields are cleared, and a second press saves nothing", async () => {
+    stub();
+    await open();
+    const form = screen.getByRole("region", { name: "New channel" });
+    await userEvent.click(within(form).getByRole("button", { name: "Webhook" }));
+    await userEvent.type(within(form).getByLabelText("Name"), "Bot");
+    await userEvent.type(within(form).getByLabelText("Webhook URL"), "https://hooks.example.com/k");
+    const save = within(form).getByRole("button", { name: "Save channel" });
+    await userEvent.click(save);
+    await waitFor(() => expect(within(form).getByRole("status")).toHaveTextContent("Saved the Webhook channel Bot."));
+    expect(within(form).getByLabelText("Name")).toHaveValue("");
+    expect(within(form).getByLabelText("Webhook URL")).toHaveValue("");
+    expect(within(form).getByText("s3cr3t-once")).toBeInTheDocument();
+    await userEvent.click(save);
+    expect(await within(form).findByText("Enter a name")).toBeInTheDocument();
+    expect(within(form).getByLabelText("Name")).toHaveFocus();
+    expect(created).toHaveLength(1);
+    // The empty press doesn't take away a secret that can't be shown again.
+    expect(within(form).getByText("s3cr3t-once")).toBeInTheDocument();
+  });
+
+  it("the last allowed channel still shows its signing secret", async () => {
+    channels = Array.from({ length: 9 }, (_, i) => channel({ id: `${CID.slice(0, -1)}${i}`, name: `c${i}` }));
+    stub();
+    server.use(http.get(url("/api/v2/channels/:id/deliveries"), () => HttpResponse.json({ deliveries: [] })));
+    await open();
+    const form = screen.getByRole("region", { name: "New channel" });
+    await userEvent.click(within(form).getByRole("button", { name: "Webhook" }));
+    await userEvent.type(within(form).getByLabelText("Name"), "Bot");
+    await userEvent.type(within(form).getByLabelText("Webhook URL"), "https://hooks.example.com/k");
+    await userEvent.click(within(form).getByRole("button", { name: "Save channel" }));
+    expect(await within(form).findByText("s3cr3t-once")).toBeInTheDocument();
+    expect(await within(form).findByText(/An account can have 10 channels/)).toBeInTheDocument();
+  });
+
+  it("guests get a link to create an account", async () => {
+    stub();
+    server.use(http.get(url("/api/v2/auth/me"), () => HttpResponse.json({ user: guest })));
+    await open();
+    expect(within(screen.getByRole("main")).getByRole("link", { name: "Create an account" })).toHaveAttribute("href", "/register");
+  });
+
+  it("a delivery log that can't be loaded doesn't claim that nothing was sent", async () => {
+    stub();
+    server.use(http.get(url(`/api/v2/channels/${CID}/deliveries`), () => apiError(500, "INTERNAL")));
+    await open();
+    expect(await screen.findByText(/The delivery log could not be loaded/)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing sent yet/)).toBeNull();
   });
 
   it("the signing secret is never shown again after a reload", async () => {
@@ -156,6 +208,7 @@ describe("channels", () => {
     await open();
     const row = await screen.findByTestId(`channel-row-${CID}`);
     expect(within(row).getByText("Check your inbox")).toBeInTheDocument();
+    expect(within(row).getByText(/To get a new link, delete this channel and add the address again/)).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "Send test" })).toBeNull();
   });
 });

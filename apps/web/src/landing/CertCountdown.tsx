@@ -6,17 +6,23 @@ import s from "./CertCountdown.module.css";
 const DAYS = 90;
 const WARN = 14;
 const STILL_DAYS = 12;
+const SOON = `Coming soon: a warning ${WARN} days before a certificate expires.`;
 const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 
-/** A certificate's 90 days ticking down, turning red inside the 14-day warning window, then renewed. */
+/**
+ * A certificate's 90 days ticking down, turning red for the last 14, then renewed. Keepalive does not warn
+ * about expiry yet, so the exhibit says "Coming soon" at every moment, and what happens today.
+ */
 export function CertCountdown() {
   const ref = useRef<HTMLDivElement>(null);
   useExhibitMotion(ref, createCertMotion);
   return (
     <div className={ex.ex} ref={ref}>
       <div className={ex.head}>
-        <span className={ex.title}>TLS certificate</span>
-        <span className={cx(ex.meta, ex.mono)}>shop.example.com</span>
+        <span className={ex.title}>Certificate expiry warning</span>
+        <span className={s.soon} data-soon>
+          Coming soon
+        </span>
       </div>
       <div className={ex.body}>
         <div className={s.top}>
@@ -34,8 +40,9 @@ export function CertCountdown() {
         </div>
         <p className={s.msg} data-msg>
           <i className={cx(ex.cell, ex.none)} />
-          <span>Keepalive warns you {WARN} days before it expires.</span>
+          <span>{SOON}</span>
         </p>
+        <p className={s.today}>Today, an expired certificate fails the check and the incident names it.</p>
       </div>
     </div>
   );
@@ -60,8 +67,8 @@ function createCertMotion(root: HTMLElement): ExhibitMotion {
     text.textContent = renewed
       ? "Renewed. The countdown starts again."
       : hot
-        ? `Inside the ${WARN}-day warning window, so Keepalive flags it now.`
-        : `Keepalive warns you ${WARN} days before it expires.`;
+        ? `Coming soon: a warning once ${WARN} days are left.`
+        : SOON;
   }
 
   function step(d: number) {

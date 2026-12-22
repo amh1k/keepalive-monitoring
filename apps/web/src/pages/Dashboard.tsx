@@ -1,15 +1,23 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { keys, useMonitors, useRegions } from "../api/queries";
-import type { MonitorSummary } from "../api/types";
+import type { MonitorSummary, VerdictName } from "../api/types";
+import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
-import { RegionChips } from "../components/RegionChips";
-import { VerdictBadge } from "../components/VerdictBadge";
+import app from "../components/app.module.css";
+import { Loading, LoadError } from "../components/LoadState";
+import { RegionChips, useChanges } from "../components/RegionChips";
+import { joinCities, useCityName } from "../components/regions";
+import { utcTime } from "../components/StatusCell";
+import { VerdictAnnouncer } from "../components/VerdictAnnouncer";
+import { usePreviousVerdict, VERDICT, VerdictBadge } from "../components/VerdictBadge";
 import type { LiveUpdate } from "../gen/keepalive/v1/events_pb";
 import { BreakIt } from "../demo/BreakIt";
 import { DemoFeed } from "../demo/DemoFeed";
 import { demoKey, useDemo } from "../demo/useDemo";
+import ex from "../landing/exhibit.module.css";
+import { cx, useMotion } from "../landing/motion";
 import { applyLiveToList } from "../live/merge";
 import { useLive } from "../live/useLive";
 import styles from "./Dashboard.module.css";
@@ -18,6 +26,10 @@ export const GUEST_LIMIT = 3;
 export const MEMBER_LIMIT = 20;
 /** Why a guest has no demo: all sessions in use, this address's daily demos used, or the 24 hours are over. */
 const DEMO_NOTICES = new Set(["DEMO_BUSY", "DEMO_DAILY_LIMIT", "DEMO_ENDED"]);
+/** A row that changes place slides there in this time. */
+const SLIDE_MS = 500;
+/** How long a row says what it was before; then it says for how long it has been so. */
+const WAS_MS = 60 * 60_000;
 
 const hostOf = (target: string) => {
   try {
@@ -27,13 +39,224 @@ const hostOf = (target: string) => {
   }
 };
 
+/* ---------- the situation, in words ---------- */
+
+const sinceMs = (m: MonitorSummary) => Date.parse(m.state?.verdictSince ?? "") || 0;
+
+/** The verdict that counts now: none while paused, or before the first round has closed (then it has no time yet). */
+function verdictNow(m: MonitorSummary): VerdictName | null {
+  if (m.pausedAt || !m.state) return null;
+  return m.state.verdict === "UNKNOWN" && sinceMs(m) === 0 ? null : m.state.verdict;
+}
+
+/** "for 45 min", "for 3 h 5 min", "for 12 days". */
+export function forDuration(ms: number): string {
+  const min = Math.floor(ms / 60_000);
+  if (min < 1) return "for less than a minute";
+  if (min < 60) return `for ${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 48) return min % 60 ? `for ${h} h ${min % 60} min` : `for ${h} h`;
+  return `for ${Math.floor(h / 24)} days`;
+}
+
+const failingCities = (m: MonitorSummary, city: (code: string) => string) =>
+  Object.entries(m.state?.regionStatus ?? {})
+    .filter(([, a]) => !a.ok)
+    .map(([code]) => code)
+    .sort()
+    .map(city);
+
+/** "Shop", "Shop and Blog", "Shop, Blog, Docs and 4 more". */
+const names = (list: MonitorSummary[]) =>
+  joinCities(list.length > 4 ? [...list.slice(0, 3).map((m) => m.name), `${list.length - 3} more`] : list.map((m) => m.name));
+
+/** `some` of `all` monitors are in a state: by name when it is one, as a count when it is more. */
+function count(some: MonitorSummary[], all: number, state: string): string {
+  if (some.length === 1) return `${some[0]!.name} is ${state}.`;
+  if (some.length < all) return `${some.length} of ${all} are ${state}.`;
+  return all === 2 ? `Both are ${state}.` : `All ${all} are ${state}.`;
+}
+
+/** The page's heading and the line under it. Paused monitors and those without a verdict are never "up". */
+export function situation(monitors: MonitorSummary[], city: (code: string) => string): { title: string; line: string; down: boolean } {
+  const active = monitors.filter((m) => !m.pausedAt);
+  const paused = monitors.filter((m) => m.pausedAt);
+  const all = active.length;
+  if (all === 0) {
+    return {
+      title: count(paused, paused.length, "paused"),
+      line: `No checks are sent while ${paused.length === 1 ? "it is" : "they are"} paused.`,
+      down: false,
+    };
+  }
+  const by = (v: VerdictName | null) => active.filter((m) => verdictNow(m) === v);
+  const down = by("DOWN");
+  const degraded = by("DEGRADED");
+  const up = by("UP");
+  const unknown = by("UNKNOWN");
+  const waiting = by(null);
+
+  const degradedNote = degraded.length > 0 && `${names(degraded)} ${degraded.length === 1 ? "is" : "are"} degraded.`;
+  const unknownNote = unknown.length > 0 && `${names(unknown)} ${unknown.length === 1 ? "has" : "have"} no verdict, because too few cities answered.`;
+  const waitingNote =
+    waiting.length > 0 && `${names(waiting)} ${waiting.length === 1 ? "is waiting for its" : "are waiting for their"} first answers.`;
+  const pausedNote = paused.length > 0 && `${names(paused)} ${paused.length === 1 ? "is" : "are"} paused.`;
+  const say = (title: string, ...line: (string | false)[]) => ({ title, line: line.filter(Boolean).join(" "), down: down.length > 0 });
+
+  if (down.length > 0) {
+    const cities = down.length === 1 ? failingCities(down[0]!, city) : [];
+    const what =
+      down.length > 1 ? `${names(down)} fail their checks.` : cities.length > 0 ? `Its checks fail from ${joinCities(cities)}.` : "Its last round failed.";
+    return say(count(down, all, "down"), what, degradedNote, unknownNote, waitingNote, pausedNote);
+  }
+  if (degraded.length > 0) {
+    const cities = degraded.length === 1 ? failingCities(degraded[0]!, city) : [];
+    const what =
+      degraded.length > 1
+        ? `${names(degraded)} fail from some cities, but from too few to call them down.`
+        : cities.length > 0
+          ? `Its checks fail from ${joinCities(cities)}. That is too few cities to call it down.`
+          : "Its last round failed from too few cities to call it down.";
+    return say(count(degraded, all, "degraded"), what, unknownNote, waitingNote, pausedNote);
+  }
+  if (up.length > 0) {
+    // Each answer shows as it lands, so a city can have failed before the round closes with its verdict.
+    const early = up.find((m) => failingCities(m, city).length > 0);
+    const what = early
+      ? `${early.name} just failed from ${joinCities(failingCities(early, city))}. The verdict follows when the round closes.`
+      : up.length === all && "The latest answers are all good.";
+    return say(count(up, all, "up"), what, unknownNote, waitingNote, pausedNote);
+  }
+  if (unknown.length > 0) {
+    const title = all === 1 ? `${unknown[0]!.name} has no verdict.` : "No verdicts right now.";
+    return say(title, waiting.length > 0 ? unknownNote : "Too few cities answered in the last round to decide.", waitingNote, pausedNote);
+  }
+  return say(
+    all === 1 ? `${waiting[0]!.name} is waiting for its first answers.` : "Waiting for the first answers.",
+    "Each city's answer shows here as it lands.",
+    pausedNote,
+  );
+}
+
+/** Down first, then degraded; otherwise the API's order. */
+function inOrder(list: MonitorSummary[]): MonitorSummary[] {
+  const rank = (m: MonitorSummary) => ({ DOWN: 0, DEGRADED: 1 })[verdictNow(m) as string] ?? 2;
+  return [...list].sort((a, b) => rank(a) - rank(b));
+}
+
+/* ---------- the rows ---------- */
+
+/** The time, read again every 15 s. */
+function useNow(): number {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 15_000);
+    return () => clearInterval(t);
+  }, []);
+  return Date.now();
+}
+
+/** Under the verdict: what it was until the change this page saw, or for how long it has been so. */
+function Since({ verdict, since }: { verdict: VerdictName | null; since: number }) {
+  const was = usePreviousVerdict(verdict);
+  const now = useNow();
+  if (!verdict) return "the first round is on its way";
+  if (verdict === "UNKNOWN") return "too few cities answered";
+  if (was && was !== "UNKNOWN" && now - since < WAS_MS) return `was ${VERDICT[was]} until ${utcTime(new Date(since).toISOString())} UTC`;
+  return forDuration(now - since);
+}
+
+/** One monitor. Memoized: a live update changes one monitor's object, so only its row renders again. */
+const Row = memo(function Row({ m, allRegions }: { m: MonitorSummary; allRegions: string[] }) {
+  const verdict = verdictNow(m);
+  return (
+    <li className={styles.row} data-id={m.id} data-testid={`monitor-row-${m.id}`}>
+      <div className={styles.title}>
+        <Link to={`/app/monitors/${m.id}`} className={styles.name}>
+          {m.name}
+        </Link>
+        <span className={styles.host}>{hostOf(m.target)}</span>
+      </div>
+      {/* A paused monitor's last answers can be days old, so they are not shown as if they were current. */}
+      {!m.pausedAt && (
+        <div className={styles.votes}>
+          <RegionChips regions={verdict ? [] : allRegions} status={m.state?.regionStatus} />
+        </div>
+      )}
+      <div className={styles.verdict}>
+        {m.pausedAt ? <span className={styles.paused}>Paused</span> : <VerdictBadge verdict={verdict} />}
+        <span className={styles.since}>{m.pausedAt ? "no checks are sent" : <Since verdict={verdict} since={sinceMs(m)} />}</span>
+      </div>
+    </li>
+  );
+});
+
+/** The rows in order. When that order changes, every row that moved slides from its old place to the new one. */
+function Wall({ rows, allRegions }: { rows: MonitorSummary[]; allRegions: string[] }) {
+  const { paused } = useMotion();
+  const ref = useRef<HTMLUListElement>(null);
+  const before = useRef<{ top: Map<string, number>; rows: MonitorSummary[] }>({ top: new Map(), rows: [] });
+
+  useLayoutEffect(() => {
+    const els = [...ref.current!.children] as HTMLElement[];
+    const top = new Map(els.map((el) => [el.dataset.id!, el.offsetTop]));
+    const old = before.current;
+    before.current = { top, rows };
+    const kept = (list: MonitorSummary[], other: Map<string, number>) => list.map((m) => m.id).filter((id) => other.has(id)).join();
+    if (kept(rows, old.top) === kept(old.rows, top)) return;
+    for (const el of els) {
+      const id = el.dataset.id!;
+      const from = old.top.get(id);
+      // Moving a row in the page restarts its CSS animations: a change from minutes ago must not play again.
+      if (rows.find((m) => m.id === id) === old.rows.find((m) => m.id === id)) {
+        el.getAnimations?.({ subtree: true }).forEach((a) => a.finish());
+      }
+      if (paused || from === undefined || from === top.get(id) || typeof el.animate !== "function") continue;
+      const dy = from - top.get(id)!;
+      const zIndex = dy > 0 ? 2 : 1;
+      el.animate([{ transform: `translateY(${dy}px)`, zIndex }, { transform: "none", zIndex }], {
+        duration: SLIDE_MS,
+        easing: "cubic-bezier(0.65, 0, 0.35, 1)",
+      });
+    }
+  });
+
+  return (
+    <ul className={styles.wall} ref={ref}>
+      {rows.map((m) => (
+        <Row key={m.id} m={m} allRegions={allRegions} />
+      ))}
+    </ul>
+  );
+}
+
+/* ---------- the page ---------- */
+
+/** The page's heading. It comes up again only when the situation changes. */
+function Situation({ title, line, down }: { title: string; line: string; down: boolean }) {
+  const changes = useChanges(title);
+  return (
+    <div className={styles.situation}>
+      <h1 className={cx(down && styles.down)}>
+        <span key={changes} className={cx(changes > 0 && styles.said)}>
+          {title}
+        </span>
+      </h1>
+      {line && <p>{line}</p>}
+    </div>
+  );
+}
+
+const NO_MONITORS: MonitorSummary[] = [];
+
 export function Dashboard() {
   const qc = useQueryClient();
   const me = useMe();
   const monitors = useMonitors();
   const regions = useRegions();
-  const list = monitors.data ?? [];
-  const allRegions = (regions.data ?? []).map((r) => r.code);
+  const city = useCityName();
+  const list = monitors.data ?? NO_MONITORS;
+  const allRegions = useMemo(() => (regions.data ?? []).map((r) => r.code), [regions.data]);
   const isGuest = me.data?.isGuest ?? false;
   // Guests get the break-it demo (D66); members never ask for it.
   const demo = useDemo(isGuest);
@@ -62,24 +285,26 @@ export function Dashboard() {
   const demoIds = new Set(demo.data ? Object.values(demo.data.monitors) : []);
   const atLimit = list.filter((m) => !demoIds.has(m.id)).length >= limit;
 
+  const rows = useMemo(() => inOrder(list), [list]);
+  const watched = useMemo(() => list.map((m) => ({ id: m.id, name: m.name, verdict: verdictNow(m) })), [list]);
+  const empty = monitors.isSuccess && list.length === 0;
+  // Until the list has loaded, or when loading it again failed, the page can't say how things are.
+  const now = empty
+    ? { title: "What should we watch?", line: "Add an address and several cities check it every minute, unless you choose another interval.", down: false }
+    : monitors.isSuccess
+      ? situation(list, city)
+      : { title: "Your monitors", line: monitors.isError && list.length > 0 ? "These are the last answers this page got." : "", down: false };
+  usePageTitle(now.title.replace(/\.$/, ""));
+
   return (
     <section className={styles.page}>
-      {demo.data && (
-        <div className={styles.demo}>
-          <BreakIt demo={demo.data} />
-          <DemoFeed demo={demo.data} />
-        </div>
-      )}
-      {demo.error && DEMO_NOTICES.has(demo.error.code) && (
-        <p className={styles.demoNote} role="status" aria-label="Demo">
-          {demo.error.message}
-        </p>
-      )}
-      <div className={styles.head}>
-        <h1>Monitors</h1>
+      <VerdictAnnouncer monitors={watched} />
+      <div className={cx(styles.head, empty && styles.ask)}>
+        {/* A new key when loading ends: the first situation is not a change. */}
+        <Situation key={String(monitors.isSuccess)} {...now} />
         {atLimit ? (
           <span className={styles.addWrap}>
-            <button type="button" className={styles.add} disabled aria-describedby="limit-note">
+            <button type="button" className={cx(app.btn, app.primary)} disabled aria-describedby="limit-note">
               Add monitor
             </button>
             <span id="limit-note" className={styles.note}>
@@ -89,47 +314,31 @@ export function Dashboard() {
             </span>
           </span>
         ) : (
-          <Link to="/app/monitors/new" className={styles.add}>
+          <Link to="/app/monitors/new" className={cx(app.btn, app.primary)}>
             Add monitor
           </Link>
         )}
       </div>
 
-      {monitors.isPending && <p role="status">Loading…</p>}
-      {monitors.isError && (
-        <p role="alert">
-          The monitors could not be loaded.{" "}
-          <button type="button" onClick={() => void monitors.refetch()}>
-            Try again
-          </button>
+      {demo.data && (
+        <>
+          <BreakIt demo={demo.data} />
+          <DemoFeed demo={demo.data} offerAccount={!me.data?.pendingEmail} />
+        </>
+      )}
+      {demo.error && DEMO_NOTICES.has(demo.error.code) && (
+        <p className={styles.demoNote} role="status" aria-label="Demo">
+          {demo.error.message}
         </p>
       )}
-      {monitors.isSuccess && list.length === 0 && (
-        <p className={styles.empty}>No monitors yet. Add one to see it checked from every region.</p>
-      )}
 
-      <ul className={styles.list}>
-        {list.map((m) => (
-          <li key={m.id} className={styles.row} data-testid={`monitor-row-${m.id}`}>
-            <div className={styles.title}>
-              <Link to={`/app/monitors/${m.id}`} className={styles.name}>
-                {m.name}
-              </Link>
-              <span className={styles.host}>{hostOf(m.target)}</span>
-            </div>
-            <div className={styles.status}>
-              {m.pausedAt && <span className={styles.paused}>Paused</span>}
-              <VerdictBadge verdict={m.state?.verdict} />
-            </div>
-            <div className={styles.chips}>
-              <RegionChips
-                regions={m.state && Object.keys(m.state.regionStatus).length > 0 ? [] : allRegions}
-                status={m.state?.regionStatus}
-              />
-            </div>
-          </li>
-        ))}
-      </ul>
+      {monitors.isPending && <Loading rows={3} label="Loading your monitors…" />}
+      {monitors.isError && <LoadError what="Your monitors" onRetry={() => void monitors.refetch()} />}
+      {rows.length > 0 && (
+        <section className={ex.ex} aria-label="Monitors">
+          <Wall rows={rows} allRegions={allRegions} />
+        </section>
+      )}
     </section>
   );
 }

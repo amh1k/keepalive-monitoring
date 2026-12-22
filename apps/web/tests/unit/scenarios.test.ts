@@ -23,7 +23,7 @@ describe("scenarios", () => {
     expect(steps.verdict).toMatchObject({ done: true, at: isoAt(T + 10_000) });
     expect(steps.no_incident).toMatchObject({ done: true, at: isoAt(T + 30_000) });
     expect(steps.no_alert).toMatchObject({ done: true, at: isoAt(T + 30_000) });
-    expect(steps.no_alert!.note).toBe("this is the false alarm other tools would have sent");
+    expect(steps.no_alert!.note).toBe("a monitor in one city would have woken you for this");
   });
 
   it("down_region counts clean rounds out loud", () => {
@@ -78,7 +78,7 @@ describe("scenarios", () => {
 
     const rounds = [0, 1, 2, 3, 4, 5].map((i) => demoRound(T + (6 - i) * 10_000, "UP", i % 2 ? ["iad"] : []));
     const flaky = byId(observe("flaky:30", demoState({ mode: "flaky:30", rounds }), T + 70_000));
-    expect(flaky.regions).toMatchObject({ done: true, note: "3 single-region failures in 6 rounds" });
+    expect(flaky.regions).toMatchObject({ done: true, note: "3 single-city failures in 6 rounds" });
     expect(flaky.no_incident!.done).toBe(true);
   });
 

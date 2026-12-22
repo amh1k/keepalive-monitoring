@@ -1,0 +1,65 @@
+/* Three cities, three answers: a square cell each, then the city and its time. */
+.votes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px 18px;
+}
+
+.vote {
+  display: grid;
+  grid-template-columns: 14px auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0 10px;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.cell {
+  width: 14px;
+  height: 14px;
+}
+
+.city {
+  white-space: nowrap;
+}
+
+.ms {
+  font: 13px var(--mono);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.vote[data-state="down"] .ms {
+  color: var(--alert);
+}
+
+.land {
+  animation: land var(--t-land) var(--e-land);
+}
+
+@keyframes land {
+  from {
+    transform: translateY(-14px) scale(1.7);
+    opacity: 0;
+  }
+}
+
+@media (max-width: 820px) {
+  .votes {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .vote {
+    grid-template-columns: 14px minmax(0, 1fr);
+    gap: 0 8px;
+  }
+
+  .ms {
+    grid-column: 2;
+  }
+}

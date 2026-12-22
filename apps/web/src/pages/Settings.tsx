@@ -1,10 +1,12 @@
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
+import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import { useProviders, useSignInMethods, useUnlink } from "../api/queries";
 import type { Provider, SignInMethods } from "../api/types";
 import { oauthMessage, PROVIDER_NAME, useStartProvider } from "../auth/oauth";
 import { ProviderIcon } from "../auth/ProviderButtons";
 import s from "../components/app.module.css";
+import { LoadError, Loading } from "../components/LoadState";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import st from "./Settings.module.css";
@@ -75,6 +77,7 @@ export function Settings() {
   const { start, pending, error } = useStartProvider();
   const linked = params.get("linked");
   const oauthError = params.get("oauth_error");
+  usePageTitle("Settings");
 
   if (me.data?.isGuest) {
     return (
@@ -82,7 +85,9 @@ export function Settings() {
         <div className={s.screenTitle}>
           <h1>Settings</h1>
         </div>
-        <p className={s.muted}>Save your account to manage how you sign in.</p>
+        <p className={s.muted}>
+          <Link to="/register">Create an account</Link> to manage how you sign in.
+        </p>
       </section>
     );
   }
@@ -116,17 +121,14 @@ export function Settings() {
           <span className={s.m}>use any of them; keep at least one</span>
         </div>
         {methods.isPending && (
-          <p role="status" className={s.empty}>
-            Loading…
-          </p>
+          <div className={s.inEx}>
+            <Loading rows={2} />
+          </div>
         )}
         {methods.isError && (
-          <p role="alert" className={s.empty}>
-            Your sign-in methods could not be loaded.{" "}
-            <button type="button" className={s.linkbtn} onClick={() => void methods.refetch()}>
-              Try again
-            </button>
-          </p>
+          <div className={s.inEx}>
+            <LoadError what="Your sign-in methods" onRetry={() => void methods.refetch()} />
+          </div>
         )}
         {m && (
           <>

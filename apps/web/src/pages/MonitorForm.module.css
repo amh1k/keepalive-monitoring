@@ -1,131 +1,128 @@
-.page h1 {
-  font-size: 1.5rem;
-  margin: 0 0 1rem;
-  overflow-wrap: anywhere;
-}
-
 .form {
   display: grid;
-  gap: 1rem;
-  max-width: 40rem;
+  gap: 18px;
+  max-width: 44rem;
+  padding: 22px 18px;
 }
 
+/* One line of help or an error under a field must not push its neighbour's input down. */
 .row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  gap: 18px;
+  align-items: start;
 }
 
-.field {
-  display: grid;
-  gap: 0.25rem;
-  min-width: 0;
+.help {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
 }
 
-.field input,
-.field select,
-.field textarea {
-  font: inherit;
-  padding: 0.5rem 0.625rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
-  min-width: 0;
-  width: 100%;
+.label {
+  font-size: 13px;
+  color: var(--muted);
 }
 
-.field textarea {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.875rem;
+.area {
+  height: auto;
+  padding-block: 10px;
+  line-height: 1.5;
+  resize: vertical;
 }
 
-.field input:focus-visible,
-.field select:focus-visible,
-.field textarea:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.regions {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 0.5rem 0.75rem;
+.cities {
+  border: 1px solid var(--line-2);
+  padding: 6px 14px 10px;
   margin: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem 1.25rem;
+  gap: 4px 24px;
   min-width: 0;
 }
 
+.cities legend {
+  font-size: 13px;
+  color: var(--muted);
+  padding: 0 6px;
+  margin-left: -6px;
+}
+
+/* A square cell that fills when it is on, like the cells everywhere else. */
 .check {
   display: inline-flex;
-  gap: 0.375rem;
+  gap: 10px;
   align-items: center;
+  justify-self: start;
+  min-height: 34px;
+  cursor: pointer;
 }
 
-.code {
-  color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.8125rem;
+.check input {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1px solid var(--edge);
+  background: transparent;
+  cursor: pointer;
 }
 
-.muted {
-  color: var(--muted);
+.check input:checked {
+  background: var(--day);
+  box-shadow: inset 0 0 0 3px var(--panel);
+}
+
+.advanced {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
 }
 
 .advanced summary {
   cursor: pointer;
-  font-weight: 600;
+  font-weight: 500;
+  width: fit-content;
+  padding: 6px 0;
 }
 
 .advancedBody {
   display: grid;
-  gap: 1rem;
-  padding-top: 0.75rem;
+  gap: 18px;
+  padding-top: 10px;
 }
 
 .headerNames {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 8px 14px;
   align-items: center;
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
 
 .fieldError {
-  color: var(--danger);
-  font-size: 0.875rem;
+  color: var(--alert);
+  font: 13px/1.45 var(--mono);
   flex-basis: 100%;
 }
 
 .formError {
-  color: var(--danger);
-  background: var(--danger-bg);
-  border-radius: 6px;
-  padding: 0.5rem 0.75rem;
+  color: var(--text);
+  border: 1px solid var(--line-2);
+  border-left: 2px solid var(--alert);
+  padding: 12px 14px;
   margin: 0;
 }
 
 .buttons {
   display: flex;
   flex-wrap: wrap;
-  gap: 1rem;
+  gap: 12px;
   align-items: center;
 }
 
-.submit {
-  font: inherit;
-  font-weight: 600;
-  padding: 0.5rem 1rem;
-  border: 0;
-  border-radius: 6px;
-  background: var(--accent);
-  color: var(--on-accent);
-  cursor: pointer;
-}
-
-.submit:disabled {
-  opacity: 0.6;
-  cursor: default;
+@media (max-width: 640px) {
+  .form {
+    padding-inline: 12px;
+  }
 }

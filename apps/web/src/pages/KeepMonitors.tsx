@@ -4,6 +4,7 @@ import { Navigate, useNavigate } from "react-router";
 import { api, type ApiError } from "../api/client";
 import { keys } from "../api/queries";
 import type { User } from "../api/types";
+import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import s from "../components/app.module.css";
 import { cx } from "../landing/motion";
@@ -16,6 +17,7 @@ import k from "./KeepMonitors.module.css";
  * The guest's monitors wait on the server until this is answered.
  */
 export function KeepMonitors() {
+  usePageTitle("Bring your guest monitors");
   const me = useMe();
   const qc = useQueryClient();
   const navigate = useNavigate();

@@ -3,10 +3,10 @@ import { useRegions } from "../api/queries";
 
 const CITY: Record<string, string> = { fra: "Frankfurt", iad: "Virginia", sin: "Singapore" };
 
-/** Turns a region code into its city: from the API, or the three known ones while that loads. */
+/** Turns a region code into its city, by the name the landing page uses. The API names any other region. */
 export function useCityName(): (code: string) => string {
   const { data } = useRegions();
-  return useCallback((code) => data?.find((r) => r.code === code)?.displayName ?? CITY[code] ?? code.toUpperCase(), [data]);
+  return useCallback((code) => CITY[code] ?? data?.find((r) => r.code === code)?.displayName ?? code.toUpperCase(), [data]);
 }
 
 /** "Frankfurt", "Frankfurt and Virginia", "Frankfurt, Virginia and Singapore". */

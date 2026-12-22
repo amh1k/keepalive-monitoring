@@ -1,4 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Incident } from "../../src/api/types";
@@ -6,7 +7,7 @@ import { formatDuration } from "../../src/components/StatusCell";
 import { FakeEventSource } from "../fakeEventSource";
 import { incident, IID, IID2, isoAt, liveJson, MID, regions, summary, T } from "../fixtures";
 import { renderApp } from "../render";
-import { member, server, url } from "../server";
+import { apiError, member, server, url } from "../server";
 
 let list: Incident[] = [];
 let gets = 0;
@@ -61,6 +62,36 @@ describe("incidents", () => {
     stub();
     renderApp("/app/incidents");
     expect(await screen.findByText("No incidents")).toBeInTheDocument();
+  });
+
+  it("the empty list says when an incident opens", async () => {
+    list = [];
+    stub();
+    renderApp("/app/incidents");
+    expect(await screen.findByText(/By default, an incident opens after two bad rounds in a row/)).toBeInTheDocument();
+    expect(document.title).toBe("Incidents | Keepalive");
+  });
+
+  it("without a summary the row names the cities", async () => {
+    list = [incident({ summary: null, failingRegions: ["fra", "sin"] })];
+    stub();
+    renderApp("/app/incidents");
+    const row = await screen.findByTestId(`incident-row-${IID}`);
+    expect(await within(row).findByText("Failing from Frankfurt and Singapore")).toBeInTheDocument();
+  });
+
+  it("a list that can't be loaded offers another try", async () => {
+    list = [incident()];
+    stub();
+    let fail = true;
+    server.use(
+      http.get(url("/api/v2/incidents"), () => (fail ? apiError(500, "INTERNAL") : HttpResponse.json({ incidents: list }))),
+    );
+    renderApp("/app/incidents");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The incidents could not be loaded.");
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId(`incident-row-${IID}`)).toBeInTheDocument();
   });
 
   it("a verdict change refetches incidents", async () => {

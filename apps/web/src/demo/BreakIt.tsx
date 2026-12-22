@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { DemoRound, DemoState } from "../api/types";
 import app from "../components/app.module.css";
 import { utcTime } from "../components/StatusCell";
+import { VERDICT as WORD } from "../components/VerdictBadge";
 import ex from "../landing/exhibit.module.css";
 import { cx, useMotion } from "../landing/motion";
 import s from "./BreakIt.module.css";
@@ -11,15 +12,17 @@ import { useSetMode } from "./useDemo";
 const REGIONS = ["fra", "iad", "sin"] as const;
 const MAX_COLS = 8;
 
-type Switch = { key: string; name: string; mode: PanelMode | "region"; expect: string };
+type Switch = { name: string; mode: PanelMode | "region"; does: string; expect: string };
 const SWITCHES: Switch[] = [
-  { key: "1", name: "Fail in one region", mode: "region", expect: "Expect: one city red, verdict DEGRADED, no incident, no alert." },
-  { key: "2", name: "Fail everywhere", mode: "down_all", expect: "Expect: all three red, DOWN, an incident, one alert." },
-  { key: "3", name: "Slow down", mode: "slow:1500", expect: "Expect: every region about 1.5 s slower, verdict stays UP." },
-  { key: "4", name: "Flaky", mode: "flaky:30", expect: "Expect: now and then one city fails, never an incident." },
-  { key: "5", name: "Break TLS", mode: "tls_expired", expect: "Expect: TLS_EXPIRED everywhere, an incident that says why." },
-  { key: "0", name: "Restore", mode: "healthy", expect: "Expect: all pass, the incident resolves, a RECOVERED alert." },
+  { name: "Fail in one city", mode: "region", does: "Only one city gets an error.", expect: "Expect one failed answer, a Degraded verdict, no incident and no alert." },
+  { name: "Fail everywhere", mode: "down_all", does: "Every city gets an error.", expect: "Expect two bad rounds, then one incident and one alert in the feed." },
+  { name: "Slow it down", mode: "slow:1500", does: "Answers take 1.5 s longer.", expect: "Expect slower answers and a verdict that stays Up. Slow is not down." },
+  { name: "Make it flaky", mode: "flaky:30", does: "Now and then a city gets an error.", expect: "Expect single failures now and then, and never an incident." },
+  { name: "Expire its certificate", mode: "tls_expired", does: "Browsers would refuse it.", expect: "Expect an incident that names the certificate as the reason." },
+  { name: "Restore", mode: "healthy", does: "Everything works again.", expect: "Expect every city to pass. An open incident is resolved after two good rounds." },
 ];
+
+const isOn = (w: Switch, mode: PanelMode) => (w.mode === "region" ? mode.startsWith("down_region:") : w.mode === mode);
 
 const asMode = (m: string): PanelMode => ((PANEL_MODES as readonly string[]).includes(m) ? (m as PanelMode) : "healthy");
 
@@ -38,7 +41,7 @@ function useNow(until: number | null): number {
   return until == null ? Date.now() : Math.max(now, Date.now());
 }
 
-const VERDICT: Record<string, string | undefined> = { DOWN: ex.fail, DEGRADED: ex.deg, UP: ex.ok };
+const LOOK: Record<string, string | undefined> = { DOWN: ex.fail, DEGRADED: ex.deg, UP: ex.ok };
 
 function Column({ round, next, demo, newest, drop }: { round: DemoRound; next: DemoRound | undefined; demo: DemoState; newest: boolean; drop: boolean }) {
   const at = Date.parse(round.scheduledAt);
@@ -62,9 +65,9 @@ function Column({ round, next, demo, newest, drop }: { round: DemoRound; next: D
         const c = round.regions[r];
         return <i key={r} data-testid={`tape-${r}`} className={cx(ex.cell, c == null ? ex.none : c.ok ? ex.ok : ex.fail)} />;
       })}
-      <i data-testid="tape-verdict" className={cx(ex.cell, s.sepCell, (round.verdict && VERDICT[round.verdict]) || ex.none)} />
-      <i data-testid="tape-incident" className={cx(ex.cell, open ? app.ack : ex.none)} />
-      <i data-testid="tape-alert" className={cx(ex.cell, alert ? app.acc : ex.none)} />
+      <i data-testid="tape-verdict" className={cx(ex.cell, s.sepCell, (round.verdict && LOOK[round.verdict]) || ex.none)} />
+      <i data-testid="tape-incident" className={cx(ex.cell, open ? s.ack : ex.none)} />
+      <i data-testid="tape-alert" className={cx(ex.cell, alert ? s.acc : ex.none)} />
       {newest && <span className={s.ph}>{utcTime(round.scheduledAt)}</span>}
     </div>
   );
@@ -88,15 +91,11 @@ function Tape({ demo }: { demo: DemoState }) {
   return (
     <div className={s.tape}>
       <div className={s.labs} aria-hidden="true">
-        <span className={s.lab}>
-          FRA<span className={s.full}>&nbsp;Frankfurt</span>
-        </span>
-        <span className={s.lab}>
-          IAD<span className={s.full}>&nbsp;Virginia</span>
-        </span>
-        <span className={s.lab}>
-          SIN<span className={s.full}>&nbsp;Singapore</span>
-        </span>
+        {REGIONS.map((r) => (
+          <span key={r} className={s.lab}>
+            {CITY[r]}
+          </span>
+        ))}
         <span className={cx(s.lab, s.sep)}>Verdict</span>
         <span className={s.lab}>Incident</span>
         <span className={s.lab}>Alert</span>
@@ -129,7 +128,7 @@ function Ledger({ demo, mode }: { demo: DemoState; mode: PanelMode }) {
       <div>
         <h3>
           <span>Expected</span>
-          <span>{SWITCHES.find((w) => w.mode === mode || (w.mode === "region" && mode.startsWith("down_region")))?.name ?? mode}</span>
+          <span>{SWITCHES.find((w) => isOn(w, mode))?.name}</span>
         </h3>
         <ul className={s.steps} aria-label="Expected">
           {steps.map((st) => (
@@ -148,7 +147,7 @@ function Ledger({ demo, mode }: { demo: DemoState; mode: PanelMode }) {
           <span>{rounds.length === 1 ? "1 round" : `${rounds.length} rounds`}</span>
         </h3>
         <div className={s.obs}>
-          {rounds.length === 0 && <span>Waiting for the first round after the click.</span>}
+          {rounds.length === 0 && <span>Waiting for the first round after the press.</span>}
           {rounds.map((r) => (
             <div key={r.scheduledAt} className={s.obsLine}>
               <span>{utcTime(r.scheduledAt)}</span>
@@ -157,14 +156,14 @@ function Ledger({ demo, mode }: { demo: DemoState; mode: PanelMode }) {
                   const c = r.regions[code];
                   return (
                     <span key={code}>
-                      {i > 0 && " "}
+                      {i > 0 && ", "}
                       <span className={c && !c.ok ? s.a : undefined}>
-                        {code.toUpperCase()} {c == null ? "–" : c.ok ? (c.totalMs != null ? `${c.totalMs}ms` : "ok") : (c.errorClass ?? "fail")}
+                        {CITY[code]} {c == null ? "no answer yet" : c.ok ? (c.totalMs != null ? `${c.totalMs} ms` : "passed") : (c.errorClass ?? "failed")}
                       </span>
                     </span>
                   );
-                })}{" "}
-                → <b className={r.verdict === "UP" ? s.d : r.verdict ? s.a : undefined}>{r.verdict ?? "…"}</b>
+                })}
+                . <b className={r.verdict === "UP" ? s.d : r.verdict ? s.a : undefined}>{r.verdict ? WORD[r.verdict] : "Still open"}</b>
               </span>
             </div>
           ))}
@@ -177,6 +176,8 @@ function Ledger({ demo, mode }: { demo: DemoState; mode: PanelMode }) {
 /** The guest dashboard's break-it exhibit: switchboard, tape and the expected/observed ledger. */
 export function BreakIt({ demo }: { demo: DemoState }) {
   const setMode = useSetMode();
+  const { paused } = useMotion();
+  const id = useId();
   const mode = asMode(demo.mode);
   const [region, setRegion] = useState<(typeof REGIONS)[number]>(() =>
     mode.startsWith("down_region:") ? (mode.slice(12) as (typeof REGIONS)[number]) : "sin",
@@ -189,108 +190,109 @@ export function BreakIt({ demo }: { demo: DemoState }) {
   const disabled = waitS > 0 || hourly || setMode.isPending;
 
   const pick = (w: Switch) => setMode.mutate(w.mode === "region" ? (`down_region:${region}` as PanelMode) : w.mode);
-  const pressed = (w: Switch) => (w.mode === "region" ? mode.startsWith("down_region:") : w.mode === mode);
+  const chosen = SWITCHES.find((w) => isOn(w, mode))!;
 
   return (
     <section className={cx(ex.ex, s.bk)} aria-label="Break the demo target">
-      <div className={app.exHead}>
-        <span className={app.t}>Break the demo target</span>
-        <span className={app.m}>checked every 10 s while it settles</span>
+      <div className={s.intro}>
+        <h2>Break this one.</h2>
+        <p>Demo target is a site we run so you can break it. Press a switch and watch who gets told.</p>
       </div>
-      <div className={s.grid}>
-        <div className={s.board}>
-          <div role="group" aria-label="Modes" style={{ display: "contents" }}>
-            {SWITCHES.map((w) => (
-              <div key={w.key} style={{ display: "contents" }}>
-                <button
-                  type="button"
-                  className={cx(s.sw, w.mode === "healthy" && s.restore)}
-                  aria-pressed={pressed(w)}
-                  disabled={disabled}
-                  onClick={() => pick(w)}
-                >
-                  <span className={s.key} aria-hidden="true">
-                    {w.key}
-                  </span>
-                  <span className={s.nm}>{w.name}</span>
-                  <span className={s.line}>{w.expect}</span>
-                </button>
-                {w.mode === "region" && (
-                  <div className={s.regionRow}>
-                    <span>Region</span>
-                    <span className={s.regions} role="group" aria-label="Region">
-                      {REGIONS.map((r) => (
-                        <button key={r} type="button" aria-pressed={region === r} title={CITY[r]} onClick={() => setRegion(r)}>
-                          {r.toUpperCase()}
-                        </button>
-                      ))}
-                    </span>
-                  </div>
-                )}
-              </div>
+      <div className={s.board} role="group" aria-label="Modes">
+        {SWITCHES.map((w, i) => (
+          <button
+            key={w.mode}
+            type="button"
+            className={s.sw}
+            aria-pressed={w === chosen}
+            aria-labelledby={`${id}-name-${i}`}
+            aria-describedby={w === chosen ? `${id}-expect` : undefined}
+            disabled={disabled}
+            onClick={() => pick(w)}
+          >
+            <span className={s.nm} id={`${id}-name-${i}`}>
+              {w.name}
+            </span>
+            <span className={s.does}>{w.mode === "region" ? `Only ${CITY[region]} gets an error.` : w.does}</span>
+          </button>
+        ))}
+      </div>
+      <div className={s.strip}>
+        <div className={s.pick}>
+          <span>City that fails</span>
+          <span className={s.regions} role="group" aria-label="City that fails">
+            {REGIONS.map((r) => (
+              <button key={r} type="button" aria-pressed={region === r} onClick={() => setRegion(r)}>
+                {CITY[r]}
+              </button>
             ))}
-          </div>
-          {hourly ? (
-            <p className={s.limit} role="status">
-              {`30 clicks an hour; try again at ${tryAgain} UTC`}
-            </p>
-          ) : waitS > 0 ? (
-            <div className={s.cooldown} role="status">
-              <span>{`Next click in ${waitS} s · ${demo.limits.clicksLeftThisHour} left this hour`}</span>
-              <span className={s.bar}>
+          </span>
+        </div>
+        <p className={s.expect} id={`${id}-expect`}>
+          {chosen.expect}
+        </p>
+        {/* Always one line here, so the result below never jumps. */}
+        {hourly ? (
+          <p className={s.limit} role="status">
+            {`That was 30 presses this hour. Try again at ${tryAgain} UTC.`}
+          </p>
+        ) : waitS > 0 ? (
+          <div className={s.cooldown} role="timer">
+            <span>{`Next press in ${waitS} s, ${demo.limits.clicksLeftThisHour} left this hour`}</span>
+            {!paused && (
+              <span className={s.bar} aria-hidden="true">
                 <i style={{ transform: `scaleX(${Math.min(1, (nextAt! - now) / 5000)})` }} />
               </span>
-            </div>
-          ) : null}
-          {setMode.error && setMode.error.status !== 429 && (
-            <p className={cx(s.limit, app.err)} role="alert">
-              {setMode.error.message}
-            </p>
-          )}
-        </div>
-
-        <div className={s.main}>
-          <div className={s.tapeWrap}>
-            <div className={s.cap}>
-              <span>
-                Rounds of <b>Demo target</b>, newest right
-              </span>
-              <span>mode: {demo.mode}</span>
-            </div>
-            <Tape demo={demo} />
-            <div className={s.legend} aria-hidden="true">
-              <span>
-                <i className={cx(ex.cell, ex.ok)} />
-                pass / UP
-              </span>
-              <span>
-                <i className={cx(ex.cell, ex.fail)} />
-                fail / DOWN
-              </span>
-              <span>
-                <i className={cx(ex.cell, ex.deg)} />
-                DEGRADED
-              </span>
-              <span>
-                <i className={cx(ex.cell, app.ack)} />
-                incident open
-              </span>
-              <span>
-                <i className={cx(ex.cell, app.acc)} />
-                alert delivered
-              </span>
-            </div>
+            )}
           </div>
-          <Ledger demo={demo} mode={mode} />
+        ) : (
+          <p className={s.cooldown}>Up to 30 presses an hour, one every 5 s.</p>
+        )}
+        {setMode.error && setMode.error.status !== 429 && (
+          <p className={cx(s.limit, app.err)} role="alert">
+            {setMode.error.message}
+          </p>
+        )}
+      </div>
+
+      <div className={s.main}>
+        <div className={s.tapeWrap}>
+          <h3 className={s.cap}>
+            <span>Rounds, newest right</span>
+          </h3>
+          <Tape demo={demo} />
+          <div className={s.legend} aria-hidden="true">
+            <span>
+              <i className={cx(ex.cell, ex.ok)} />
+              passed, Up
+            </span>
+            <span>
+              <i className={cx(ex.cell, ex.fail)} />
+              failed, Down
+            </span>
+            <span>
+              <i className={cx(ex.cell, ex.deg)} />
+              Degraded
+            </span>
+            <span>
+              <i className={cx(ex.cell, s.ack)} />
+              incident open
+            </span>
+            <span>
+              <i className={cx(ex.cell, s.acc)} />
+              alert delivered
+            </span>
+          </div>
         </div>
+        <Ledger demo={demo} mode={mode} />
       </div>
       <div className={s.foot}>
         {demo.fastLane ? (
-          <span>Results arrive about 2 s after each round.</span>
+          <span>After a press, rounds run every 10 s for a while. Results arrive about 2 s after each one.</span>
         ) : (
-          <span className={s.busy}>Demo is busy: results in up to 20 s</span>
+          <span className={s.busy}>The demo is busy, so results take up to 20 s.</span>
         )}
-        <span>30 clicks an hour · one every 5 s</span>
+        <span>Times are in UTC.</span>
       </div>
     </section>
   );

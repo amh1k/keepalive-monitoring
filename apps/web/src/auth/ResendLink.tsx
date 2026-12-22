@@ -18,7 +18,7 @@ export function ResendLink({ credentials }: { credentials?: Credentials }) {
       await api("/api/v2/auth/confirm-email/resend", { method: "POST", json: credentials ?? {} });
       setState("sent");
     } catch (e) {
-      setError(formMessage(e));
+      setError(formMessage(e, "We couldn't send the link."));
       setState("idle");
     }
   };

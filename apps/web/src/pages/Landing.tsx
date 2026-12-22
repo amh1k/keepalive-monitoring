@@ -1,8 +1,13 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { api, ApiError } from "../api/client";
+import { keys, useCreateMonitor } from "../api/queries";
+import type { User } from "../api/types";
+import { usePageTitle } from "../app/usePageTitle";
 import { formMessage } from "../auth/messages";
-import { useStartGuest } from "../auth/session";
+import { startSession, useMe } from "../auth/session";
+import { readAddress } from "../landing/address";
 import { BotRequest } from "../landing/BotRequest";
 import { CertCountdown } from "../landing/CertCountdown";
 import { Hero } from "../landing/HeroRound";
@@ -38,29 +43,55 @@ export function useDemoAvailable(timeoutMs = 3000): DemoState {
 }
 
 type Source = "hero" | "cta";
+type Action = "check" | "demo";
+type Failure = { from: Source; message: string };
 
 /**
- * "Try it": reuse the session or start a guest one. With a typed URL, open the new-monitor form with
- * it filled in; without one, land on the guest dashboard with the break-it demo (D66).
+ * The two ways in, both on the visitor's session or a new guest one: check an address (creates its monitor with the
+ * API's defaults and opens it, where the first round lands), or open the dashboard with the break-it demo (D66).
  */
 function useTryIt() {
-  const startGuest = useStartGuest();
+  const qc = useQueryClient();
   const navigate = useNavigate();
-  const [starting, setStarting] = useState(false);
-  const [error, setError] = useState<{ from: Source; message: string } | null>(null);
+  const { mutateAsync: createMonitor } = useCreateMonitor();
+  const [busy, setBusy] = useState<{ from: Source; action: Action } | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
 
-  const tryIt = async (from: Source, target: string) => {
-    setStarting(true);
-    setError(null);
+  const run = async (from: Source, action: Action, failed: string, work: (signIn: () => void) => Promise<string>) => {
+    setBusy({ from, action });
+    setFailure(null);
+    let user: User | null = null;
+    // Showing the guest banner pushes the page down, so the user goes into the cache only on the way out.
+    const signIn = () => void (user && qc.setQueryData(keys.me, user));
     try {
-      await startGuest();
-      await navigate(target ? "/app/monitors/new" : "/app", { state: target ? { target } : null });
+      user = await startSession();
+      await navigate(await work(signIn));
     } catch (e) {
-      setError({ from, message: formMessage(e) });
-      setStarting(false);
+      signIn();
+      setFailure({ from, message: formMessage(e, failed) });
+      setBusy(null);
     }
   };
-  return { starting, error, tryIt };
+
+  const check = (from: Source, typed: string) => {
+    const address = readAddress(typed);
+    if ("error" in address) {
+      setFailure({ from, message: address.error });
+      return;
+    }
+    void import("./MonitorPage").catch(() => {});
+    void run(from, "check", "The check could not be started.", async (signIn) => {
+      const { id } = await createMonitor({ type: "HTTP", ...address });
+      signIn();
+      return `/app/monitors/${id}`;
+    });
+  };
+  const openDemo = (from: Source) =>
+    void run(from, "demo", "The demo could not be opened.", async (signIn) => {
+      signIn();
+      return "/app";
+    });
+  return { busy, failure, clearFailure: () => setFailure(null), check, openDemo };
 }
 
 const PLACEHOLDER = "https://your-site.com";
@@ -109,50 +140,93 @@ const noMotion = (): ExhibitMotion => ({ start() {}, stop() {}, still() {} });
 
 type TryFormProps = {
   from: Source;
-  disabled: boolean;
-  starting: boolean;
-  onTry(from: Source, target: string): void;
+  /** The demo API is unreachable. */
+  down: boolean;
+  /** Members have no break-it demo. */
+  offerDemo: boolean;
+  tryIt: ReturnType<typeof useTryIt>;
   /** Type example URLs into the placeholder while the form is on screen. */
   animate?: boolean;
 };
 
-function TryForm({ from, disabled, starting, onTry, animate }: TryFormProps) {
+function TryForm({ from, down, offerDemo, tryIt, animate }: TryFormProps) {
   const id = useId();
   const ref = useRef<HTMLFormElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const [target, setTarget] = useState("");
   useExhibitMotion(ref, animate ? createPlaceholderMotion : noMotion);
+  const { busy } = tryIt;
+  const failure = tryIt.failure?.from === from ? tryIt.failure : null;
+  const checking = busy?.from === from && busy.action === "check";
+  const opening = busy?.from === from && busy.action === "demo";
+  // A refused address is the thing to change, so the field takes the focus.
+  useEffect(() => {
+    if (failure) input.current?.focus();
+  }, [failure]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    onTry(from, target.trim());
+    tryIt.check(from, target);
   };
   return (
-    <form className={controls.fieldRow} onSubmit={submit} noValidate ref={ref}>
-      <label className={styles.vh} htmlFor={id}>
-        Website address
-      </label>
-      <input
-        className={controls.url}
-        id={id}
-        type="url"
-        inputMode="url"
-        placeholder={PLACEHOLDER}
-        autoComplete="url"
-        value={target}
-        onChange={(e) => setTarget(e.target.value)}
-      />
-      <button className={`${controls.btn} ${controls.primary}`} type="submit" disabled={disabled || starting}>
-        {starting ? "Starting…" : "Check from 3 regions"}
-      </button>
+    <form onSubmit={submit} noValidate ref={ref}>
+      <div className={controls.fieldRow}>
+        <label className={styles.vh} htmlFor={id}>
+          Website address
+        </label>
+        <input
+          className={`${controls.url} ${styles.address}`}
+          id={id}
+          ref={input}
+          type="url"
+          inputMode="url"
+          placeholder={PLACEHOLDER}
+          autoComplete="url"
+          value={target}
+          readOnly={checking}
+          aria-invalid={failure ? true : undefined}
+          aria-describedby={failure ? `${id}-error` : undefined}
+          onChange={(e) => {
+            setTarget(e.target.value);
+            if (failure) tryIt.clearFailure();
+          }}
+        />
+        <button
+          className={`${controls.btn} ${controls.primary} ${styles.check} ${checking ? styles.checking : ""}`}
+          type="submit"
+          disabled={down || busy !== null}
+        >
+          {checking && (
+            <span className={styles.trio} aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+          )}
+          {checking ? "Asking 3 cities" : "Check from 3 cities"}
+        </button>
+      </div>
+      {failure && (
+        <p className={styles.error} role="alert" id={`${id}-error`}>
+          {failure.message}
+        </p>
+      )}
+      {offerDemo && (
+        <button type="button" className={styles.demo} disabled={down || busy !== null} onClick={() => tryIt.openDemo(from)}>
+          {opening ? "Opening the demo…" : "Or break our example site and watch the alert"}
+        </button>
+      )}
     </form>
   );
 }
 
 export function Landing() {
+  usePageTitle("Uptime monitoring from three cities");
   const demo = useDemoAvailable();
-  const { starting, error, tryIt } = useTryIt();
+  const tryIt = useTryIt();
+  const me = useMe();
   const { hash } = useLocation();
   const down = demo === "down";
-  const onTry = (from: Source, target: string) => void tryIt(from, target);
+  const form = { down, tryIt, offerDemo: me.data?.isGuest !== false };
 
   // Arriving from another page at /#vote: scroll to that section.
   useEffect(() => {
@@ -168,19 +242,14 @@ export function Landing() {
           when most of them agree. One bad network path won't wake you at 3&nbsp;a.m.
         </p>
         <div className={styles.heroForm}>
-          <TryForm from="hero" disabled={down} starting={starting} onTry={onTry} />
+          <TryForm from="hero" {...form} />
         </div>
         <p className={styles.hint}>
-          No account needed. The demo lasts 24 hours, then its monitors are removed. Sign up to keep them.
+          No account needed. Sites you add are kept for 24 hours after your last visit. The demo ends after 24 hours.
         </p>
         {down && (
           <p className={styles.notice} role="status">
             The live demo is temporarily unavailable.
-          </p>
-        )}
-        {error?.from === "hero" && (
-          <p className={styles.error} role="alert">
-            {error.message}
           </p>
         )}
       </Hero>
@@ -206,7 +275,7 @@ export function Landing() {
             <h2 className={styles.display}>See where the time goes</h2>
             <p className={styles.lede}>
               Every request is split into DNS, connect, TLS and first byte, in every city, so a slow lookup in Singapore
-              never looks like a slow server. Keepalive also tells you what it means, in a sentence.
+              never looks like a slow server. When your site goes down, the message names the step that failed.
             </p>
           </div>
           <div className={`${styles.secBody} ${styles.grid3}`}>
@@ -224,8 +293,8 @@ export function Landing() {
           <div>
             <h2 className={styles.display}>Results as they happen</h2>
             <p className={styles.lede}>
-              Each round streams into your page the moment the last city answers. When something changes you see what
-              it was before, without refreshing or opening anything.
+              Each city's answer lands on the page as it arrives, without refreshing. When something changes, you also
+              see what it was before.
             </p>
           </div>
           <LiveStream />
@@ -255,12 +324,7 @@ export function Landing() {
             <p>Three cities, one verdict. No account needed.</p>
           </div>
           <div>
-            <TryForm from="cta" disabled={down} starting={starting} onTry={onTry} animate />
-            {error?.from === "cta" && (
-              <p className={styles.error} role="alert">
-                {error.message}
-              </p>
-            )}
+            <TryForm from="cta" {...form} animate />
           </div>
         </div>
       </section>

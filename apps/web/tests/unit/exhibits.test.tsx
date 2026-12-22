@@ -31,6 +31,10 @@ function everythingVisible() {
   vi.stubGlobal("IntersectionObserver", Visible);
 }
 
+/** Lays every element out `px` wide: the tape fits one column per 13 px without a stylesheet. */
+const laidOut = (px: number) =>
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: px } as DOMRect);
+
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.unstubAllGlobals());
 
@@ -46,12 +50,14 @@ describe("exhibits show their still frame off screen", () => {
     expect(container.querySelector('[data-lane="FRA"]')).toHaveTextContent("182 ms");
     expect(container.querySelector("[data-verdict]")).toHaveTextContent("Degraded");
     expect(container.querySelector('[data-slot="SIN"]')).toHaveClass("fail");
+    expect(container.querySelector('[data-slot="SIN"]')).toHaveTextContent("Singapore");
     expect(container.querySelectorAll("[data-pin]")).toHaveLength(4);
   });
 
-  it("vote tape: one alert each around the outage", () => {
+  it("vote tape: several alerts for one city, one for Keepalive", () => {
+    laidOut(23 * 13);
     const { container } = inMotion(<VoteTape />);
-    expect(container.querySelector('[data-n="alone"]')).toHaveTextContent("1");
+    expect(Number(container.querySelector('[data-n="alone"]')?.textContent)).toBeGreaterThanOrEqual(3);
     expect(container.querySelector('[data-n="ka"]')).toHaveTextContent("1");
     expect(screen.getByText("alert from Keepalive")).toBeInTheDocument();
     expect(container.querySelectorAll("[data-row]")).toHaveLength(6);
@@ -66,10 +72,12 @@ describe("exhibits show their still frame off screen", () => {
     expect(screen.getByText(/96 ms from start to finish/)).toBeInTheDocument();
   });
 
-  it("certificate: inside the warning window", () => {
+  it("certificate: the warning is marked as coming soon", () => {
     const { container } = inMotion(<CertCountdown />);
     expect(container.querySelector("[data-days]")).toHaveTextContent("12");
-    expect(screen.getByText(/Inside the 14-day warning window/)).toBeInTheDocument();
+    expect(container.querySelector("[data-soon]")).toHaveTextContent("Coming soon");
+    expect(container.querySelector("[data-msg]")).toHaveTextContent("Coming soon: a warning");
+    expect(screen.getByText("Today, an expired certificate fails the check and the incident names it.")).toBeInTheDocument();
   });
 
   it("keyword check: the keyword is missing", () => {
@@ -82,18 +90,50 @@ describe("exhibits show their still frame off screen", () => {
     expect(container.querySelector("[data-inner]")?.children).toHaveLength(8);
     expect(screen.getAllByText("shop.example.com").length).toBeGreaterThan(0);
     expect(screen.getByText("Connected")).toBeInTheDocument();
+    for (const city of ["Frankfurt", "Virginia", "Singapore"]) expect(screen.getByText(city)).toBeInTheDocument();
   });
 
   it("bot request: the whole request from Singapore", () => {
     const { container } = inMotion(<BotRequest />);
     const term = container.querySelector("[data-term]");
-    expect(term).toHaveTextContent("User-Agent: KeepaliveBot/2 (+https://keepalive.example/bot)");
+    expect(term).toHaveTextContent(`User-Agent: KeepaliveBot/2 (+${window.location.origin}/bot)`);
     expect(term).toHaveTextContent("X-Keepalive-Region: sin");
     expect(container.querySelector('[data-code="sin"]')).toHaveClass("on");
   });
 });
 
 describe("motion", () => {
+  // 15 columns fit at 320 px, 23 at 390 px and 78 at 1440 px.
+  it.each([15, 23, 40, 60, 78])("vote tape: one city alone always alerts clearly more than Keepalive, %i columns", (columns) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    everythingVisible();
+    laidOut(columns * 13);
+    const { container } = inMotion(<VoteTape />);
+    const n = (k: string) => Number(container.querySelector(`[data-n="${k}"]`)?.textContent);
+    const seen = new Set<number>();
+    // 300 ms to start, then 450 ms per round: more than one whole loop of 160 rounds.
+    act(() => void vi.advanceTimersByTime(300));
+    for (let i = 0; i < 170; i++) {
+      seen.add(n("ka"));
+      if (n("ka") > 0) expect(n("alone")).toBeGreaterThanOrEqual(n("ka") + 2);
+      act(() => void vi.advanceTimersByTime(450));
+    }
+    expect(seen).toEqual(new Set([0, 1]));
+  });
+
+  it("certificate: no moment of the loop says the warning works today", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    everythingVisible();
+    const { container } = inMotion(<CertCountdown />);
+    const said = new Set<string>();
+    for (let i = 0; i < 400; i++) {
+      said.add(container.querySelector("[data-msg]")?.textContent ?? "");
+      act(() => void vi.advanceTimersByTime(55));
+    }
+    expect(said.size).toBeGreaterThanOrEqual(3);
+    for (const text of said) if (/warn|flag|alert/i.test(text)) expect(text).toMatch(/^Coming soon: /);
+  });
+
   it("runs on screen, and pausing shows the still frame", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     everythingVisible();

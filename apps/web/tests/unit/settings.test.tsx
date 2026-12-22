@@ -46,6 +46,7 @@ describe("settings", () => {
     stub();
     renderApp("/app/settings");
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(document.title).toBe("Settings | Keepalive");
     await waitFor(async () => expect(await row("password")).toHaveTextContent("Set"));
     const g = await row("github");
     expect(g).toHaveTextContent("ada@users.github.dev");
@@ -110,6 +111,14 @@ describe("settings", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("This is your only way to sign in");
   });
 
+  it("sign-in methods that can't be loaded offer another try", async () => {
+    stub();
+    server.use(http.get(url("/api/v2/auth/identities"), () => apiError(500, "INTERNAL")));
+    renderApp("/app/settings");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your sign-in methods could not be loaded.");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
   it("nav", async () => {
     stub();
     renderApp("/app/settings");
@@ -124,7 +133,8 @@ describe("settings", () => {
       http.get(url("/api/v2/regions"), () => HttpResponse.json({ regions: [] })),
     );
     renderApp("/app/settings");
-    expect(await screen.findByText("Save your account to manage how you sign in.")).toBeInTheDocument();
+    expect(await screen.findByText(/to manage how you sign in/)).toHaveTextContent("Create an account to manage how you sign in.");
+    expect(within(screen.getByRole("main")).getByRole("link", { name: "Create an account" })).toHaveAttribute("href", "/register");
     const nav = screen.getByRole("navigation", { name: "App" });
     expect(within(nav).queryByRole("link", { name: "Settings" })).toBeNull();
   });

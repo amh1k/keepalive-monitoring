@@ -1,7 +1,10 @@
 import { Link, useSearchParams } from "react-router";
 import { useIncidents, useMonitors } from "../api/queries";
 import type { Incident } from "../api/types";
+import { usePageTitle } from "../app/usePageTitle";
 import s from "../components/app.module.css";
+import { LoadError, Loading } from "../components/LoadState";
+import { joinCities, useCityName } from "../components/regions";
 import { formatDuration, StatusCell } from "../components/StatusCell";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
@@ -39,7 +42,9 @@ export function Incidents() {
   const monitorId = params.get("monitor") ?? undefined;
   const incidents = useIncidents({ status: show, ...(monitorId ? { monitorId } : {}) });
   const monitors = useMonitors();
+  const city = useCityName();
   const now = Date.now();
+  usePageTitle("Incidents");
 
   const set = (key: string, value: string | null) =>
     setParams(
@@ -83,55 +88,44 @@ export function Incidents() {
         </div>
       </div>
 
-      <div className={ex.ex}>
-        {incidents.isPending && (
-          <p role="status" className={s.empty}>
-            Loading…
+      {incidents.isPending && <Loading />}
+      {incidents.isError && <LoadError what="The incidents" onRetry={() => void incidents.refetch()} />}
+      {incidents.isSuccess && list.length === 0 && (
+        <div className={cx(ex.ex, s.empty)}>
+          <p style={{ margin: 0, color: "var(--text)" }}>No incidents</p>
+          <p style={{ margin: "4px 0 0", fontSize: 14, maxWidth: "62ch" }}>
+            {show === "open" ? "None is open right now." : "None yet."} By default, an incident opens after two bad rounds in a row. A
+            round is bad when enough cities fail in it.
           </p>
-        )}
-        {incidents.isError && (
-          <p role="alert" className={s.empty}>
-            The incidents could not be loaded.{" "}
-            <button type="button" className={s.linkbtn} onClick={() => void incidents.refetch()}>
-              Try again
-            </button>
-          </p>
-        )}
-        {incidents.isSuccess && list.length === 0 && (
-          <div className={s.empty}>
-            <p style={{ margin: 0, color: "var(--text)" }}>No incidents</p>
-            <p style={{ margin: "4px 0 0", fontSize: 14 }}>
-              {show === "open"
-                ? "Nothing is down right now. An incident opens when a monitor fails from enough regions."
-                : "None yet. An incident opens when a monitor fails from enough regions."}
-            </p>
-          </div>
-        )}
-        {list.length > 0 && (
+        </div>
+      )}
+      {list.length > 0 && (
+        <div className={ex.ex}>
           <ul className={s.list}>
             {list.map((inc) => (
               <li key={inc.id} className={s.inc} data-testid={`incident-row-${inc.id}`} data-status={inc.status}>
                 <StatusCell status={inc.status} />
                 <span className={s.who}>
                   <Link to={`/app/incidents/${inc.id}`}>{inc.monitorName}</Link>
-                  <span>{inc.summary ?? `Failing from ${inc.failingRegions.join(", ")}`}</span>
+                  <span>{inc.summary ?? `${inc.status === "RESOLVED" ? "Failed" : "Failing"} from ${joinCities(inc.failingRegions.map(city))}`}</span>
                 </span>
                 <span className={s.stripCol}>
                   <MiniStrip inc={inc} now={now} />
                   <span className={s.dur}>
                     {formatDuration(inc.durationMs ?? now - Date.parse(inc.openedAt))}
-                    {inc.status !== "RESOLVED" && " · ongoing"}
+                    {inc.status !== "RESOLVED" && " so far"}
                   </span>
                 </span>
                 <span className={s.ttd}>
                   <span>{formatDuration(inc.timeToDetectMs)}</span>
-                  <small>to detect · {day(inc.openedAt, now)}</small>
+                  <small>to detect</small>
+                  <small>{day(inc.openedAt, now)}</small>
                 </span>
               </li>
             ))}
           </ul>
-        )}
-      </div>
+        </div>
+      )}
     </section>
   );
 }

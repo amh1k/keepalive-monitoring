@@ -1,10 +1,13 @@
 import { useState } from "react";
+import { Link } from "react-router";
 import { useAlert, useChannels, useDeleteChannel, useRetryAlert, useSendTest } from "../api/queries";
 import type { Alert, Channel } from "../api/types";
+import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import s from "../components/app.module.css";
 import { ChannelForm } from "../components/ChannelForm";
 import { DeliveryLog } from "../components/DeliveryLog";
+import { LoadError, Loading } from "../components/LoadState";
 import { formatDuration, StatusCell } from "../components/StatusCell";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
@@ -73,7 +76,9 @@ function ChannelRow({ channel, selected, onSelect }: { channel: Channel; selecte
         {!channel.verified ? (
           <>
             <StatusCell status="UNVERIFIED" />
-            <span className={s.result}>alerts start once the address is confirmed</span>
+            <span className={s.result}>
+              Alerts start once the address is confirmed. To get a new link, delete this channel and add the address again.
+            </span>
           </>
         ) : alert.data ? (
           <TestResult alert={alert.data} retrying={retry.isPending} onRetry={() => alertId && retry.mutate(alertId)} />
@@ -111,6 +116,7 @@ export function Channels() {
   const me = useMe();
   const channels = useChannels(me.data != null && !me.data.isGuest);
   const [picked, setPicked] = useState<string | null>(null);
+  usePageTitle("Alert channels");
 
   if (me.data?.isGuest) {
     return (
@@ -118,7 +124,9 @@ export function Channels() {
         <div className={s.screenTitle}>
           <h1>Alert channels</h1>
         </div>
-        <p className={s.muted}>Create an account to send alerts to Discord, Slack, email or a webhook.</p>
+        <p className={s.muted}>
+          <Link to="/register">Create an account</Link> to send alerts to Discord, Slack, email or a webhook.
+        </p>
       </section>
     );
   }
@@ -136,17 +144,14 @@ export function Channels() {
 
       <section className={cx(ex.ex, s.chl)} aria-label="Channels">
         {channels.isPending && (
-          <p role="status" className={s.empty}>
-            Loading…
-          </p>
+          <div className={s.inEx}>
+            <Loading rows={2} />
+          </div>
         )}
         {channels.isError && (
-          <p role="alert" className={s.empty}>
-            The channels could not be loaded.{" "}
-            <button type="button" className={s.linkbtn} onClick={() => void channels.refetch()}>
-              Try again
-            </button>
-          </p>
+          <div className={s.inEx}>
+            <LoadError what="The channels" onRetry={() => void channels.refetch()} />
+          </div>
         )}
         {channels.isSuccess && list.length === 0 && (
           <p className={s.empty} style={{ margin: 0 }}>
@@ -164,18 +169,12 @@ export function Channels() {
             <span className={s.t}>New channel</span>
             <span className={s.m}>HTTPS only, checked on save and on send</span>
           </div>
-          {list.length >= MAX_CHANNELS ? (
-            <p className={s.empty} style={{ margin: 0 }}>
-              An account can have {MAX_CHANNELS} channels. Delete one to add another.
-            </p>
-          ) : (
-            <ChannelForm />
-          )}
+          <ChannelForm max={MAX_CHANNELS} full={list.length >= MAX_CHANNELS} />
         </section>
         {current && (
           <section className={ex.ex} aria-label="Delivery log">
             <div className={s.exHead}>
-              <span className={s.t}>Delivery log · {current.name}</span>
+              <span className={s.t}>Delivery log for {current.name}</span>
               <span className={s.m}>newest first</span>
             </div>
             <DeliveryLog key={current.id} channelId={current.id} channelName={current.name} />

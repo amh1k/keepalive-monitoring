@@ -4,6 +4,7 @@ import type { Delivery } from "../api/types";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import s from "./app.module.css";
+import { LoadError, Loading } from "./LoadState";
 import { formatDuration, StatusCell, utcTime } from "./StatusCell";
 
 const latency = (ms: number | null) => (ms == null ? "" : ms < 1000 ? `${ms} ms` : formatDuration(ms));
@@ -20,12 +21,19 @@ export function DeliveryLog({ channelId, channelName }: { channelId: string; cha
     retry.mutate(d.outboxId, { onSuccess: () => setRetried((r) => new Set(r).add(d.id)) });
   };
 
+  if (!deliveries.data) {
+    return (
+      <div className={s.inEx}>
+        {deliveries.isError ? <LoadError what="The delivery log" onRetry={() => void deliveries.refetch()} /> : <Loading rows={2} />}
+      </div>
+    );
+  }
   return (
     <div className={s.tableWrap}>
-      <table className={s.dl} aria-label={`Delivery log · ${channelName}`}>
+      <table className={s.dl} aria-label={`Delivery log for ${channelName}`}>
         <thead>
           <tr>
-            <th>When</th>
+            <th>When (UTC)</th>
             <th className={s.hideSm}>Try</th>
             <th>Result</th>
             <th className={cx(s.r, s.hideSm)}>Time</th>
@@ -38,7 +46,7 @@ export function DeliveryLog({ channelId, channelName }: { channelId: string; cha
           {rows.length === 0 && (
             <tr>
               <td colSpan={5} className={s.muted}>
-                {deliveries.isPending ? "Loading…" : "Nothing sent yet. Send a test to see it here."}
+                Nothing sent yet. Send a test to see it here.
               </td>
             </tr>
           )}

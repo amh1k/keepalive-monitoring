@@ -103,7 +103,7 @@ export function HeroRound() {
             {REGIONS.map((r) => (
               <div key={r.id} className={s.slot} data-slot={r.id}>
                 <b />
-                {r.id}
+                {r.name}
               </div>
             ))}
           </div>
@@ -116,7 +116,7 @@ export function HeroRound() {
         </div>
       </div>
       <div className={s.bar}>
-        <span>Example data. Real rounds look the same.</span>
+        <span>Example data.</span>
         <MotionToggle className={ex.linkbtn} />
       </div>
     </section>

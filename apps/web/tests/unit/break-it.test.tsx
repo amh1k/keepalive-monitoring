@@ -48,32 +48,48 @@ describe("break-it exhibit", () => {
     await userEvent.click(within(board).getByRole("button", { name: /Fail everywhere/ }));
     await waitFor(() => expect(posts).toEqual([{ mode: "down_all" }]));
     await waitFor(() => expect(within(board).getByRole("button", { name: /Fail everywhere/ })).toHaveAttribute("aria-pressed", "true"));
-    for (const b of within(board).getAllByRole("button", { name: /Fail|Slow|Flaky|Break TLS|Restore/ })) expect(b).toBeDisabled();
-    expect(within(ex).getByText(/Next click in [12] s · 29 left this hour/)).toBeInTheDocument();
+    for (const b of within(board).getAllByRole("button", { name: /Fail|Slow|flaky|certificate|Restore/ })) expect(b).toBeDisabled();
+    expect(within(ex).getByText(/Next press in [12] s, 29 left this hour/)).toBeInTheDocument();
     await waitFor(() => expect(within(board).getByRole("button", { name: /Restore/ })).toBeEnabled(), { timeout: 4000 });
   });
 
   it("the region picker chooses which city fails", async () => {
     stub(guest);
     const ex = await exhibit();
-    await userEvent.click(within(ex).getByRole("button", { name: "IAD" }));
-    await userEvent.click(within(ex).getByRole("button", { name: /Fail in one region/ }));
+    await userEvent.click(within(ex).getByRole("button", { name: "Virginia" }));
+    await userEvent.click(within(ex).getByRole("button", { name: /Fail in one city/ }));
     await waitFor(() => expect(posts).toEqual([{ mode: "down_region:iad" }]));
+  });
+
+  it("what to expect is told only for the switch that was chosen", async () => {
+    stub(guest, () => {
+      demo = { ...demo, mode: "down_all", modeSince: isoAt(Date.now()) };
+      return HttpResponse.json({ demo });
+    });
+    const ex = await exhibit();
+    const all = within(ex).getByRole("button", { name: /Fail everywhere/ });
+    expect(all).not.toHaveAccessibleDescription();
+    expect(within(ex).queryByText(/Expect two bad rounds/)).toBeNull();
+    await userEvent.click(all);
+    expect(await within(ex).findByText(/Expect two bad rounds/)).toBeInTheDocument();
+    expect(all).toHaveAccessibleDescription(/Expect two bad rounds/);
+    expect(within(ex).getByRole("button", { name: /Restore/ })).not.toHaveAccessibleDescription();
+    expect(within(ex).getAllByText(/^Expect .*\.$/)).toHaveLength(1);
   });
 
   it("the hourly limit says when to try again", async () => {
     stub(guest, () => apiError(429, "CHAOS_HOURLY_LIMIT", "At most 30 clicks an hour"));
     const ex = await exhibit();
-    await userEvent.click(within(ex).getByRole("button", { name: /Slow down/ }));
+    await userEvent.click(within(ex).getByRole("button", { name: /Slow it down/ }));
     const next = new Date((Math.floor(Date.now() / 3_600_000) + 1) * 3_600_000).toISOString().slice(11, 16);
-    expect(await within(ex).findByText(`30 clicks an hour; try again at ${next} UTC`)).toBeInTheDocument();
+    expect(await within(ex).findByText(`That was 30 presses this hour. Try again at ${next} UTC.`)).toBeInTheDocument();
   });
 
   it("busy fast lane", async () => {
     demo = { ...demo, fastLane: false };
     stub(guest);
     const ex = await exhibit();
-    expect(within(ex).getByText("Demo is busy: results in up to 20 s")).toBeInTheDocument();
+    expect(within(ex).getByText("The demo is busy, so results take up to 20 s.")).toBeInTheDocument();
   });
 
   it("the exhibit draws rounds as cells", async () => {

@@ -1,10 +1,11 @@
-import type { IncidentDetail, RoundRow } from "../api/types";
+import type { IncidentDetail, RoundRow, VerdictName } from "../api/types";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import s from "./app.module.css";
-import { utcTime } from "./StatusCell";
+import { utcDate, utcTime } from "./StatusCell";
+import { VERDICT } from "./VerdictBadge";
 
-const CELL: Record<string, string | undefined> = { DOWN: ex.fail, DEGRADED: ex.deg, UP: ex.ok };
+const CELL: Partial<Record<VerdictName, string>> = { DOWN: ex.fail, DEGRADED: ex.deg, UP: ex.ok };
 
 type Mark = { at: number; label: string; tone: string | undefined };
 
@@ -20,18 +21,41 @@ export function incidentRounds(rounds: RoundRow[], inc: Pick<IncidentDetail, "op
     .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
 }
 
+/** Why an incident has no cells to draw. */
+function emptyReason(incident: IncidentDetail, rounds: RoundRow[]): string {
+  if (!incident.resolvedAt) return "No round has finished since the incident opened.";
+  const oldest = rounds.map((r) => r.scheduledAt).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+  if (oldest && Date.parse(oldest) > Date.parse(incident.openedAt)) {
+    return `This incident is older than the rounds this page loads, which start on ${utcDate(oldest)} at ${utcTime(oldest)} UTC. Its events are in the ledger below.`;
+  }
+  return "There are no rounds to show for this incident. Its events are in the ledger below.";
+}
+
 /** One cell per round between open and resolve, with markers for queued, delivered, acknowledged and resolved. */
-export function IncidentStrip({ incident, rounds, now }: { incident: IncidentDetail; rounds: RoundRow[]; now: number }) {
+export function IncidentStrip({ incident, rounds, limit, now }: {
+  incident: IncidentDetail;
+  /** The monitor's latest rounds, at most `limit`. */
+  rounds: RoundRow[];
+  limit: number;
+  now: number;
+}) {
   const cells = incidentRounds(rounds, incident, now);
-  const from = Date.parse(incident.openedAt);
+  if (cells.length === 0) return <p className={s.empty} style={{ margin: 0 }}>{emptyReason(incident, rounds)}</p>;
+
+  // A full page of rounds that all belong to the incident: its start was not loaded, so the axis starts later.
+  const cut = rounds.length >= limit && rounds.every((r) => Date.parse(r.scheduledAt) >= Date.parse(incident.openedAt));
+  const start = cut ? cells[0]!.scheduledAt : incident.openedAt;
+  const from = Date.parse(start);
   const to = incident.resolvedAt ? Date.parse(incident.resolvedAt) : now;
+  // A long incident still fits a phone: the cells touch instead of pushing the page wider.
+  const gap = cells.length > 100 ? 0 : cells.length > 40 ? 1 : 3;
   const span = Math.max(1, to - from);
 
   const first = (kind: string) => incident.timeline.find((e) => e.kind === kind);
   const count = (kind: string) => incident.timeline.filter((e) => e.kind === kind).length;
   const marks: Mark[] = [];
   const queued = first("ALERT_QUEUED");
-  if (queued) marks.push({ at: Date.parse(queued.at), label: `queued ×${count("ALERT_QUEUED")}`, tone: s.mkQueued });
+  if (queued) marks.push({ at: Date.parse(queued.at), label: `${count("ALERT_QUEUED")} queued`, tone: s.mkQueued });
   const delivered = first("ALERT_DELIVERED");
   if (delivered) marks.push({ at: Date.parse(delivered.at), label: "delivered", tone: s.mkDelivered });
   if (incident.acknowledgedAt) marks.push({ at: Date.parse(incident.acknowledgedAt), label: "acknowledged", tone: s.mkAck });
@@ -39,19 +63,20 @@ export function IncidentStrip({ incident, rounds, now }: { incident: IncidentDet
 
   return (
     <div className={s.tl}>
-      <div className={s.tlCells} style={{ ["--n" as string]: Math.max(cells.length, 1) }}>
+      {cut && <p className={s.tlNote}>The strip starts at {utcTime(start)} UTC. Earlier rounds are not loaded here.</p>}
+      <div className={cx(s.tlCells, gap < 3 && s.dense)} style={{ ["--n" as string]: cells.length, gap }}>
         {cells.map((r) => (
           <i
             key={r.scheduledAt}
             className={cx(ex.cell, r.verdict ? CELL[r.verdict] : ex.none)}
             data-testid="strip-cell"
             data-verdict={r.verdict ?? "NONE"}
-            title={`${utcTime(r.scheduledAt)} · ${r.verdict ?? "no verdict"}`}
+            title={`${utcTime(r.scheduledAt)} UTC: ${r.verdict ? VERDICT[r.verdict] : "no verdict"}`}
           />
         ))}
       </div>
       <div className={s.tlMarks}>
-        {marks.map((m, i) => {
+        {marks.filter((m) => m.at >= from).map((m, i) => {
           const x = Math.min(1, Math.max(0, (m.at - from) / span));
           return (
             <span
@@ -65,8 +90,8 @@ export function IncidentStrip({ incident, rounds, now }: { incident: IncidentDet
         })}
       </div>
       <div className={s.tlAxis}>
-        <span>{utcTime(incident.openedAt)}</span>
-        <span>{incident.resolvedAt ? utcTime(incident.resolvedAt) : "now"}</span>
+        <span>{utcTime(start)} UTC</span>
+        <span>{incident.resolvedAt ? `${utcTime(incident.resolvedAt)} UTC` : "now"}</span>
       </div>
     </div>
   );

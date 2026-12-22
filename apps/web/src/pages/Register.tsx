@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router";
 import { api } from "../api/client";
 import { keys } from "../api/queries";
 import type { User } from "../api/types";
+import { usePageTitle } from "../app/usePageTitle";
 import { CredentialsForm } from "../auth/CredentialsForm";
 import { appReturnTo, oauthMessage } from "../auth/oauth";
 import { ProviderButtons } from "../auth/ProviderButtons";
@@ -18,6 +19,7 @@ export function Register() {
   const next = safeNext(params.get("next"));
   const oauthError = params.get("oauth_error");
   const [sentTo, setSentTo] = useState<string | null>(null);
+  usePageTitle(sentTo ? "Check your inbox" : "Create an account");
   if (sentTo) {
     return (
       <section className={styles.page}>

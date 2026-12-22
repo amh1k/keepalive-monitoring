@@ -1,8 +1,9 @@
 import { ApiError } from "../api/client";
 
-/** The text shown on a form for an API error. */
-export function formMessage(e: unknown): string {
-  if (!(e instanceof ApiError)) return "Something went wrong. Try again.";
+/** The text shown on a form for an API error. `failed` says what didn't work, for errors that don't say it themselves. */
+export function formMessage(e: unknown, failed: string): string {
+  const unexplained = `${failed} Try again in a moment.`;
+  if (!(e instanceof ApiError)) return unexplained;
   switch (e.code) {
     case "INVALID_CREDENTIALS":
       return "The email or password is wrong.";
@@ -17,7 +18,11 @@ export function formMessage(e: unknown): string {
       return "The server could not be reached. Try again in a moment.";
     case "VALIDATION_FAILED":
       return e.details?.map((d) => d.message).join(" ") || e.message;
+    case "INTERNAL":
+      return unexplained;
     default:
+      // A gateway's error page has no message of ours.
+      if (e.code.startsWith("HTTP_")) return unexplained;
       return e.message;
   }
 }

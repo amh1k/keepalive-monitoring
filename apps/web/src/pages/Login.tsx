@@ -4,6 +4,7 @@ import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, ApiError } from "../api/client";
 import { keys } from "../api/queries";
 import type { User } from "../api/types";
+import { usePageTitle } from "../app/usePageTitle";
 import type { Credentials } from "../auth/credentials";
 import { CredentialsForm } from "../auth/CredentialsForm";
 import { appReturnTo, oauthMessage } from "../auth/oauth";
@@ -14,6 +15,7 @@ import ex from "../landing/exhibit.module.css";
 import styles from "./Auth.module.css";
 
 export function Login() {
+  usePageTitle("Sign in");
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [params] = useSearchParams();

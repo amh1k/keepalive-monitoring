@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeEventSource } from "../fakeEventSource";
 import { channel, CID, CID2, detail, isoAt, MID, regions, summary, T } from "../fixtures";
 import { renderApp } from "../render";
-import { guest, member, server, url } from "../server";
+import { apiError, guest, member, server, url } from "../server";
 
 let puts: unknown[];
 
@@ -51,12 +51,27 @@ describe("policies", () => {
     const ops = await within(section).findByTestId(`policy-${CID}`);
     const slack = within(section).getByTestId(`policy-${CID2}`);
     expect(within(section).queryByText("Demo")).toBeNull();
-    await waitFor(() => expect(within(slack).getByRole("checkbox", { name: "DOWN" })).toBeChecked());
-    await userEvent.click(within(ops).getByRole("checkbox", { name: "DOWN" }));
-    await userEvent.click(within(ops).getByRole("checkbox", { name: "RECOVERED" }));
-    await userEvent.click(within(slack).getByRole("checkbox", { name: "DOWN" }));
+    await waitFor(() => expect(within(slack).getByRole("checkbox", { name: "When it goes down" })).toBeChecked());
+    await userEvent.click(within(ops).getByRole("checkbox", { name: "When it goes down" }));
+    await userEvent.click(within(ops).getByRole("checkbox", { name: "When it is back" }));
+    await userEvent.click(within(slack).getByRole("checkbox", { name: "When it goes down" }));
     await userEvent.click(within(section).getByRole("button", { name: "Save alerts" }));
     await waitFor(() => expect(puts).toEqual([{ policies: [{ channelId: CID, events: ["DOWN", "RECOVERED"] }] }]));
+  });
+
+  it("a failed load is not shown as no alerts, and cannot be saved over", async () => {
+    stub(member);
+    let broken = true;
+    server.use(http.get(url(`/api/v2/monitors/${MID}/policies`), () => (broken ? apiError(500, "INTERNAL") : undefined)));
+    renderApp(`/app/monitors/${MID}`);
+    const section = await screen.findByRole("region", { name: "Alerts for Shop" });
+    expect(await within(section).findByRole("alert")).toHaveTextContent("could not be loaded");
+    expect(within(section).queryByRole("checkbox")).toBeNull();
+    expect(within(section).queryByRole("button", { name: "Save alerts" })).toBeNull();
+    broken = false;
+    await userEvent.click(within(section).getByRole("button", { name: "Try again" }));
+    const slack = await within(section).findByTestId(`policy-${CID2}`);
+    await waitFor(() => expect(within(slack).getByRole("checkbox", { name: "When it goes down" })).toBeChecked());
   });
 
   it("hidden for guests", async () => {

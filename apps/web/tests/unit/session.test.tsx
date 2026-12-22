@@ -27,7 +27,7 @@ describe("session", () => {
       }),
     );
     const { router } = renderApp("/app");
-    expect(await screen.findByRole("heading", { name: "Monitors" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Your monitors" })).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/app");
   });
 
@@ -46,6 +46,7 @@ describe("session", () => {
     );
     renderApp("/");
     const banner = await screen.findByRole("region", { name: "Guest account" });
+    expect(banner).toHaveTextContent("kept until 16 Dec, 12:00 UTC");
     await userEvent.click(screen.getByRole("button", { name: "Save my monitors" }));
     await userEvent.type(await screen.findByLabelText("Email"), "Ada@Example.com");
     await userEvent.type(screen.getByLabelText("Password"), "correct horse");

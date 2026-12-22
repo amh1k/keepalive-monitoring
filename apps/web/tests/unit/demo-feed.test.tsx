@@ -57,5 +57,23 @@ describe("demo feed", () => {
     const feed = await screen.findByRole("region", { name: "Demo feed" });
     expect(within(feed).getByText("No alerts yet. Break the demo target to get one.")).toBeInTheDocument();
     expect(within(feed).queryByRole("link", { name: "Open the public Discord channel" })).toBeNull();
+    expect(within(feed).queryByText(/public Discord channel/)).toBeNull();
+  });
+
+  it("a delivered alert offers the same for the guest's own site", async () => {
+    const down = { id: "f1", event: "DOWN" as const, createdAt: isoAt(T), summary: "Demo target is down in all 3 regions" };
+    let demo = demoState({ feed: [{ ...down, status: "PENDING", deliveredAt: null }] });
+    server.use(
+      http.get(url("/api/v2/auth/me"), () => HttpResponse.json({ user: guest })),
+      http.get(url("/api/v2/regions"), () => HttpResponse.json({ regions })),
+      http.get(url("/api/v2/monitors"), () => HttpResponse.json({ monitors: [] })),
+      http.get(url("/api/v2/demo"), () => HttpResponse.json({ demo })),
+    );
+    const { queryClient } = renderApp("/app");
+    const feed = await screen.findByRole("region", { name: "Demo feed" });
+    expect(within(feed).queryByRole("link", { name: "Do this for your own site" })).toBeNull();
+    demo = demoState({ feed: [{ ...down, status: "DELIVERED", deliveredAt: isoAt(T + 1200) }] });
+    await queryClient.invalidateQueries({ queryKey: ["demo"] });
+    expect(await within(feed).findByRole("link", { name: "Do this for your own site" })).toHaveAttribute("href", "/register");
   });
 });

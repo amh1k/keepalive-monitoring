@@ -34,7 +34,11 @@ export function LiveStream() {
           <span>Time</span>
           <span>Monitor</span>
           <span>Cities</span>
-          <span>FRA, IAD, SIN</span>
+          <span className={s.names}>
+            <i>Frankfurt</i>
+            <i>Virginia</i>
+            <i>Singapore</i>
+          </span>
           <span>Verdict</span>
         </div>
         <div className={s.list}>
@@ -77,7 +81,7 @@ function createStreamMotion(root: HTMLElement): ExhibitMotion {
         state === "down"
           ? el("span", s.bad, "503")
           : state === "deg" && i === 2
-            ? el("span", s.bad, "—")
+            ? el("span", s.bad, "failed")
             : el("span", undefined, String(jitter(b, rr * 3 + i))),
       ),
     );

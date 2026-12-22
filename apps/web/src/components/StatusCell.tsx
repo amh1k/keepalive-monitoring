@@ -19,6 +19,11 @@ export function utcTime(iso: string): string {
   return new Date(iso).toISOString().slice(11, 19);
 }
 
+/** "15 Dec 2026" in UTC. */
+export function utcDate(iso: string): string {
+  return new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+}
+
 type Tone = "open" | "ackd" | "res" | "mute";
 const LOOK: Record<string, { tone: Tone; cell: string; word: string }> = {
   OPEN: { tone: "open", cell: ex.fail!, word: "Open" },
