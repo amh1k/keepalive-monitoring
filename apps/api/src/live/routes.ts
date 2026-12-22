@@ -4,6 +4,7 @@ import type { Deps } from "../app.js";
 import { requireUser } from "../auth/middleware.js";
 import { HttpError } from "../lib/errors.js";
 import { apiMetrics } from "../lib/metrics.js";
+import { isRevoked } from "../lib/sessions.js";
 import type { LiveHub } from "./hub.js";
 
 export const MAX_UNSENT_BYTES = 256 * 1024;
@@ -71,7 +72,16 @@ export function liveRouter(deps: Deps, hub: LiveHub, heartbeatMs = 15_000): Rout
     };
     write("retry: 3000\n\n");
     const remove = hub.add(parsed.data, (json) => write(`event: live\ndata: ${json}\n\n`), end);
-    const ping = setInterval(() => write(": ping\n\n"), heartbeatMs);
+    const session = { sub: req.user!.id, iat: req.user!.iat };
+    const ping = setInterval(() => {
+      write(": ping\n\n");
+      // isRevoked never rejects.
+      void isRevoked(deps, session).then((revoked) => {
+        if (!revoked) return;
+        conn.cleanup?.();
+        end();
+      });
+    }, heartbeatMs);
     apiMetrics.sseOpened();
     let cleaned = false;
     conn.cleanup = () => {

@@ -3,6 +3,7 @@ import type { Deps } from "../../app.js";
 import { endDemo } from "../../demo/service.js";
 import { isUniqueViolation } from "../../lib/db.js";
 import { oauthKey } from "../../lib/rediskeys.js";
+import { isRevoked } from "../../lib/sessions.js";
 import { randomToken, sha256 } from "../../lib/tokens.js";
 import { adoptGuest } from "../merge.js";
 import { type Session, startSession } from "../service.js";
@@ -23,6 +24,8 @@ type Pending = {
   returnTo: string;
   /** A member linking a provider from Settings. */
   linkUserId: string | null;
+  /** When that member's access token was signed: a password reset meanwhile ends the flow (D76). */
+  linkIat?: number;
   /** The guest this browser held at the start: it becomes the account, or its monitors move into it. */
   guestId?: string | null;
 };
@@ -41,13 +44,16 @@ export function safeReturnTo(v: unknown): string | null {
 }
 
 export async function startFlow(
-  deps: Deps, p: Provider, linkUserId: string | null, returnTo: string, guestId: string | null = null,
+  deps: Deps, p: Provider, link: { sub: string; iat: number } | null, returnTo: string, guestId: string | null = null,
 ): Promise<{ url: string; bindToken: string }> {
   const state = randomToken(32);
   const bindToken = randomToken(32);
   const nonce = randomToken(16);
   const { verifier, challenge } = pkcePair();
-  const pending: Pending = { provider: p, verifier, nonce, bindHash: sha256(bindToken).toString("hex"), returnTo, linkUserId, guestId };
+  const pending: Pending = {
+    provider: p, verifier, nonce, bindHash: sha256(bindToken).toString("hex"), returnTo, guestId,
+    linkUserId: link?.sub ?? null, linkIat: link?.iat,
+  };
   await deps.redis.set(oauthKey(state), JSON.stringify(pending), "EX", OAUTH_TTL_S);
   return { url: authorizeUrl(deps, p, { state, challenge, nonce }), bindToken };
 }
@@ -86,6 +92,11 @@ export async function finishFlow(
   } catch (e) {
     if (e instanceof OAuthError) throw new OAuthError(e.code, base, e.message);
     throw e;
+  }
+
+  // Checked last, just before linking: a stolen session must not gain a sign-in that survives the reset.
+  if (pending.linkUserId && (await isRevoked(deps, { sub: pending.linkUserId, iat: pending.linkIat ?? 0 }))) {
+    throw new OAuthError("STATE_INVALID");
   }
 
   const guestId = pending.guestId ?? null;

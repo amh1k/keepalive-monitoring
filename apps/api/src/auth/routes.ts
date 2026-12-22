@@ -2,13 +2,15 @@ import { Router } from "express";
 import type { RequestHandler } from "express";
 import type { Deps } from "../app.js";
 import { HttpError } from "../lib/errors.js";
+import { isRevoked } from "../lib/sessions.js";
 import { z } from "zod";
 import { confirmAccount, pendingWithPassword, resendFor } from "./confirm.js";
 import { adoptGuest, applyMerge } from "./merge.js";
 import { ACCESS_COOKIE, clearSessionCookies, REFRESH_COOKIE, setSessionCookies } from "./cookies.js";
 import { requireUser } from "./middleware.js";
 import { addOAuthRoutes } from "./oauth/routes.js";
-import { credentialsSchema, loginSchema, tokenSchema } from "./schemas.js";
+import { completeReset, requestReset } from "./reset.js";
+import { credentialsSchema, forgotSchema, loginSchema, resetSchema, tokenSchema } from "./schemas.js";
 import * as auth from "./service.js";
 
 export type AuthLimiters = { auth: RequestHandler; guest: RequestHandler };
@@ -19,9 +21,10 @@ export function authRouter(deps: Deps, limit: AuthLimiters): Router {
     typeof c?.[REFRESH_COOKIE] === "string" ? (c[REFRESH_COOKIE] as string) : undefined;
 
   /** The session the request carries, if any (no refresh, no 401): for sign-ups and sign-ins made as a guest. */
-  const current = (req: { cookies?: Record<string, unknown> }) => {
+  const current = async (req: { cookies?: Record<string, unknown> }) => {
     const token = req.cookies?.[ACCESS_COOKIE];
-    return typeof token === "string" ? auth.verifyAccessToken(deps, token) : undefined;
+    const claims = typeof token === "string" ? auth.verifyAccessToken(deps, token) : undefined;
+    return claims && !(await isRevoked(deps, claims)) ? claims : undefined;
   };
 
   r.post("/register", limit.auth, async (req, res) => {
@@ -52,7 +55,7 @@ export function authRouter(deps: Deps, limit: AuthLimiters): Router {
       userId = (await pendingWithPassword(deps, email, password)) ?? undefined;
       if (!userId) throw new HttpError(401, "INVALID_CREDENTIALS", "Email or password is incorrect");
     } else {
-      userId = current(req)?.sub;
+      userId = (await current(req))?.sub;
       if (!userId) throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
     }
     await resendFor(deps, userId);
@@ -67,6 +70,20 @@ export function authRouter(deps: Deps, limit: AuthLimiters): Router {
     if (guestId) await adoptGuest(deps, guestId, userId);
     setSessionCookies(res, deps.config, s.accessToken, s.refreshToken);
     res.status(200).json({ user: await auth.me(deps, userId) });
+  });
+
+  r.post("/forgot-password", limit.auth, (req, res) => {
+    const { email } = forgotSchema.parse(req.body ?? {});
+    // The same answer for every address, sent before any lookup (D77).
+    res.status(202).json({ sent: true });
+    void requestReset(deps, email).catch((err) =>
+      (req.log ?? deps.log).error("reset request failed", { err: String(err) }));
+  });
+
+  r.post("/reset-password", limit.auth, async (req, res) => {
+    const { token, password } = resetSchema.parse(req.body ?? {});
+    await completeReset(deps, token, password);
+    res.status(204).end();
   });
 
   r.post("/guest", limit.guest, async (req, res) => {
@@ -106,6 +123,11 @@ export function authRouter(deps: Deps, limit: AuthLimiters): Router {
     res.json({ user: await auth.me(deps, req.user!.id) });
   });
 
+  // Starting a link reads the access cookie itself (D70). A revoked one must not link a provider to the account.
+  r.post("/oauth/:provider/start", async (req, _res, next) => {
+    if (req.cookies?.[ACCESS_COOKIE] !== undefined && !(await current(req))) delete req.cookies[ACCESS_COOKIE];
+    next();
+  });
   addOAuthRoutes(r, deps, limit.auth);
 
   return r;

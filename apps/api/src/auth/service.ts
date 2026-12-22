@@ -14,14 +14,14 @@ const RACE_WINDOW_S = 10;
 const GUEST_TTL = "24 hours";
 
 export type Session = { accessToken: string; refreshToken: string };
-export type AccessClaims = { sub: string; guest: boolean };
+export type AccessClaims = { sub: string; guest: boolean; iat: number };
 
 let dummyHash: Promise<string> | undefined;
 /** Compared against when the email is unknown, so timing doesn't reveal accounts. */
 const getDummyHash = () => (dummyHash ??= bcrypt.hash("not-a-real-password", BCRYPT_COST));
 
 export function signAccessToken(deps: Deps, userId: string, isGuest: boolean): string {
-  return jwt.sign({ guest: isGuest } satisfies Omit<AccessClaims, "sub">, deps.config.jwtSecret, {
+  return jwt.sign({ guest: isGuest } satisfies Omit<AccessClaims, "sub" | "iat">, deps.config.jwtSecret, {
     algorithm: "HS256",
     subject: userId,
     expiresIn: ACCESS_TTL_S,
@@ -31,8 +31,8 @@ export function signAccessToken(deps: Deps, userId: string, isGuest: boolean): s
 export function verifyAccessToken(deps: Deps, token: string): AccessClaims | undefined {
   try {
     const p = jwt.verify(token, deps.config.jwtSecret, { algorithms: ["HS256"] });
-    if (typeof p !== "object" || typeof p.sub !== "string") return undefined;
-    return { sub: p.sub, guest: p.guest === true };
+    if (typeof p !== "object" || typeof p.sub !== "string" || typeof p.iat !== "number") return undefined;
+    return { sub: p.sub, guest: p.guest === true, iat: p.iat };
   } catch {
     return undefined;
   }
@@ -76,6 +76,8 @@ export async function register(
   return { userId, session };
 }
 
+const invalidCredentials = () => new HttpError(401, "INVALID_CREDENTIALS", "Email or password is incorrect");
+
 export async function login(deps: Deps, email: string, password: string, userAgent?: string): Promise<Session> {
   // Exact match on the stored (lowercased) email; lower(email) lets the unique index serve it.
   const rows = await deps.prisma.$queryRaw<{ id: string; password_hash: string | null }[]>`
@@ -85,9 +87,18 @@ export async function login(deps: Deps, email: string, password: string, userAge
   if (!user || !user.password_hash || !ok) {
     // Not a member yet: the right password for an unconfirmed sign-up gets "confirm first".
     if (await pendingWithPassword(deps, email, password)) throw notConfirmed();
-    throw new HttpError(401, "INVALID_CREDENTIALS", "Email or password is incorrect");
+    throw invalidCredentials();
   }
-  return startSession(deps, user.id, false, userAgent);
+  const compared = user.password_hash;
+  return deps.prisma.$transaction(async (tx) => {
+    // A password reset may have run during bcrypt. The lock waits for a running one, and a later one waits for
+    // this session and ends it. The access token is signed before the commit, so the reset's marker covers it.
+    const same = await tx.$queryRaw<{ x: number }[]>`
+      SELECT 1 AS x FROM users WHERE id = ${user.id}::uuid AND password_hash = ${compared} FOR SHARE`;
+    if (!same.length) throw invalidCredentials();
+    const refreshToken = await newRefreshToken(tx, user.id, randomUUID(), userAgent);
+    return { accessToken: signAccessToken(deps, user.id, false), refreshToken };
+  });
 }
 
 export async function createGuest(deps: Deps, userAgent?: string, ip?: string): Promise<Session> {
@@ -130,6 +141,10 @@ export async function refresh(deps: Deps, token: string | undefined, userAgent?:
   if (!token) throw tokenInvalid();
   const hash = sha256(token);
   const rotated = await deps.prisma.$transaction(async (tx) => {
+    // Waits for a running password reset (which locks users first too), so the rotation below sees what it
+    // revoked. Needs READ COMMITTED: each statement reads what was committed meanwhile.
+    await tx.$queryRaw`
+      SELECT 1 AS x FROM users u JOIN refresh_tokens rt ON rt.user_id = u.id WHERE rt.token_hash = ${hash} FOR SHARE OF u`;
     const rows = await tx.$queryRaw<{ user_id: string; family_id: string; is_guest: boolean }[]>`
       UPDATE refresh_tokens rt SET used_at = now()
       FROM users u

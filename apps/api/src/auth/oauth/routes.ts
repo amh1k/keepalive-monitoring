@@ -37,14 +37,14 @@ export function addOAuthRoutes(r: Router, deps: Deps, limit: RequestHandler): vo
     // Decided here, never in the callback, which can't see the Strict session cookies (D70).
     // A guest's browser carries its guest along, link or not (guest-to-account design).
     const guestId = (await guestFromCookies(deps, req.cookies)) ?? null;
-    let linkUserId: string | null = null;
+    let link: { sub: string; iat: number } | null = null;
     if (body.link && !guestId) {
       const token: unknown = req.cookies?.[ACCESS_COOKIE];
       const claims = typeof token === "string" ? verifyAccessToken(deps, token) : undefined;
       if (!claims) throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
-      linkUserId = claims.sub;
+      link = { sub: claims.sub, iat: claims.iat };
     }
-    const { url, bindToken } = await startFlow(deps, p, linkUserId, returnTo, guestId);
+    const { url, bindToken } = await startFlow(deps, p, link, returnTo, guestId);
     res.cookie(OAUTH_COOKIE, bindToken, { ...cookieOpts, maxAge: OAUTH_TTL_S * 1000 });
     res.json({ url });
   });
