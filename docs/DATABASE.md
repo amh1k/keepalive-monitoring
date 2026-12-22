@@ -1053,7 +1053,7 @@ CREATE INDEX system_events_at_idx ON system_events (at DESC);
 - **Two writers, separate columns:** the evaluator opens and resolves incidents; the API only acknowledges them. Column grants (section 4.8) enforce that, and both writes are conditional: acknowledging uses `WHERE status = 'OPEN'`, resolving uses `WHERE status IN ('OPEN', 'ACKNOWLEDGED')`. An acknowledgement racing a resolution therefore can't corrupt the state, and an acknowledged incident still resolves.
 - **Same-owner links everywhere:** the monitor, the group and the suspected deploy of an incident must all belong to the incident's `user_id`, enforced by composite foreign keys, as for regressions and outbox rows.
 - `incidents.user_id` duplicates `monitors.user_id` on purpose. The composite foreign key keeps it correct, and it makes "my open incidents" a single index lookup.
-- `incident_events.data` holds kind-specific details: the region set for `REGIONS_CHANGED`, the channel and HTTP status for `ALERT_DELIVERED`, `{status, body}` for a public `STATUS_UPDATE` shown on status pages.
+- `incident_events.data` holds kind-specific details: the region set for `REGIONS_CHANGED`, the channel and HTTP status for `ALERT_DELIVERED`, `{body}` for a public `STATUS_UPDATE` shown on status pages.
 - Incident groups are per user. Cross-user patterns (a whole region failing) are fleet problems and go to `system_events` instead, so no user ever sees another user's data.
 - **Scheduler `system_events` (M3 D33):** the scheduler leader writes a row only when a region **changes** state, never once per batch. `PROBE_UNHEALTHY`: a batch came back with failing canaries. `PROBE_UNAVAILABLE`: the call failed (error, timeout, non-200), **not** a check skipped by the per-host or per-region limits (spec 6.7). Returning to healthy writes nothing. `data` is `{"probe_id": ..., "detail": ...}`; `probe_id` is the region's last known probe and is left out if none was ever seen. Rows are written with the 5 s `probes` flush. State is held in memory, so a new leader may write one repeat event for a region that is still bad.
 
@@ -1166,6 +1166,7 @@ cascade from, every outbox row now also cascades from its user. The claim query 
 |---|---|---|
 | Incident alerts (DOWN, RECOVERED, escalation) | `inc:<incidentId>:<event>:<occurrence>:<channelId>` | incident, event, reminder, channel |
 | Regression | `reg:<regressionId>:<channelId>` | regression, channel |
+| Certificate warning | `cert:<monitorId>:<notAfterUnix>:<days>:<channelId>` | certificate, step, channel |
 | Certificate expiry | `cert:<monitorId>:<notAfterDate>:<daysLeft>:<channelId>` | certificate, warning step, channel |
 | DEGRADED notice | `deg:<monitorId>:<scheduledAtMs>:<channelId>` | first degraded round, channel |
 | Test send | `test:<uuid>` | click |
@@ -1353,6 +1354,7 @@ INSERT INTO cagg_backfill (from_at, to_at) SELECT $1, $2 WHERE $1 < now() - INTE
 INSERT INTO monitor_state (monitor_id, verdict, verdict_since, consecutive_down, consecutive_up, last_round_at, region_status)
 VALUES (...)
 ON CONFLICT (monitor_id) DO UPDATE SET verdict = EXCLUDED.verdict, ... ;
+-- tls_not_after and tls_issuer change together, and only when the round saw a certificate.
 
 -- 4. only when the failure threshold is crossed
 INSERT INTO incidents (monitor_id, user_id, first_failure_at, error_class, failing_regions, summary)
@@ -1379,6 +1381,16 @@ INSERT INTO incident_events (incident_id, kind, data)
 SELECT $3::uuid, 'ALERT_QUEUED', jsonb_build_object('outbox_id', q.id, 'channel_id', q.channel_id, 'event', $4)
 FROM q;
 -- DEGRADED never queues anything (M4).
+
+-- 6. monitor notices (D79), e.g. a certificate warning: no incident, no incident_events row
+INSERT INTO outbox (idempotency_key, user_id, channel_id, incident_id, event_type, payload, traceparent)
+SELECT $3::text || ':' || c.id, $2::uuid, c.id, NULL, $4::notify_event, $5::jsonb, $6
+FROM notification_policies p
+JOIN notification_channels c ON c.id = p.channel_id AND c.enabled
+                            AND (c.type <> 'EMAIL' OR c.verified_at IS NOT NULL)
+WHERE p.monitor_id = $1::uuid AND $4::notify_event = ANY (p.events)
+  AND EXISTS (SELECT 1 FROM monitors m WHERE m.id = $1::uuid AND m.deleted_at IS NULL AND m.paused_at IS NULL)
+ON CONFLICT (idempotency_key) DO NOTHING;
 COMMIT;
 -- then: XACK the entries, PUBLISH ka:live:<monitorId>, and ka:events:outbox (an OutboxEvent) when rows were written
 ```

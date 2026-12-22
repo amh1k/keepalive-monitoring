@@ -139,7 +139,7 @@ Each feature lists: **what the user sees**, **behaviour rules**, and **the engin
 | **Keyword** | HTTP plus body text | Body contains (or does not contain) a string. Only the first 64 KB is read |
 | **TCP port** | TCP connect to host:port | Connect succeeds within the timeout |
 | **Heartbeat (cron)** | *Your* job calls *us* | A ping arrives at least every `period + grace` |
-| **TLS certificate** | Cert of an HTTPS host | Valid, trusted, more than N days (default 14) before expiry |
+| **TLS certificate** | Cert of an HTTPS host | Valid and trusted for the host. A certificate that expires soon sends a warning and stays up |
 
 **Configurable per monitor:** name, target, method (GET/HEAD/POST), headers (encrypted at rest), body (POST), expected status ranges, keyword, timeout (1–30 s), interval (30 s–1 h; guests ≥ 60 s), regions (subset of available ones), quorum (default: majority), failure threshold (consecutive failed **rounds**, default 2), tags, paused flag.
 
@@ -164,7 +164,6 @@ Every check result records **phase timings** (DNS, TCP connect, TLS handshake, t
 | `DNS_NXDOMAIN`, `DNS_SERVFAIL`, `DNS_TIMEOUT` | Resolver error |
 | `TCP_REFUSED`, `TCP_TIMEOUT`, `TCP_RESET` | Dial errors |
 | `TLS_HANDSHAKE`, `TLS_EXPIRED`, `TLS_UNTRUSTED`, `TLS_HOSTNAME` | TLS errors and certificate validation |
-| `TLS_EXPIRING_SOON` | TLS monitors: the certificate expires within the monitor's warning window (default 14 days) |
 | `HTTP_5XX`, `HTTP_4XX`, `HTTP_UNEXPECTED_STATUS` | Status rules |
 | `TOO_MANY_REDIRECTS` | More than 3 redirects (only when following redirects is on) |
 | `TIMEOUT_TTFB`, `TIMEOUT_BODY` | Timeout, with the phase it happened in |
@@ -176,7 +175,7 @@ Every check result records **phase timings** (DNS, TCP connect, TLS handshake, t
 
 When redirects are followed, the phase timings and the resolved IP are those of the final hop.
 
-The probe decides whether a check is up from every rule of its monitor (status ranges, keyword, max latency, certificate window), so the evaluator only counts votes.
+The probe decides whether a check is up from every rule of its monitor (status ranges, keyword, max latency), so the evaluator only counts votes.
 
 **Incident page shows:**
 - a **phase waterfall per region** (horizontal bars: DNS | TCP | TLS | TTFB),
@@ -241,12 +240,13 @@ The probe decides whether a check is up from every rule of its monitor (status r
 - `https://<domain>/s/<slug>` or a custom domain **[stretch]**.
 - Shows chosen monitors (display names only, never URLs unless the user allows it), 90-day uptime bars per day, current status, active and past incidents with user-written updates.
 - **Must stay online while our core is down:** pages are served through Cloudflare with caching and *serve stale on error* (section 12). If the origin is unreachable, visitors still see the last snapshot with an "updated N min ago" note.
+- Members have up to 2 pages with 20 monitors each; guests have none. A monitor's public name starts as "Service N". A deleted or renamed address stays reserved for its former owner for 30 days. An incident takes up to 20 public updates, which can't be edited.
 - Optional: email subscription to incident updates **[stretch]**.
 
 ### 4.10 Accounts, guests and limits
 - **Guest mode:** "Try it" creates an anonymous session (signed cookie), with demo monitors pre-created (section 5). Guest data expires 24 h after last activity. "Save my monitors" converts the guest to a full account (email and password, Google or GitHub); the data is kept.
 - **Email confirmation (decided 2026-12-21):** an email and password account becomes a member only when its email is confirmed. `POST /auth/register` and `POST /auth/upgrade` leave a guest holding a pending email and password (register makes a new guest, with the demo, unless the browser already has one) and mail a link to `/confirm-account/<token>` (24 h, fixed text). The page confirms on a button press (`POST /auth/confirm-email {token}`): the guest becomes a member, keeps everything, and is signed in. Until then it works as a guest; password sign-in answers 403 `EMAIL_NOT_CONFIRMED` and the sign-in page offers "Send the link again" (`POST /auth/confirm-email/resend`, with the email and password, or with a session). Sends are limited to 2 an hour per account (429 `RESEND_LIMIT`) and share the per-account daily limit (3) and the daily cap with alert-address confirmations. A pending address reserves nothing: the first click wins and other guests' links for it stop working (`LINK_INVALID`). Members made before this keep working with a "Confirm your email" banner; until they confirm, a GitHub or Google sign-in for their address is not refused: it takes the address, and the old account keeps its data with the address as pending.
-- **Password reset mails (M5):** the link works for 30 minutes, once. An account without a password gets a mail naming its provider, with no link. Every reset sends "Your Keepalive password was changed". The link is sealed in the outbox row; only the notifier opens it.
+- **Password reset mails (M5):** the link works for 30 minutes, once. An account without a password gets a mail naming its provider, with no link. Every reset sends "Your Keepalive password was changed". The link is sealed in the outbox row; only the notifier opens it. `POST /auth/forgot-password {email}` always answers 202, before any lookup; 3 mails per address per hour, silently. `POST /auth/reset-password {token, password}` answers 204, 400 `LINK_INVALID` or 410 `LINK_EXPIRED`. A reset signs out every device, stops a provider link that was already started, and doesn't sign in. Providers linked before it stay linked.
 - **A guest signing into an account (decided 2026-12-21):** "Continue with GitHub/Google" with a new identity turns the guest itself into the account. Signing into an account that already exists (password, provider, or a confirmation link opened in a guest's browser) moves the guest's own monitors, with their history and incidents, into the account and deletes the guest; demo monitors aren't moved. If they don't all fit under the 20-monitor limit, sign-in completes and `/app/keep-monitors` asks once: "Your account has room for N more. Pick the guest monitors to keep; the rest will be deleted." (`POST /auth/merge {keep}`; `GET /auth/me` returns `pendingMerge` until it is answered). The choice waits 24 h in Redis while the guest is kept; closing the tab brings the screen back on the next visit, and an unanswered choice lapses with the guest.
 - **Full account [decided]:** three ways to sign in, usable together on one account:
   - **email and password** (existing),
@@ -965,7 +965,7 @@ A public demo that makes requests to user-supplied URLs is an attractive tool fo
 | **Message injection** (a monitor named `@everyone` or `<https://evil\|click>`) | User text is escaped per channel: Discord markdown and mentions (`allowed_mentions` empty), Slack `&`, `<`, `>`, HTML in email |
 | **SSRF through notification webhooks** (a webhook URL pointing at an internal service) | Generic webhook URLs are checked when saved **and** at connection time by the notifier, with the same rules as the probe: private, loopback, link-local, CGNAT, metadata and reserved ranges are blocked after DNS resolution (D53: `node:https` with a checking `lookup`, private IP literals refused before connecting, since Node skips `lookup` for literals). HTTPS only; redirects are never followed (Node has no redirect logic, so a 3xx fails the row). Discord (`discord.com`/`discordapp.com` `/api/webhooks/<id>/<token>`) and Slack (`hooks.slack.com/services/…`) channels only accept their official webhook hosts. On save a webhook URL must also resolve only to public addresses (400 `UNSAFE_TARGET`), and Discord/Slack off their hosts give 400 `UNOFFICIAL_HOST`. Every rule is checked again at send time, so rows written before a rule changed are refused too. Responses are read up to 4 KB |
 | **Heartbeat token leakage** | Tokens are random 128-bit values, stored hashed; the URL is the only secret; can be rotated |
-| **Auth** | Existing JWT cookies, plus: refresh tokens hashed and stored per device; login doesn't reveal whether an email exists; `trust proxy` set correctly; CSRF protection is covered by SameSite=strict cookies plus checking the `Origin` header on state-changing requests |
+| **Auth** | Existing JWT cookies, plus: refresh tokens hashed and stored per device; login doesn't reveal whether an email exists; `trust proxy` set correctly; CSRF protection is covered by SameSite=strict cookies plus checking the `Origin` header on state-changing requests; a password reset revokes all refresh tokens and marks older access tokens as revoked in Redis (`ka:sess:revoked:<userId>`, 15 min), checked on every request, by open live streams and before a provider is linked. If Redis is down, an old access token lives at most 15 minutes |
 | **Social sign-in (Google, GitHub)** | Authorization code flow with PKCE and a single-use `state` (stored in Redis, 10 min TTL) against login CSRF. The flow is **bound to the browser that started it**: a random value in a short-lived, HttpOnly, `SameSite=Lax` cookie is set when sign-in starts, its hash is stored with the `state`, and the callback is rejected unless they match, so an attacker can't hand a victim the callback of a flow the attacker started; Google ID tokens verified (signature from Google's published keys, `iss`, `aud`, `exp`, `nonce`); GitHub email used only if verified; exact redirect URIs registered; accounts linked only by an already signed-in user, never by matching email; provider tokens discarded after sign-in |
 | **Supply chain / CI** | Dependabot or Renovate; `npm audit` and `govulncheck` in CI; images signed (cosign) **[stretch]** |
 | **Cost blow-up** | AWS budget alert at **$1**; Lambda reserved concurrency cap; global monitor cap enforced in the API; Cloudflare in front of everything |
@@ -1224,7 +1224,7 @@ Conventions:
 - **Every enum starts with `*_UNSPECIFIED = 0`**, so a value someone forgot to set is detected instead of silently meaning `HTTP`, `PROBE` or `HEALTHY`.
 - **`optional` where 0 is a real value**: a timing phase that was never reached (TLS after a refused connection) stays unset and is stored as `NULL`, while a measured 0 ms stays 0. Likewise `tls_not_after_ms` and a region chip's `ms`.
 - **`CheckResult.scheduled_at_ms`** carries the round's key explicitly; `round_id` (`<monitorId>:<scheduledAtMs>`) is only for logs and traces.
-- **The probe decides `ok`**: `CheckSpec` carries every rule (status ranges, keyword, `follow_redirects`, `max_latency_ms`, `tls_warn_days`), and the result carries what the evaluator stores (timings, `resolved_ip`, `tls_not_after_ms`, `tls_issuer`).
+- **The probe decides `ok`**: `CheckSpec` carries every rule (status ranges, keyword, `follow_redirects`, `max_latency_ms`), and the result carries what the evaluator stores (timings, `resolved_ip`, `tls_not_before_ms`, `tls_not_after_ms`, `tls_issuer`). The evaluator applies `tls_warn_days`.
 - **Pub/sub consumers ignore unknown JSON fields** (`kapb.UnmarshalJSON` in Go, `ignoreUnknownFields: true` in TypeScript).
 - **Fixtures** in `proto/testdata/` are read by both the Go and the TypeScript tests, so the two languages can't silently disagree.
 - **`MonitorEvent.OP_FAST_LANE = 5`** with **`follow_ups = 4`** (M4, D59): the break-it panel asks the scheduler for one round now and `follow_ups` more every 10 s (capped at 6).
