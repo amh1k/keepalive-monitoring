@@ -134,9 +134,14 @@ func (h *Handler) Handle(ctx context.Context, timestamp, signature string, body 
 func (h *Handler) run(ctx context.Context, req *kapb.CheckRequest) *kapb.CheckResult {
 	started := h.cfg.Now()
 	var res *kapb.CheckResult
-	if req.GetSpec().GetType() == kapb.CheckSpec_TYPE_HTTP {
+	switch req.GetSpec().GetType() {
+	case kapb.CheckSpec_TYPE_HTTP:
 		res = checks.HTTP(ctx, req.GetSpec(), h.cfg.Checks)
-	} else {
+	case kapb.CheckSpec_TYPE_TCP:
+		res = checks.TCP(ctx, req.GetSpec(), h.cfg.Checks)
+	case kapb.CheckSpec_TYPE_TLS:
+		res = checks.TLS(ctx, req.GetSpec(), h.cfg.Checks)
+	default:
 		res = &kapb.CheckResult{ErrorClass: checks.UnknownError, ErrorDetail: "unsupported check type " + req.GetSpec().GetType().String()}
 	}
 	return h.fill(req, started, res)

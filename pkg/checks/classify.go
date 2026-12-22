@@ -10,7 +10,7 @@ import (
 	"syscall"
 )
 
-// Error classes (spec 4.3) used by HTTP checks, plus UnknownError.
+// Error classes (spec 4.3) used by HTTP, TCP and TLS checks, plus UnknownError.
 const (
 	DNSNXDomain          = "DNS_NXDOMAIN"
 	DNSServFail          = "DNS_SERVFAIL"

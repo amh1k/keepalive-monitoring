@@ -29,7 +29,7 @@ const (
 
 const defaultTimeout = 30 * time.Second
 
-// Options configures HTTP. The zero value is safe for production.
+// Options configures HTTP, TCP and TLS. The zero value is safe for production.
 type Options struct {
 	Guard     *Guard                                                            // nil = NewGuard(nil)
 	Lookup    func(ctx context.Context, host string) ([]netip.Addr, error)      // nil = net.DefaultResolver.LookupNetIP(ctx, "ip", host)
@@ -42,7 +42,8 @@ type Options struct {
 // run holds the state of one check. Transport hooks run on other goroutines, so every
 // field is guarded by mu; once done is set, late hooks change nothing.
 type run struct {
-	opts Options
+	opts  Options
+	start time.Time
 
 	mu         sync.Mutex
 	done       bool
@@ -54,6 +55,28 @@ type run struct {
 	resolvedIP string
 	tlsStart   time.Time
 	readyAt    time.Time // connection (and TLS) ready: ttfb counts from here
+}
+
+// newRun applies the option defaults and bounds ctx by the spec's timeout.
+func newRun(ctx context.Context, spec *kapb.CheckSpec, opts Options) (*run, context.Context, context.CancelFunc) {
+	if opts.Guard == nil {
+		opts.Guard = NewGuard(nil)
+	}
+	if opts.Lookup == nil {
+		opts.Lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		}
+	}
+	if opts.Dial == nil {
+		opts.Dial = (&net.Dialer{}).DialContext
+	}
+	r := &run{opts: opts, start: time.Now()}
+	timeout := time.Duration(spec.GetTimeoutMs()) * time.Millisecond
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	return r, ctx, cancel
 }
 
 func ms(d time.Duration) *int32 {
@@ -135,37 +158,10 @@ func (r *run) dial(ctx context.Context, network, addr string) (net.Conn, error) 
 // HTTP runs one HTTP or KEYWORD check. It fills ok, status_code, error_class, error_detail, timings,
 // resolved_ip, tls_not_after_ms and tls_issuer; the caller fills the identity fields.
 func HTTP(ctx context.Context, spec *kapb.CheckSpec, opts Options) *kapb.CheckResult {
-	if opts.Guard == nil {
-		opts.Guard = NewGuard(nil)
-	}
-	if opts.Lookup == nil {
-		opts.Lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		}
-	}
-	if opts.Dial == nil {
-		opts.Dial = (&net.Dialer{}).DialContext
-	}
-	r := &run{opts: opts}
-	start := time.Now()
-	res := &kapb.CheckResult{}
-
-	timeout := time.Duration(spec.GetTimeoutMs()) * time.Millisecond
-	if timeout <= 0 {
-		timeout = defaultTimeout
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	r, ctx, cancel := newRun(ctx, spec, opts)
 	defer cancel()
-
-	fail := func(class, detail string) *kapb.CheckResult {
-		res.Ok = false
-		res.ErrorClass = class
-		res.ErrorDetail = Sanitize(detail, MaxErrorDetail)
-		if res.ErrorDetail == "" {
-			res.ErrorDetail = class
-		}
-		return r.finish(res, start)
-	}
+	res := &kapb.CheckResult{}
+	fail := func(class, detail string) *kapb.CheckResult { return r.fail(res, class, detail) }
 
 	req, err := newRequest(ctx, spec, opts)
 	if err != nil {
@@ -259,16 +255,26 @@ func HTTP(ctx context.Context, spec *kapb.CheckSpec, opts Options) *kapb.CheckRe
 	}
 
 	if limit := spec.GetMaxLatencyMs(); limit > 0 {
-		if took := time.Since(start).Milliseconds(); took > int64(limit) {
+		if took := time.Since(r.start).Milliseconds(); took > int64(limit) {
 			return fail(LatencyExceeded, fmt.Sprintf("responded in %d ms, over the %d ms limit", took, limit))
 		}
 	}
 
 	res.Ok = true
-	return r.finish(res, start)
+	return r.finish(res)
 }
 
-func (r *run) finish(res *kapb.CheckResult, start time.Time) *kapb.CheckResult {
+func (r *run) fail(res *kapb.CheckResult, class, detail string) *kapb.CheckResult {
+	res.Ok = false
+	res.ErrorClass = class
+	res.ErrorDetail = Sanitize(detail, MaxErrorDetail)
+	if res.ErrorDetail == "" {
+		res.ErrorDetail = class
+	}
+	return r.finish(res)
+}
+
+func (r *run) finish(res *kapb.CheckResult) *kapb.CheckResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.done = true
@@ -277,7 +283,7 @@ func (r *run) finish(res *kapb.CheckResult, start time.Time) *kapb.CheckResult {
 		ConnectMs: r.connectMs,
 		TlsMs:     r.tlsMs,
 		TtfbMs:    r.ttfbMs,
-		TotalMs:   ms(time.Since(start)),
+		TotalMs:   ms(time.Since(r.start)),
 	}
 	res.ResolvedIp = r.resolvedIP
 	return res
