@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/netip"
 	"slices"
@@ -18,7 +19,10 @@ import (
 )
 
 // Store is the evaluator's Postgres access (docs/DATABASE.md sections 5.2 and 5.3).
-type Store struct{ Pool *pgxpool.Pool }
+type Store struct {
+	Pool *pgxpool.Pool
+	Log  *slog.Logger // nil means slog.Default()
+}
 
 // StoredResult is a result to store. Late is true when it was received after its round's deadline.
 type StoredResult struct {
@@ -322,7 +326,7 @@ func (s *Store) Commit(ctx context.Context, b *Batch) (Committed, error) {
 	if err := writeStates(ctx, tx, b.Applied, closed, certs); err != nil {
 		return Committed{}, err
 	}
-	alerts, err := writeIncidents(ctx, tx, b.Applied, closed)
+	alerts, err := writeIncidents(ctx, tx, b.Applied, closed, newDeployLookup(s.Log))
 	if err != nil {
 		return Committed{}, err
 	}
@@ -676,7 +680,7 @@ func writeStates(ctx context.Context, tx pgx.Tx, applied []Applied, closed map[R
 // writeIncidents opens and resolves incidents for known monitors whose round closed here, in round
 // order, and queues their DOWN and RECOVERED alerts (D49). It returns the outbox rows written.
 // Incidents are rare, so these are single-row statements.
-func writeIncidents(ctx context.Context, tx pgx.Tx, applied []Applied, closed map[RoundKey]bool) (int, error) {
+func writeIncidents(ctx context.Context, tx pgx.Tx, applied []Applied, closed map[RoundKey]bool, deploys *deployLookup) (int, error) {
 	alerts := 0
 	for _, a := range applied {
 		if !a.Known || !closed[a.Round.Key] {
@@ -699,15 +703,24 @@ func writeIncidents(ctx context.Context, tx pgx.Tx, applied []Applied, closed ma
 			if a.Round.heartbeat() {
 				summary = DiagnoseHeartbeat(o.ErrorClass, at)
 			}
+			// Before the insert: the incident and its alerts need the finished summary.
+			deploy, since, err := deploys.find(ctx, tx, mon, o.FirstFailureAt)
+			if err != nil {
+				return 0, err
+			}
+			var deployID *string
+			if deploy != nil {
+				deployID, summary = &deploy.ID, withDeploy(summary, *deploy, since)
+			}
 			var id string
 			var opened, first time.Time
-			err := tx.QueryRow(ctx, `
-				INSERT INTO incidents (monitor_id, user_id, first_failure_at, error_class, failing_regions, summary)
-				SELECT $1::text::uuid, $2::text::uuid, least($3::timestamptz, now()), $4, $5, $6
+			err = tx.QueryRow(ctx, `
+				INSERT INTO incidents (monitor_id, user_id, first_failure_at, error_class, failing_regions, summary, suspected_deploy_id)
+				SELECT $1::text::uuid, $2::text::uuid, least($3::timestamptz, now()), $4, $5, $6, $7::text::uuid
 				-- Not for a monitor deleted while this round was in flight: its incidents are gone with it.
 				WHERE EXISTS (SELECT 1 FROM monitors WHERE id = $1::text::uuid AND deleted_at IS NULL)
 				ON CONFLICT (monitor_id) WHERE status <> 'RESOLVED' DO NOTHING
-				RETURNING id, opened_at, first_failure_at`, mon, a.Config.UserID, o.FirstFailureAt, nullText(o.ErrorClass), regions, summary).
+				RETURNING id, opened_at, first_failure_at`, mon, a.Config.UserID, o.FirstFailureAt, nullText(o.ErrorClass), regions, summary, deployID).
 				Scan(&id, &opened, &first)
 			if err != nil && err != pgx.ErrNoRows {
 				return 0, fmt.Errorf("commit: open incident: %w", err)
@@ -717,6 +730,11 @@ func writeIncidents(ctx context.Context, tx pgx.Tx, applied []Applied, closed ma
 				if _, err := tx.Exec(ctx, `INSERT INTO incident_events (incident_id, kind, data) VALUES ($1::text::uuid, 'OPENED', $2::jsonb)`,
 					id, string(data)); err != nil {
 					return 0, fmt.Errorf("commit: incident event: %w", err)
+				}
+				if deploy != nil {
+					if err := addDeployEvent(ctx, tx, id, *deploy); err != nil {
+						return 0, err
+					}
 				}
 				p := base
 				p.Event, p.IncidentID, p.ErrorClass = "DOWN", id, nullText(o.ErrorClass)

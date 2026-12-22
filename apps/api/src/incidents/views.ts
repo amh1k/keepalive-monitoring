@@ -9,7 +9,11 @@ export type IncidentAlert = {
   id: string; channelId: string; channelName: string; channelType: string;
   event: "DOWN" | "RECOVERED"; status: string; attempts: number; lastError: string | null; deliveredAt: string | null;
 };
-export type IncidentDetail = IncidentView & { timeline: TimelineEvent[]; alerts: IncidentAlert[] };
+/** The deploy named in the summary; null when there was none or it has been deleted since. */
+export type SuspectedDeploy = { id: string; service: string; version: string; deployedAt: string };
+export type IncidentDetail = IncidentView & {
+  timeline: TimelineEvent[]; alerts: IncidentAlert[]; suspectedDeploy: SuspectedDeploy | null;
+};
 
 export type IncidentRow = {
   id: string; monitor_id: string; monitor_name: string; status: IncidentView["status"];

@@ -1357,12 +1357,14 @@ ON CONFLICT (monitor_id) DO UPDATE SET verdict = EXCLUDED.verdict, ... ;
 -- tls_not_after and tls_issuer change together, and only when the round saw a certificate.
 
 -- 4. only when the failure threshold is crossed
-INSERT INTO incidents (monitor_id, user_id, first_failure_at, error_class, failing_regions, summary)
+INSERT INTO incidents (monitor_id, user_id, first_failure_at, error_class, failing_regions, summary, suspected_deploy_id)
 VALUES (...)
 ON CONFLICT (monitor_id) WHERE status <> 'RESOLVED' DO NOTHING      -- the partial unique index
 RETURNING id;
 
 INSERT INTO incident_events (incident_id, kind, data) VALUES ($1, 'OPENED', ...);
+-- With a suspected deploy: also one DEPLOY_DETECTED event. The lookup runs before the insert, in a
+-- savepoint with a 250 ms statement_timeout: if it fails, the incident opens without a deploy.
 
 -- 5. outbox (D49), only when the INSERT above returned a row (DOWN), and for each incident the
 --    resolve CTE returned (RECOVERED). summary = Diagnose(...) or RecoveredSummary(...);

@@ -91,6 +91,29 @@ describeDb("incidents", () => {
     expect(d.durationMs).toBe(Date.parse(d.resolvedAt) - Date.parse(d.openedAt));
   });
 
+  it("detail names the suspected deploy until it is deleted", async () => {
+    const s = await signUp(t.app, "inc-dep");
+    const other = await signUp(t.app, "inc-dep");
+    const { incidentId } = await seedIncident(s.id);
+    const url = `/api/v2/incidents/${incidentId}`;
+    const detail = async () => (await s.c.get(url).set("Cookie", s.cookie)).body.incident;
+    expect((await detail()).suspectedDeploy).toBeNull();
+
+    const at = "2026-12-22T10:00:00.000Z";
+    const deployId = (await ownerDb().query(
+      `INSERT INTO deploys (user_id, service, version, deployed_at) VALUES ($1, 'api', '1.4.2', $2) RETURNING id`,
+      [s.id, at])).rows[0].id;
+    const summary = "All regions get 5xx api 1.4.2 was deployed 3 minutes before the first failure and may be related.";
+    await ownerDb().query("UPDATE incidents SET suspected_deploy_id = $2, summary = $3 WHERE id = $1", [incidentId, deployId, summary]);
+    expect(await detail()).toMatchObject({
+      summary, suspectedDeploy: { id: deployId, service: "api", version: "1.4.2", deployedAt: at },
+    });
+    expect((await other.c.get(url).set("Cookie", other.cookie)).status).toBe(404);
+
+    await ownerDb().query("DELETE FROM deploys WHERE id = $1", [deployId]);
+    expect(await detail()).toMatchObject({ summary, suspectedDeploy: null });
+  });
+
   it("acknowledge sets the columns and the event", async () => {
     const s = await signUp(t.app, "inc");
     const { incidentId } = await seedIncident(s.id);

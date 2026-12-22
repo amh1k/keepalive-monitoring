@@ -43,7 +43,7 @@ const timelineEvent = (e: EventRow): TimelineEvent => ({
 export async function getIncident(deps: Deps, userId: string, id: string): Promise<IncidentDetail> {
   const row = await loadOne(deps, id, userId);
   if (!row) throw notFound();
-  const [events, alerts] = await Promise.all([
+  const [events, alerts, deploys] = await Promise.all([
     deps.prisma.$queryRaw<EventRow[]>`
       SELECT id, at, kind::text AS kind, actor_user_id, data FROM incident_events
       WHERE incident_id = ${id}::uuid ORDER BY at, id`,
@@ -53,7 +53,12 @@ export async function getIncident(deps: Deps, userId: string, id: string): Promi
       FROM outbox o JOIN notification_channels c ON c.id = o.channel_id
       WHERE o.incident_id = ${id}::uuid AND o.user_id = ${userId}::uuid
       ORDER BY o.created_at, o.id`,
+    deps.prisma.$queryRaw<{ id: string; service: string; version: string; deployed_at: Date }[]>`
+      SELECT d.id, d.service, d.version, d.deployed_at
+      FROM incidents i JOIN deploys d ON d.id = i.suspected_deploy_id AND d.user_id = i.user_id
+      WHERE i.id = ${id}::uuid AND i.user_id = ${userId}::uuid`,
   ]);
+  const deploy = deploys[0];
   return {
     ...incidentView(row),
     timeline: events.map(timelineEvent),
@@ -62,6 +67,9 @@ export async function getIncident(deps: Deps, userId: string, id: string): Promi
       status: a.status, attempts: a.attempts, lastError: a.last_error,
       deliveredAt: (a.delivered_at as Date | null)?.toISOString() ?? null,
     }) as IncidentAlert),
+    suspectedDeploy: deploy
+      ? { id: deploy.id, service: deploy.service, version: deploy.version, deployedAt: deploy.deployed_at.toISOString() }
+      : null,
   };
 }
 
