@@ -25,6 +25,11 @@ func main() {
 		log.Error("config", "err", err)
 		os.Exit(1)
 	}
+	detection, err := evaluator.ParseDetection(os.Getenv("KA_DETECTION"))
+	if err != nil {
+		log.Error("KA_DETECTION", "err", err)
+		os.Exit(1)
+	}
 	dbURL := os.Getenv("DATABASE_URL")
 	ctx, stop := svc.SignalContext()
 	defer stop()
@@ -64,7 +69,8 @@ func main() {
 
 	stream := &evaluator.Consumer{RDB: streamRDB, Stream: pipeline.ResultsStream, Group: pipeline.EvaluatorsGroup,
 		Name: evaluator.ConsumerName(), Dead: pipeline.DeadLetterStream}
-	s := evaluator.NewService(evaluator.Config{Metrics: metrics}, &evaluator.Store{Pool: pool, Log: log}, stream, rdb, log)
+	cfg := evaluator.Config{Metrics: metrics, Detection: detection, Stopping: func() bool { return ctx.Err() != nil }}
+	s := evaluator.NewService(cfg, &evaluator.Store{Pool: pool, Log: log}, stream, rdb, log)
 	elector := leader.New(dbURL, leader.EvaluatorLockKey, leader.Options{Logger: log})
 	// Every replica reports the stream gauges, so a dead or stuck leader's lag still shows (D41).
 	err = errors.Join(

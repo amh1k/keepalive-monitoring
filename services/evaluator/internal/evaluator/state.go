@@ -12,6 +12,15 @@ type MonitorConfig struct {
 	Name, Target                        string // for alert payloads; Target is "" for HEARTBEAT
 	TLSWarnDays                         int
 	IsDemo                              bool
+	Type                                string // the database's monitor_type
+	Paused                              bool
+	IntervalS                           int
+	MaySleep                            bool
+}
+
+// watchesLatency reports whether the monitor's checks have a speed worth comparing.
+func (c MonitorConfig) watchesLatency() bool {
+	return !c.Paused && (c.Type == "HTTP" || c.Type == "KEYWORD")
 }
 
 // RegionChip is the latest eligible vote of one region.

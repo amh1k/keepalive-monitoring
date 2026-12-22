@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -29,6 +30,9 @@ type Config struct {
 	AccuracyEvery time.Duration // how often demo runs are measured, default 1 min
 	MaxDeliveries int64         // an entry delivered more often goes to the dead letter, default 5
 	Events        string        // monitor events channel, default pipeline.MonitorEvents
+	Detection     DetectionMode // default off
+	ModelsEvery   time.Duration // how often changed latency models are saved, default 1 min
+	Stopping      func() bool   // whether the process is stopping, not just losing the lead; nil = no
 	Metrics       *Metrics      // nil = no metrics
 	Now           func() time.Time
 }
@@ -37,6 +41,9 @@ const (
 	commitAttempts = 3 // D18: failed attempts of a whole batch before one transaction per entry
 	backoffMin     = 100 * time.Millisecond
 	backoffMax     = 5 * time.Second
+
+	saveTimeout = 5 * time.Second // also for loading the models
+	stopTimeout = 2 * time.Second // the last save; the next leader waits for it
 )
 
 // Service is the evaluator leader's work: read the stream strictly in order, commit each batch,
@@ -55,6 +62,10 @@ type Service struct {
 	asm    *Assembler
 	states map[string]MonitorState
 	warned warnedCerts
+	// Latency models by monitor; nil while they aren't loaded or detection is off. No other
+	// goroutine may touch them (D106).
+	latency   map[string]*latencyState
+	modelsDue time.Time
 }
 
 // NewService returns a Service; call Lead while holding the evaluator lock.
@@ -70,6 +81,12 @@ func NewService(cfg Config, store *Store, stream Stream, rdb redis.UniversalClie
 	}
 	if cfg.AccuracyEvery <= 0 {
 		cfg.AccuracyEvery = time.Minute
+	}
+	if cfg.Detection == "" {
+		cfg.Detection = DetectionOff
+	}
+	if cfg.ModelsEvery <= 0 {
+		cfg.ModelsEvery = time.Minute
 	}
 	if cfg.MaxDeliveries <= 0 {
 		cfg.MaxDeliveries = 5
@@ -122,7 +139,7 @@ func retry[T any](ctx context.Context, log *slog.Logger, what string, f func(con
 
 // Lead runs until ctx is done.
 func (s *Service) Lead(ctx context.Context) {
-	s.log.Info("evaluator leading")
+	s.log.Info("evaluator leading", "detection", string(s.cfg.Detection))
 	defer s.log.Info("evaluator stepped down")
 	if _, ok := retry(ctx, s.log, "create group", func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, s.stream.EnsureGroup(ctx)
@@ -132,6 +149,9 @@ func (s *Service) Lead(ctx context.Context) {
 	if !s.rebuild(ctx, 0) {
 		return
 	}
+	defer s.endModels()
+	s.latency, s.modelsDue = nil, time.Time{}
+	s.tickModels(ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	wg.Go(func() { s.watchEvents(ctx) })
@@ -159,6 +179,7 @@ func (s *Service) Lead(ctx context.Context) {
 			}
 			recheck = false
 		}
+		s.tickModels(ctx)
 		msgs, err := s.stream.Read(ctx, s.cfg.BatchSize, s.cfg.Block)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -610,17 +631,142 @@ func (s *Service) attempt(ctx context.Context, items []item) (*Batch, Committed,
 		}
 		b.Applied = append(b.Applied, a)
 	}
+	if s.latency != nil {
+		b.Detection = newDetection(s.cfg.Detection, b.Results, s.latency, s.monitorConfig)
+	}
 	if b.empty() {
 		return b, Committed{}, nil
 	}
 	c, err := s.store.Commit(ctx, b)
+	if err == nil && b.Detection != nil {
+		b.Detection.keep(s.latency)
+	}
 	return b, c, err
+}
+
+// logDetection writes one line per candidate and per confirmed slowdown: what background mode is for.
+func (s *Service) logDetection(d *detection) {
+	if d == nil {
+		return
+	}
+	s.cfg.Metrics.Detected(d)
+	line := func(msg, mon string, c Candidate, more ...any) {
+		s.log.Info(msg, append([]any{"monitor_id", mon, "region", c.Region, "since_ms", c.ChangepointMs,
+			"detected_ms", c.DetectedMs, "before_ms", c.BeforeMs, "after_ms", c.AfterMs, "run", c.Run}, more...)...)
+	}
+	for _, c := range d.found {
+		line("slowdown candidate", c.MonitorID, c.Candidate, "same_hour_ok", c.Kept)
+	}
+	for _, c := range d.confirmed {
+		line("slowdown confirmed", c.MonitorID, c.Candidate, "cities", c.Cities)
+	}
+}
+
+// tickModels runs between two batches. Once a minute it forgets the models nobody needs and saves the
+// changed ones. While they aren't loaded it tries that instead, and until it works nothing is observed:
+// new models would overwrite the saved ones.
+func (s *Service) tickModels(ctx context.Context) {
+	if s.cfg.Detection == DetectionOff || time.Now().Before(s.modelsDue) {
+		return
+	}
+	if s.latency == nil {
+		s.loadModels(ctx)
+	} else {
+		s.dropModels()
+		s.saveModels(ctx, saveTimeout)
+	}
+	s.countModels()
+	s.modelsDue = time.Now().Add(s.cfg.ModelsEvery)
+}
+
+func (s *Service) loadModels(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, saveTimeout)
+	defer cancel()
+	saved, err := s.store.LoadModels(ctx)
+	if err != nil {
+		s.log.Warn("load latency models, trying again later", "err", err)
+		return
+	}
+	s.latency = make(map[string]*latencyState, len(saved))
+	for id, ms := range saved {
+		s.latency[id] = &latencyState{models: ms, cold: coldWatch{}}
+	}
+}
+
+// dropModels forgets monitors that were deleted or paused, or whose type has no latency. One that is
+// resumed starts to learn again.
+func (s *Service) dropModels() {
+	for id := range s.latency {
+		if cfg, ok := s.monitorConfig(id); !ok || !cfg.watchesLatency() {
+			delete(s.latency, id)
+		}
+	}
+}
+
+func (s *Service) saveModels(ctx context.Context, timeout time.Duration) {
+	rows, err := encodeChanged(s.latency)
+	if err != nil {
+		s.log.Warn("encode latency models", "err", err)
+	}
+	if len(rows.ids) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := s.store.SaveModels(ctx, rows); err != nil {
+		s.log.Warn("save latency models, trying again later", "err", err, "monitors", len(rows.ids))
+		return
+	}
+	for _, id := range rows.ids {
+		s.latency[id].changed = false
+	}
+}
+
+// encodeChanged returns the changed models as rows. One that can't be encoded is left out and named
+// in the error.
+func encodeChanged(states map[string]*latencyState) (rows modelRows, err error) {
+	for id, st := range states {
+		if !st.changed {
+			continue
+		}
+		ewma, cusum, encErr := encodeModels(st.models)
+		if encErr != nil {
+			err = errors.Join(err, fmt.Errorf("monitor %s: %w", id, encErr))
+			continue
+		}
+		rows.ids = append(rows.ids, id)
+		rows.ewma, rows.cusum = append(rows.ewma, string(ewma)), append(rows.cusum, string(cusum))
+	}
+	return rows, err
+}
+
+func (s *Service) countModels() {
+	n := 0
+	for _, st := range s.latency {
+		n += len(st.models)
+	}
+	s.cfg.Metrics.DetectionModels(n)
+}
+
+// endModels ends this lead's models. They are saved when the process stops, because the lock is still
+// held until Lead returns; after losing the lead the row belongs to the next leader.
+func (s *Service) endModels() {
+	if s.cfg.Detection == DetectionOff {
+		return
+	}
+	if s.latency != nil && s.cfg.Stopping != nil && s.cfg.Stopping() {
+		s.dropModels()
+		s.saveModels(context.Background(), stopTimeout)
+	}
+	s.latency = nil
+	s.countModels()
 }
 
 // afterCommit records the committed batch, logs verdict changes, then acknowledges and publishes.
 func (s *Service) afterCommit(ctx context.Context, items []item, b *Batch, c Committed) {
 	s.warned.add(c.Warned, b.Now)
 	s.cfg.Metrics.Committed(s.cfg.Now(), len(b.Results), b.Applied)
+	s.logDetection(b.Detection)
 	newest := map[string]string{} // monitor → traceparent of its newest entry in the batch
 	for _, it := range items {
 		if it.entry.Source != kapb.ResultEntry_SOURCE_WATERMARK {
@@ -715,7 +861,8 @@ func (s *Service) publish(ctx context.Context, fresh []StoredResult) {
 			}
 		}
 		for _, sr := range rs {
-			lu.Results = append(lu.Results, &kapb.LiveResult{Result: sr.Entry.Result, Late: sr.Late})
+			lu.Results = append(lu.Results, &kapb.LiveResult{Result: sr.Entry.Result, Late: sr.Late,
+				IsAnomaly: sr.IsAnomaly, IsColdStart: sr.IsColdStart})
 		}
 		b, err := kapb.MarshalJSON(lu)
 		if err != nil {

@@ -26,8 +26,10 @@ type Store struct {
 
 // StoredResult is a result to store. Late is true when it was received after its round's deadline.
 type StoredResult struct {
-	Entry Entry
-	Late  bool
+	Entry       Entry
+	Late        bool
+	IsAnomaly   bool // unusually slow; set before the insert, only when detection is on
+	IsColdStart bool // set by Commit, on fresh results only
 }
 
 // Applied is a decided round taken from the Assembler. The round is always closed; for Known
@@ -49,6 +51,8 @@ type Batch struct {
 
 	Now    time.Time   // decides which certificate warnings are due
 	Warned warnedCerts // warnings queued lately; read only
+
+	Detection *detection // nil when detection is off
 }
 
 func (b *Batch) empty() bool {
@@ -56,13 +60,13 @@ func (b *Batch) empty() bool {
 }
 
 const monitorColumns = `id, user_id, failure_threshold, recovery_threshold, name, COALESCE(target, ''),
-	tls_warn_days, is_demo`
+	tls_warn_days, is_demo, type::text, paused_at IS NOT NULL, interval_s, may_sleep`
 
 func scanConfig(row pgx.Row) (string, MonitorConfig, error) {
 	var id string
 	var c MonitorConfig
 	var fail, rec, warn int16
-	err := row.Scan(&id, &c.UserID, &fail, &rec, &c.Name, &c.Target, &warn, &c.IsDemo)
+	err := row.Scan(&id, &c.UserID, &fail, &rec, &c.Name, &c.Target, &warn, &c.IsDemo, &c.Type, &c.Paused, &c.IntervalS, &c.MaySleep)
 	c.TLSWarnDays = int(warn)
 	c.FailureThreshold, c.RecoveryThreshold = int(fail), int(rec)
 	return id, c, err
@@ -292,6 +296,8 @@ type Committed struct {
 	Fresh  []StoredResult
 	Alerts int // outbox rows written by this commit, certificate warnings included
 	Warned []certWarning
+
+	Regressions []slowdown // inserted by this commit; empty in shadow
 }
 
 // Commit writes the batch in one transaction (DATABASE.md 5.2 with D4) and returns the results that
@@ -334,6 +340,13 @@ func (s *Store) Commit(ctx context.Context, b *Batch) (Committed, error) {
 	if err != nil {
 		return Committed{}, err
 	}
+	var regressions []slowdown
+	if b.Detection != nil {
+		if regressions, err = b.Detection.commit(ctx, tx, fresh, s.Log); err != nil {
+			return Committed{}, err
+		}
+		// The notice for these rows belongs here, in the same transaction (REGRESSION, M5 Task 24).
+	}
 	// Last, so that the API's next ping waits as short as possible for these rows.
 	if err := confirmPings(ctx, tx, b.Results); err != nil {
 		return Committed{}, err
@@ -341,7 +354,7 @@ func (s *Store) Commit(ctx context.Context, b *Batch) (Committed, error) {
 	if err := tx.Commit(ctx); err != nil {
 		return Committed{}, fmt.Errorf("commit: %w", err)
 	}
-	return Committed{Fresh: fresh, Alerts: alerts + notices, Warned: warned}, nil
+	return Committed{Fresh: fresh, Alerts: alerts + notices, Warned: warned, Regressions: regressions}, nil
 }
 
 // confirmPings records the newest cron job ping of each monitor in the batch as processed. That
@@ -390,6 +403,7 @@ func insertResults(ctx context.Context, tx pgx.Tx, results []StoredResult) ([]St
 		probeVersion, class       = make([]*string, 0, n), make([]*string, 0, n)
 		detail, ip                = make([]*string, 0, n), make([]*string, 0, n)
 		ok, late, unhealthy       = make([]bool, 0, n), make([]bool, 0, n), make([]bool, 0, n)
+		anomaly                   = make([]bool, 0, n)
 		status                    = make([]*int16, 0, n)
 		dns, conn, tls, ttfb, tot = make([]*int32, 0, n), make([]*int32, 0, n), make([]*int32, 0, n), make([]*int32, 0, n), make([]*int32, 0, n)
 		tlsNotAfter               = make([]*time.Time, 0, n)
@@ -443,24 +457,26 @@ func insertResults(ctx context.Context, tx pgx.Tx, results []StoredResult) ([]St
 		tlsNotAfter = append(tlsNotAfter, na)
 		late = append(late, sr.Late)
 		unhealthy = append(unhealthy, e.Unhealthy)
+		anomaly = append(anomaly, sr.IsAnomaly)
 	}
 	rows, err := tx.Query(ctx, `
 		INSERT INTO check_results (scheduled_at, monitor_id, region, source, probe_id, probe_version, started_at,
 		                           received_at, ok, status_code, error_class, error_detail, dns_ms, connect_ms, tls_ms,
-		                           ttfb_ms, total_ms, resolved_ip, tls_not_after, late, probe_unhealthy)
+		                           ttfb_ms, total_ms, resolved_ip, tls_not_after, late, probe_unhealthy, is_anomaly)
 		SELECT u.scheduled_at, u.monitor_id, u.region, u.source::result_source, u.probe_id, u.probe_version, u.started_at,
 		       u.received_at, u.ok, u.status_code, u.error_class, u.error_detail, u.dns_ms, u.connect_ms, u.tls_ms,
-		       u.ttfb_ms, u.total_ms, u.resolved_ip::inet, u.tls_not_after, u.late, u.probe_unhealthy
+		       u.ttfb_ms, u.total_ms, u.resolved_ip::inet, u.tls_not_after, u.late, u.probe_unhealthy, u.is_anomaly
 		FROM unnest($1::timestamptz[], $2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[],
 		            $8::timestamptz[], $9::bool[], $10::int2[], $11::text[], $12::text[], $13::int4[], $14::int4[],
-		            $15::int4[], $16::int4[], $17::int4[], $18::text[], $19::timestamptz[], $20::bool[], $21::bool[])
+		            $15::int4[], $16::int4[], $17::int4[], $18::text[], $19::timestamptz[], $20::bool[], $21::bool[],
+		            $22::bool[])
 		  AS u(scheduled_at, monitor_id, region, source, probe_id, probe_version, started_at, received_at, ok,
 		       status_code, error_class, error_detail, dns_ms, connect_ms, tls_ms, ttfb_ms, total_ms, resolved_ip,
-		       tls_not_after, late, probe_unhealthy)
+		       tls_not_after, late, probe_unhealthy, is_anomaly)
 		ON CONFLICT (monitor_id, scheduled_at, region) DO NOTHING
 		RETURNING monitor_id, scheduled_at, region`,
 		sched, mon, region, source, probeID, probeVersion, started, received, ok, status, class, detail,
-		dns, conn, tls, ttfb, tot, ip, tlsNotAfter, late, unhealthy)
+		dns, conn, tls, ttfb, tot, ip, tlsNotAfter, late, unhealthy, anomaly)
 	if err != nil {
 		return nil, fmt.Errorf("commit: insert results: %w", err)
 	}
@@ -792,4 +808,136 @@ func writeIncidents(ctx context.Context, tx pgx.Tx, applied []Applied, closed ma
 		}
 	}
 	return alerts, nil
+}
+
+// LoadModels returns the saved latency models of every monitor they still apply to.
+func (s *Store) LoadModels(ctx context.Context) (map[string]Models, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT s.monitor_id, s.ewma, s.cusum
+		FROM monitor_state s JOIN monitors m ON m.id = s.monitor_id
+		WHERE s.models_saved_at IS NOT NULL AND m.deleted_at IS NULL AND m.paused_at IS NULL AND m.type IN ('HTTP', 'KEYWORD')`)
+	if err != nil {
+		return nil, fmt.Errorf("load models: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]Models{}
+	for rows.Next() {
+		var id string
+		var ewma, cusum []byte
+		if err := rows.Scan(&id, &ewma, &cusum); err != nil {
+			return nil, fmt.Errorf("load models: %w", err)
+		}
+		if ms := decodeModels(ewma, cusum); len(ms) > 0 {
+			out[id] = ms
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load models: %w", err)
+	}
+	return out, nil
+}
+
+// modelRows are encoded models, one per monitor.
+type modelRows struct{ ids, ewma, cusum []string }
+
+// SaveModels writes models in one statement. Each city's model carries the hash of its target, so one
+// saved just after the target was edited starts again when it is loaded.
+func (s *Store) SaveModels(ctx context.Context, m modelRows) error {
+	_, err := s.Pool.Exec(ctx, `
+		UPDATE monitor_state s SET ewma = u.ewma::jsonb, cusum = u.cusum::jsonb, models_saved_at = now()
+		FROM unnest($1::uuid[], $2::text[], $3::text[]) AS u(monitor_id, ewma, cusum)
+		JOIN monitors m ON m.id = u.monitor_id AND m.deleted_at IS NULL
+		WHERE s.monitor_id = u.monitor_id`, m.ids, m.ewma, m.cusum)
+	if err != nil {
+		return fmt.Errorf("save models: %w", err)
+	}
+	return nil
+}
+
+// sameHourMedians returns the city's median latency in the same UTC hour on each of the 7 days before
+// atMs that has data.
+func sameHourMedians(ctx context.Context, tx pgx.Tx, monitorID, region string, atMs int64) ([]float64, error) {
+	hour := time.UnixMilli(atMs).UTC().Truncate(time.Hour)
+	buckets := make([]time.Time, 7)
+	for i := range buckets {
+		buckets[i] = hour.AddDate(0, 0, -(i + 1))
+	}
+	var out []float64
+	// Not as a cached statement: one that failed stays invalid in pgx until the transaction ends.
+	err := tx.QueryRow(ctx, `
+		SELECT array_agg(approx_percentile(0.5, latency)) FILTER (WHERE latency IS NOT NULL)
+		FROM latency_1h
+		WHERE monitor_id = $1::uuid AND region = $2::text AND bucket = ANY ($3::timestamptz[])`,
+		pgx.QueryExecModeExec, monitorID, region, buckets).Scan(&out)
+	if err != nil {
+		return nil, fmt.Errorf("same-hour medians: %w", err)
+	}
+	return out, nil
+}
+
+// insertRegressions stores confirmed slowdowns and returns the ones that were new. The owner is read
+// here and not from the config: a guest's monitor can move to a member at any time.
+func insertRegressions(ctx context.Context, tx pgx.Tx, found []slowdown) ([]slowdown, error) {
+	if len(found) == 0 {
+		return nil, nil
+	}
+	n := len(found)
+	mon, region := make([]string, n), make([]string, n)
+	changed, detected := make([]time.Time, n), make([]time.Time, n)
+	before, after := make([]int32, n), make([]int32, n)
+	byKey := make(map[resultKey]slowdown, n)
+	for i, f := range found {
+		mon[i], region[i] = f.MonitorID, f.Region
+		changed[i], detected[i] = time.UnixMilli(f.ChangepointMs), time.UnixMilli(f.DetectedMs)
+		before[i], after[i] = f.BeforeMs, f.AfterMs
+		byKey[resultKey{RoundKey{f.MonitorID, f.ChangepointMs}, f.Region}] = f
+	}
+	rows, err := tx.Query(ctx, `
+		INSERT INTO regressions (monitor_id, user_id, region, changepoint_at, detected_at, before_ms, after_ms)
+		SELECT m.id, m.user_id, u.region, u.changepoint_at, u.detected_at, u.before_ms, u.after_ms
+		FROM unnest($1::uuid[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::int4[], $6::int4[])
+		  AS u(monitor_id, region, changepoint_at, detected_at, before_ms, after_ms)
+		JOIN monitors m ON m.id = u.monitor_id AND m.deleted_at IS NULL
+		ON CONFLICT (monitor_id, region, changepoint_at) DO NOTHING
+		RETURNING monitor_id, region, changepoint_at`, mon, region, changed, detected, before, after)
+	if err != nil {
+		return nil, fmt.Errorf("commit: insert regressions: %w", err)
+	}
+	defer rows.Close()
+	var out []slowdown
+	for rows.Next() {
+		var k resultKey
+		var at time.Time
+		if err := rows.Scan(&k.MonitorID, &k.Region, &at); err != nil {
+			return nil, fmt.Errorf("commit: insert regressions: %w", err)
+		}
+		k.ScheduledAtMs = at.UnixMilli()
+		out = append(out, byKey[k])
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("commit: insert regressions: %w", err)
+	}
+	return out, nil
+}
+
+// markColdStarts sets is_cold_start on rows of this batch or an earlier one. The time limit keeps a
+// long backlog from rewriting compressed chunks.
+func markColdStarts(ctx context.Context, tx pgx.Tx, keys []resultKey) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	n := len(keys)
+	mon, sched, region := make([]string, n), make([]time.Time, n), make([]string, n)
+	for i, k := range keys {
+		mon[i], sched[i], region[i] = k.MonitorID, time.UnixMilli(k.ScheduledAtMs), k.Region
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE check_results c SET is_cold_start = true
+		FROM unnest($1::uuid[], $2::timestamptz[], $3::text[]) AS u(monitor_id, scheduled_at, region)
+		WHERE c.monitor_id = u.monitor_id AND c.scheduled_at = u.scheduled_at AND c.region = u.region
+		  AND c.scheduled_at > now() - INTERVAL '2 days'`, mon, sched, region)
+	if err != nil {
+		return fmt.Errorf("commit: mark cold starts: %w", err)
+	}
+	return nil
 }

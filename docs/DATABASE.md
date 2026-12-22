@@ -794,8 +794,8 @@ CREATE TABLE monitor_state (
   region_status    jsonb       NOT NULL DEFAULT '{}',    -- {"fra": {"ok": true, "ms": 182}, ...}; {} for cron jobs
   tls_not_after    timestamptz,
   tls_issuer       text,
-  ewma             jsonb       NOT NULL DEFAULT '{}',    -- per region: mean, var, n
-  cusum            jsonb       NOT NULL DEFAULT '{}',    -- per region: mu, sigma, S
+  ewma             jsonb       NOT NULL DEFAULT '{}',    -- per region: mean, variance and count of ln(total_ms)
+  cusum            jsonb       NOT NULL DEFAULT '{}',    -- per region: baseline, sum, last values, hash of the target
   models_saved_at  timestamptz,
   updated_at       timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT monitor_state_counters CHECK (consecutive_down = 0 OR consecutive_up = 0)
@@ -957,7 +957,8 @@ SELECT add_retention_policy('uptime_1h',  drop_after => INTERVAL '1 year');
 - **No `round_id` column.** A round *is* `(monitor_id, scheduled_at)`, so storing `monitorId:scheduledAtMs` as text (~50 bytes) on every row would only repeat the key. Stream entries can still carry it as a string.
 - **Heartbeats use the same tables.** A ping becomes a `check_results` row with `region = 'hb'` and `source = 'HEARTBEAT_PING'` (or `HEARTBEAT_MISSED` with `ok = false`), plus a one-vote round. Uptime bars, incidents and charts then work for heartbeats with no special cases.
 - `PROBE_UNAVAILABLE` results are stored (`ok = false`, `error_class = 'PROBE_UNAVAILABLE'`) for the under-the-hood page, but they never count as votes, and the latency roll-ups only read `source = 'PROBE'`.
-- **When flags are set:** `late` and `probe_unhealthy` come from the stream entry. `is_anomaly` is set at insert time: the evaluator scores the latency in memory before inserting. `is_cold_start` needs the *next* check, so it's set by a later `UPDATE` (always on a recent, uncompressed chunk).
+- **When flags are set:** `late` and `probe_unhealthy` come from the stream entry. `is_anomaly` is set at insert time: the evaluator scores the latency in memory before inserting. A check that waited to be a possible cold start is judged one check later, so it is never marked slow. `is_cold_start` is set by an `UPDATE` when another city or the next check was normal, only on rows of the last 2 days. Both are written only with `KA_DETECTION=on`.
+- **Latency models:** the evaluator's leader keeps them in memory and saves the changed ones once a minute and when it stops (`shadow` and `on`). They learn only from results that their own commit inserted: `PROBE`, ok, on time, from a healthy probe, for HTTP and keyword monitors that aren't paused. After a failover, the checks since the last save are missing from them.
 - **Uptime % = (up + degraded) / (up + degraded + down).** `UNKNOWN` rounds (not enough votes) are left out instead of counted as downtime. Whether `DEGRADED` counts as up is open question Q3.
 - `uptime_1h` has real-time aggregation on (`materialized_only = false`), so status pages include the current hour. The latency roll-ups don't need it: the live chart reads raw rows for the last few minutes.
 - The TimescaleDB 2.18+ names for these functions are `add_columnstore_policy` and `timescaledb.enable_columnstore` / `segmentby` / `orderby`. The classic `compress` names above still work and are what the image currently accepts without warnings about removed features. Switch when the deprecation becomes a removal.
@@ -1051,6 +1052,7 @@ CREATE INDEX system_events_at_idx ON system_events (at DESC);
 
 **Notes**
 - **Two writers, separate columns:** the evaluator opens and resolves incidents; the API only acknowledges them. Column grants (section 4.8) enforce that, and both writes are conditional: acknowledging uses `WHERE status = 'OPEN'`, resolving uses `WHERE status IN ('OPEN', 'ACKNOWLEDGED')`. An acknowledgement racing a resolution therefore can't corrupt the state, and an acknowledged incident still resolves.
+- **`regressions`** has one row per city of a confirmed slowdown, written in the batch's transaction and only with `KA_DETECTION=on`. `changepoint_at` and `detected_at` are scheduled times of checks. The owner is read from `monitors` at insert.
 - **Same-owner links everywhere:** the monitor, the group and the suspected deploy of an incident must all belong to the incident's `user_id`, enforced by composite foreign keys, as for regressions and outbox rows.
 - `incidents.user_id` duplicates `monitors.user_id` on purpose. The composite foreign key keeps it correct, and it makes "my open incidents" a single index lookup.
 - `incident_events.data` holds kind-specific details: the region set for `REGIONS_CHANGED`, the channel and HTTP status for `ALERT_DELIVERED`, `{body}` for a public `STATUS_UPDATE` shown on status pages.
