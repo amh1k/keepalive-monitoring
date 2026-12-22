@@ -4,7 +4,7 @@ import { requireUser } from "../auth/middleware.js";
 import { getPolicies, putPolicies } from "../channels/service.js";
 import { putPoliciesSchema } from "../channels/schemas.js";
 import { HttpError } from "../lib/errors.js";
-import { checksQuery, createMonitorSchema, idParam, latencyQuery, roundsQuery, updateMonitorSchema } from "./schemas.js";
+import { checksQuery, createMonitorSchema, historyQuery, idParam, latencyQuery, roundsQuery, updateMonitorSchema } from "./schemas.js";
 import * as svc from "./service.js";
 
 export function monitorsRouter(deps: Deps): Router {
@@ -22,6 +22,11 @@ export function monitorsRouter(deps: Deps): Router {
   r.post("/", async (req, res) => {
     const input = createMonitorSchema.parse(req.body ?? {});
     res.status(201).json({ monitor: await svc.createMonitor(deps, req.user!, input) });
+  });
+  // Before "/:id", which would take "history" for an id.
+  r.get("/history", async (req, res) => {
+    const { rounds } = historyQuery.parse(req.query);
+    res.json({ history: await svc.history(deps, req.user!.id, rounds) });
   });
   r.get("/:id", async (req, res) => {
     res.json({ monitor: await svc.getMonitor(deps, req.user!.id, id(req.params)) });

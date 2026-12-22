@@ -289,6 +289,32 @@ export async function listRounds(deps: Deps, userId: string, id: string, limit: 
   }));
 }
 
+export type HistoryRound = { scheduledAt: Date; verdict: string; regions: Record<string, boolean> };
+
+/**
+ * The newest closed rounds of every monitor the user has, oldest first, with each region's answer.
+ * One call for the whole dashboard. Two days back at most, so it reads three daily chunks.
+ */
+export async function history(deps: Deps, userId: string, rounds: number): Promise<Record<string, HistoryRound[]>> {
+  const rows = await deps.prisma.$queryRaw<{ id: string; scheduled_at: Date; verdict: string; regions: Record<string, boolean> | null }[]>`
+    SELECT m.id, r.scheduled_at, r.verdict::text AS verdict, c.regions
+    FROM monitors m
+    CROSS JOIN LATERAL (
+      SELECT scheduled_at, verdict FROM rounds
+      WHERE monitor_id = m.id AND closed_at IS NOT NULL AND scheduled_at > now() - interval '2 days'
+      ORDER BY scheduled_at DESC LIMIT ${rounds}
+    ) r
+    LEFT JOIN LATERAL (
+      SELECT jsonb_object_agg(region, ok) AS regions FROM check_results
+      WHERE monitor_id = m.id AND scheduled_at = r.scheduled_at
+    ) c ON true
+    WHERE m.user_id = ${userId}::uuid AND m.deleted_at IS NULL
+    ORDER BY m.id, r.scheduled_at`;
+  const out: Record<string, HistoryRound[]> = {};
+  for (const r of rows) (out[r.id] ??= []).push({ scheduledAt: r.scheduled_at, verdict: r.verdict, regions: r.regions ?? {} });
+  return out;
+}
+
 /** DATABASE 5.6, latency chart; the window is `hours` instead of a fixed 24. */
 export async function latency(deps: Deps, userId: string, id: string, hours: number) {
   await assertOwned(deps, userId, id);
@@ -304,12 +330,12 @@ export async function latency(deps: Deps, userId: string, id: string, hours: num
 export async function checks(deps: Deps, userId: string, id: string, minutes: number) {
   await assertOwned(deps, userId, id);
   const rows = await deps.prisma.$queryRaw<Record<string, unknown>[]>`
-    SELECT scheduled_at, region, ok, dns_ms, connect_ms, tls_ms, ttfb_ms, total_ms, is_anomaly, is_cold_start
+    SELECT scheduled_at, region, ok, error_class, dns_ms, connect_ms, tls_ms, ttfb_ms, total_ms, is_anomaly, is_cold_start
     FROM check_results
     WHERE monitor_id = ${id}::uuid AND scheduled_at > now() - make_interval(mins => ${minutes}::int)
     ORDER BY scheduled_at, region`;
   return rows.map((r) => ({
-    scheduledAt: r.scheduled_at, region: r.region, ok: r.ok, dnsMs: r.dns_ms, connectMs: r.connect_ms,
+    scheduledAt: r.scheduled_at, region: r.region, ok: r.ok, errorClass: r.error_class, dnsMs: r.dns_ms, connectMs: r.connect_ms,
     tlsMs: r.tls_ms, ttfbMs: r.ttfb_ms, totalMs: r.total_ms, isAnomaly: r.is_anomaly, isColdStart: r.is_cold_start,
   }));
 }

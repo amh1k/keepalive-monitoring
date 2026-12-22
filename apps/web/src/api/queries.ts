@@ -20,6 +20,7 @@ import type {
   Policy,
   CheckPoint,
   CreateMonitorInput,
+  HistoryRound,
   LatencyPoint,
   MonitorDetail,
   MonitorSummary,
@@ -33,6 +34,8 @@ export const keys = {
   signInMethods: ["signInMethods"] as const,
   regions: ["regions"] as const,
   monitors: ["monitors"] as const,
+  /** Not under "monitors": writing a live list update must not touch it. */
+  history: ["history"] as const,
   monitor: (id: string) => ["monitors", id] as const,
   checks: (id: string) => ["monitors", id, "checks"] as const,
   rounds: (id: string) => ["monitors", id, "rounds"] as const,
@@ -68,6 +71,15 @@ export function useMonitors(): UseQueryResult<MonitorSummary[]> {
   return useQuery({
     queryKey: keys.monitors,
     queryFn: async () => (await api<{ monitors: MonitorSummary[] }>("/api/v2/monitors")).monitors,
+    ...SAFETY_NET,
+  });
+}
+
+/** Every monitor's newest closed rounds, oldest first, by monitor id. */
+export function useHistory(rounds = 40): UseQueryResult<Record<string, HistoryRound[]>> {
+  return useQuery({
+    queryKey: [...keys.history, rounds],
+    queryFn: async () => (await api<{ history: Record<string, HistoryRound[]> }>(`/api/v2/monitors/history?rounds=${rounds}`)).history,
     ...SAFETY_NET,
   });
 }

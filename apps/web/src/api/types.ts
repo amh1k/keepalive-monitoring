@@ -75,6 +75,7 @@ export type CheckPoint = {
   scheduledAt: string;
   region: string;
   ok: boolean;
+  errorClass: string | null;
   dnsMs: number | null;
   connectMs: number | null;
   tlsMs: number | null;
@@ -83,6 +84,9 @@ export type CheckPoint = {
   isAnomaly: boolean;
   isColdStart: boolean;
 };
+
+/** One closed round on the dashboard: which regions answered, and whether each passed. */
+export type HistoryRound = { scheduledAt: string; verdict: VerdictName; regions: Record<string, boolean> };
 
 export type RoundRow = {
   scheduledAt: string;

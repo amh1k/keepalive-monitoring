@@ -18,7 +18,7 @@ import { detail, isoAt, latest, liveJson, MID, MID2, summary, T } from "../fixtu
 
 const live = (j: object): LiveUpdate => fromJsonString(LiveUpdateSchema, JSON.stringify(j), { ignoreUnknownFields: true });
 const point = (region: string, at: number, totalMs = 100): CheckPoint => ({
-  scheduledAt: isoAt(at), region, ok: true, dnsMs: 1, connectMs: 2, tlsMs: 3, ttfbMs: 4, totalMs, isAnomaly: false, isColdStart: false,
+  scheduledAt: isoAt(at), region, ok: true, errorClass: null, dnsMs: 1, connectMs: 2, tlsMs: 3, ttfbMs: 4, totalMs, isAnomaly: false, isColdStart: false,
 });
 
 describe("merge", () => {
