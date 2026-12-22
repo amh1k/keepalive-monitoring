@@ -44,11 +44,12 @@ message RegionStatus {
   optional int32 ms = 2; // the latest total time, when measured
 }
 
-// A stored result with the flags the evaluator adds (check_results.late, is_anomaly).
+// A stored result with the flags the evaluator adds (check_results.late, is_anomaly, is_cold_start).
 message LiveResult {
   CheckResult result = 1;
   bool late = 2;
   bool is_anomaly = 3;
+  bool is_cold_start = 4;
 }
 
 // ka:events:monitor, API -> scheduler and evaluator: reload this monitor from Postgres.

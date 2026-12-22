@@ -44,7 +44,7 @@ message CheckSpec {
   int32 timeout_ms = 9; // 1000-30000
   bool follow_redirects = 10; // HTTP: follow up to 3 redirects, each hop re-checked against the SSRF rules
   int32 max_latency_ms = 11; // HTTP: fail with LATENCY_EXCEEDED above this total time; 0 = no limit
-  int32 tls_warn_days = 12; // TLS: fail with TLS_EXPIRING_SOON when the certificate expires within this many days
+  int32 tls_warn_days = 12; // unused: the evaluator decides warnings (D80)
 }
 
 message StatusRange {
@@ -70,6 +70,7 @@ message CheckResult {
   int64 scheduled_at_ms = 13; // copied from CheckRequest: with monitor_id, the round's key
   optional int64 tls_not_after_ms = 14; // the certificate's expiry, when a TLS handshake completed
   string tls_issuer = 15; // the certificate issuer's common name, when a TLS handshake completed
+  optional int64 tls_not_before_ms = 16; // when the certificate became valid, when a TLS handshake completed
 }
 
 // Phase timings in milliseconds. A phase that was never reached (e.g. TLS after a refused
