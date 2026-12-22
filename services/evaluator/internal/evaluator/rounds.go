@@ -136,6 +136,7 @@ func (a *Assembler) Add(e Entry) Added {
 		v.TotalMs = &ms
 	}
 	v.Eligible = e.Source == kapb.ResultEntry_SOURCE_PROBE && !added.Late && !e.Unhealthy
+	v.Cert = certOf(e.Result)
 	r.Settled[region] = v
 	if e.ReceivedAtMs >= r.LastReceivedAtMs && e.Traceparent != "" {
 		r.Traceparent = e.Traceparent

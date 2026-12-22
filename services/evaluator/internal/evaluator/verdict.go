@@ -18,6 +18,7 @@ type Vote struct {
 	Eligible   bool
 	TotalMs    *int32
 	ErrorClass string
+	Cert       *Cert // nil when the check saw none, and for votes restored from Postgres
 }
 
 // Decide applies spec 8.1 to a round with expected regions and the given quorum.

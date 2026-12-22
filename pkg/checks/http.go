@@ -156,7 +156,7 @@ func (r *run) dial(ctx context.Context, network, addr string) (net.Conn, error) 
 }
 
 // HTTP runs one HTTP or KEYWORD check. It fills ok, status_code, error_class, error_detail, timings,
-// resolved_ip, tls_not_after_ms and tls_issuer; the caller fills the identity fields.
+// resolved_ip, tls_not_before_ms, tls_not_after_ms and tls_issuer; the caller fills the identity fields.
 func HTTP(ctx context.Context, spec *kapb.CheckSpec, opts Options) *kapb.CheckResult {
 	r, ctx, cancel := newRun(ctx, spec, opts)
 	defer cancel()
@@ -218,10 +218,7 @@ func HTTP(ctx context.Context, spec *kapb.CheckSpec, opts Options) *kapb.CheckRe
 	r.set(func() { r.phase = phaseBody })
 	res.StatusCode = int32(resp.StatusCode)
 	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
-		leaf := resp.TLS.PeerCertificates[0]
-		notAfter := leaf.NotAfter.UnixMilli()
-		res.TlsNotAfterMs = &notAfter
-		res.TlsIssuer = leaf.Issuer.CommonName
+		setCertificate(res, resp.TLS.PeerCertificates[0])
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBodyBytes))

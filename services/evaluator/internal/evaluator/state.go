@@ -10,6 +10,8 @@ type MonitorConfig struct {
 	UserID                              string
 	FailureThreshold, RecoveryThreshold int
 	Name, Target                        string // for alert payloads; Target is "" for HEARTBEAT
+	TLSWarnDays                         int
+	IsDemo                              bool
 }
 
 // RegionChip is the latest eligible vote of one region.

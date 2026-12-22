@@ -54,6 +54,7 @@ type Service struct {
 	// Owned by the Lead goroutine.
 	asm    *Assembler
 	states map[string]MonitorState
+	warned warnedCerts
 }
 
 // NewService returns a Service; call Lead while holding the evaluator lock.
@@ -83,7 +84,7 @@ func NewService(cfg Config, store *Store, stream Stream, rdb redis.UniversalClie
 		cfg.Now = time.Now
 	}
 	return &Service{cfg: cfg, store: store, stream: stream, rdb: rdb, log: log,
-		configs: map[string]MonitorConfig{}, asm: NewAssembler(), states: map[string]MonitorState{}}
+		configs: map[string]MonitorConfig{}, asm: NewAssembler(), states: map[string]MonitorState{}, warned: warnedCerts{}}
 }
 
 type backoff struct{ d time.Duration }
@@ -571,7 +572,7 @@ func (s *Service) attempt(ctx context.Context, items []item) (*Batch, Committed,
 	if err != nil {
 		return nil, Committed{}, err
 	}
-	b := &Batch{}
+	b := &Batch{Now: s.cfg.Now(), Warned: s.warned}
 	for _, it := range items {
 		e := it.entry
 		if e.Source == kapb.ResultEntry_SOURCE_WATERMARK {
@@ -618,6 +619,7 @@ func (s *Service) attempt(ctx context.Context, items []item) (*Batch, Committed,
 
 // afterCommit records the committed batch, logs verdict changes, then acknowledges and publishes.
 func (s *Service) afterCommit(ctx context.Context, items []item, b *Batch, c Committed) {
+	s.warned.add(c.Warned, b.Now)
 	s.cfg.Metrics.Committed(s.cfg.Now(), len(b.Results), b.Applied)
 	newest := map[string]string{} // monitor → traceparent of its newest entry in the batch
 	for _, it := range items {

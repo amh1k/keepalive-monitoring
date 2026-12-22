@@ -162,6 +162,48 @@ func TestHTTPSRecordsTLSAndCertificate(t *testing.T) {
 	}
 }
 
+func TestHTTPReturnsCertificateDates(t *testing.T) {
+	ca := newCA(t)
+	leaf := ca.leaf(t, "app.test", time.Now().Add(24*time.Hour))
+	cert, err := x509.ParseCertificate(leaf.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := testOpts()
+	opts.RootCAs = ca.pool
+	for _, status := range []int{200, 503} { // a failing site still shows its certificate
+		srv := tlsServer(t, leaf, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		r := HTTP(context.Background(), spec("https://app.test:"+port(t, srv.URL)+"/"), opts)
+		if r.Ok != (status == 200) || r.StatusCode != int32(status) {
+			t.Fatalf("HTTP %d: ok=%v class=%q detail=%q", status, r.Ok, r.ErrorClass, r.ErrorDetail)
+		}
+		if r.GetTlsNotBeforeMs() != cert.NotBefore.UnixMilli() || r.GetTlsNotAfterMs() != cert.NotAfter.UnixMilli() || r.TlsIssuer != "Keepalive Test CA" {
+			t.Errorf("HTTP %d: certificate fields: %v", status, r)
+		}
+	}
+	plain := httptest.NewServer(http.HandlerFunc(okHandler))
+	defer plain.Close()
+	r := HTTP(context.Background(), spec(plain.URL), opts)
+	if !r.Ok || r.TlsNotBeforeMs != nil || r.TlsNotAfterMs != nil || r.TlsIssuer != "" {
+		t.Errorf("http://: %v", r)
+	}
+}
+
+func TestCleanIssuer(t *testing.T) {
+	for in, want := range map[string]string{
+		"R11":                          "R11",
+		"":                             "",
+		" Bad\xff\x00\r\n\x1b CA\x7f ": "Bad CA",
+		"a\u202eb\u2028c\u0085":        "abc",
+		strings.Repeat("é", 101):       strings.Repeat("é", 100),
+		strings.Repeat("a", 100):       strings.Repeat("a", 100),
+	} {
+		if got := CleanIssuer(in); got != want {
+			t.Errorf("CleanIssuer(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestErrorClasses(t *testing.T) {
 	ca := newCA(t)
 	day := 24 * time.Hour

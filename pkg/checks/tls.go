@@ -8,6 +8,8 @@ import (
 	"net"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
 )
@@ -58,5 +60,26 @@ func TLS(ctx context.Context, spec *kapb.CheckSpec, opts Options) *kapb.CheckRes
 func setCertificate(res *kapb.CheckResult, leaf *x509.Certificate) {
 	notBefore, notAfter := leaf.NotBefore.UnixMilli(), leaf.NotAfter.UnixMilli()
 	res.TlsNotBeforeMs, res.TlsNotAfterMs = &notBefore, &notAfter
-	res.TlsIssuer = Sanitize(leaf.Issuer.CommonName, MaxErrorDetail)
+	res.TlsIssuer = CleanIssuer(leaf.Issuer.CommonName)
+}
+
+const maxIssuerChars = 100
+
+// CleanIssuer returns an issuer name that is safe to store and show: valid UTF-8 without control
+// or invisible formatting characters, at most 100 characters.
+func CleanIssuer(s string) string {
+	s = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return -1
+		}
+		return r
+	}, s))
+	n := 0
+	for i := range s {
+		if n == maxIssuerChars {
+			return s[:i]
+		}
+		n++
+	}
+	return s
 }

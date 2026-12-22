@@ -39,20 +39,25 @@ type Applied struct {
 type Batch struct {
 	Results   []StoredResult // INSERT … ON CONFLICT DO NOTHING
 	NewRounds []*Round       // INSERT open … ON CONFLICT DO NOTHING
-	Applied   []Applied      // close the round; for Known monitors also upsert monitor_state and open/resolve incidents
+	Applied   []Applied      // close the round; for Known monitors also upsert monitor_state, open/resolve incidents and queue certificate warnings
+
+	Now    time.Time   // decides which certificate warnings are due
+	Warned warnedCerts // warnings queued lately; read only
 }
 
 func (b *Batch) empty() bool {
 	return len(b.Results) == 0 && len(b.NewRounds) == 0 && len(b.Applied) == 0
 }
 
-const monitorColumns = `id, user_id, failure_threshold, recovery_threshold, name, COALESCE(target, '')`
+const monitorColumns = `id, user_id, failure_threshold, recovery_threshold, name, COALESCE(target, ''),
+	tls_warn_days, is_demo`
 
 func scanConfig(row pgx.Row) (string, MonitorConfig, error) {
 	var id string
 	var c MonitorConfig
-	var fail, rec int16
-	err := row.Scan(&id, &c.UserID, &fail, &rec, &c.Name, &c.Target)
+	var fail, rec, warn int16
+	err := row.Scan(&id, &c.UserID, &fail, &rec, &c.Name, &c.Target, &warn, &c.IsDemo)
+	c.TLSWarnDays = int(warn)
 	c.FailureThreshold, c.RecoveryThreshold = int(fail), int(rec)
 	return id, c, err
 }
@@ -241,7 +246,7 @@ func normalize(r *kapb.CheckResult) {
 	r.ErrorClass = checks.Sanitize(r.GetErrorClass(), maxShortText)
 	r.ProbeId = checks.Sanitize(r.GetProbeId(), maxShortText)
 	r.ProbeVersion = checks.Sanitize(r.GetProbeVersion(), maxShortText)
-	r.TlsIssuer = checks.Sanitize(r.GetTlsIssuer(), maxShortText)
+	r.TlsIssuer = checks.CleanIssuer(r.GetTlsIssuer())
 	if !r.GetOk() && r.GetErrorClass() == "" {
 		r.ErrorClass = unknownError
 	}
@@ -279,7 +284,8 @@ const backfillAge = 20 * time.Hour
 // Committed is what a successful Commit wrote that the caller acts on.
 type Committed struct {
 	Fresh  []StoredResult
-	Alerts int // outbox rows written by this commit
+	Alerts int // outbox rows written by this commit, certificate warnings included
+	Warned []certWarning
 }
 
 // Commit writes the batch in one transaction (DATABASE.md 5.2 with D4) and returns the results that
@@ -310,17 +316,22 @@ func (s *Store) Commit(ctx context.Context, b *Batch) (Committed, error) {
 	if err := queueBackfill(ctx, tx, fresh); err != nil {
 		return Committed{}, err
 	}
-	if err := writeStates(ctx, tx, b.Applied, closed); err != nil {
+	certs := latestCerts(b.Applied, closed)
+	if err := writeStates(ctx, tx, b.Applied, closed, certs); err != nil {
 		return Committed{}, err
 	}
 	alerts, err := writeIncidents(ctx, tx, b.Applied, closed)
 	if err != nil {
 		return Committed{}, err
 	}
+	notices, warned, err := queueCertWarnings(ctx, tx, certs, b.Now, b.Warned)
+	if err != nil {
+		return Committed{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Committed{}, fmt.Errorf("commit: %w", err)
 	}
-	return Committed{Fresh: fresh, Alerts: alerts}, nil
+	return Committed{Fresh: fresh, Alerts: alerts + notices, Warned: warned}, nil
 }
 
 type resultKey struct {
@@ -555,8 +566,9 @@ func queueBackfill(ctx context.Context, tx pgx.Tx, fresh []StoredResult) error {
 	return nil
 }
 
-// writeStates upserts monitor_state with the last state of each known monitor whose round closed here.
-func writeStates(ctx context.Context, tx pgx.Tx, applied []Applied, closed map[RoundKey]bool) error {
+// writeStates upserts monitor_state with the last state of each known monitor whose round closed here,
+// and its certificate when one of those rounds saw one; otherwise the stored certificate stays.
+func writeStates(ctx context.Context, tx pgx.Tx, applied []Applied, closed map[RoundKey]bool, certs []roundCert) error {
 	last := map[string]MonitorState{}
 	var order []string
 	for _, a := range applied {
@@ -575,6 +587,11 @@ func writeStates(ctx context.Context, tx pgx.Tx, applied []Applied, closed map[R
 	verdict, regions := make([]string, n), make([]string, n)
 	since, lastRound := make([]time.Time, n), make([]*time.Time, n)
 	down, up := make([]int32, n), make([]int32, n)
+	notAfter, issuer := make([]*time.Time, n), make([]*string, n)
+	byMonitor := make(map[string]Cert, len(certs))
+	for _, c := range certs {
+		byMonitor[c.Round.Key.MonitorID] = c.Cert
+	}
 	for i, mon := range order {
 		st := last[mon]
 		verdict[i] = string(st.Verdict)
@@ -599,18 +616,26 @@ func writeStates(ctx context.Context, tx pgx.Tx, applied []Applied, closed map[R
 			return fmt.Errorf("commit: region status: %w", err)
 		}
 		regions[i] = string(b)
+		if c, ok := byMonitor[mon]; ok {
+			notAfter[i], issuer[i] = &c.NotAfter, nullText(c.Issuer)
+		}
 	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO monitor_state (monitor_id, verdict, verdict_since, consecutive_down, consecutive_up, last_round_at,
-		                           region_status, updated_at)
-		SELECT u.monitor_id, u.verdict::verdict, u.since, u.down, u.up, u.last_round_at, u.regions::jsonb, now()
-		FROM unnest($1::uuid[], $2::text[], $3::timestamptz[], $4::int4[], $5::int4[], $6::timestamptz[], $7::text[])
-		  AS u(monitor_id, verdict, since, down, up, last_round_at, regions)
+		                           region_status, tls_not_after, tls_issuer, updated_at)
+		SELECT u.monitor_id, u.verdict::verdict, u.since, u.down, u.up, u.last_round_at, u.regions::jsonb,
+		       u.tls_not_after, u.tls_issuer, now()
+		FROM unnest($1::uuid[], $2::text[], $3::timestamptz[], $4::int4[], $5::int4[], $6::timestamptz[], $7::text[],
+		            $8::timestamptz[], $9::text[])
+		  AS u(monitor_id, verdict, since, down, up, last_round_at, regions, tls_not_after, tls_issuer)
 		ON CONFLICT (monitor_id) DO UPDATE SET verdict = EXCLUDED.verdict, verdict_since = EXCLUDED.verdict_since,
 		  consecutive_down = EXCLUDED.consecutive_down, consecutive_up = EXCLUDED.consecutive_up,
-		  last_round_at = EXCLUDED.last_round_at, region_status = EXCLUDED.region_status, updated_at = now()
+		  last_round_at = EXCLUDED.last_round_at, region_status = EXCLUDED.region_status,
+		  tls_not_after = COALESCE(EXCLUDED.tls_not_after, monitor_state.tls_not_after),
+		  tls_issuer = CASE WHEN EXCLUDED.tls_not_after IS NULL THEN monitor_state.tls_issuer ELSE EXCLUDED.tls_issuer END,
+		  updated_at = now()
 		WHERE monitor_state.last_round_at IS NULL OR monitor_state.last_round_at <= EXCLUDED.last_round_at`,
-		order, verdict, since, down, up, lastRound, regions)
+		order, verdict, since, down, up, lastRound, regions, notAfter, issuer)
 	if err != nil {
 		return fmt.Errorf("commit: monitor state: %w", err)
 	}
