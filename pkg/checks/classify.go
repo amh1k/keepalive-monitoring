@@ -44,7 +44,10 @@ const (
 	phaseBody    = "body"
 )
 
-var errTooManyRedirects = errors.New("checks: more than 3 redirects")
+var (
+	errTooManyRedirects = errors.New("checks: more than 3 redirects")
+	errMailPort         = errors.New("checks: redirect to port 25")
+)
 
 // classErr carries a class decided where the error happened (the dialer).
 type classErr struct {

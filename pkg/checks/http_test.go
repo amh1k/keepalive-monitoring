@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -327,6 +328,8 @@ func TestEveryRedirectHopIsChecked(t *testing.T) {
 		switch {
 		case r.URL.Path == "/evil":
 			http.Redirect(w, r, "http://evil.test:"+port(t, srvURL)+"/", http.StatusFound)
+		case r.URL.Path == "/mail":
+			http.Redirect(w, r, "http://mail.test:"+r.URL.RawQuery+"/", http.StatusFound)
 		case strings.HasPrefix(r.URL.Path, "/hop/"):
 			var n int
 			fmt.Sscanf(r.URL.Path, "/hop/%d", &n)
@@ -348,6 +351,19 @@ func TestEveryRedirectHopIsChecked(t *testing.T) {
 	s.FollowRedirects = true
 	if r := HTTP(context.Background(), s, opts); r.ErrorClass != BlockedUnsafeTarget {
 		t.Errorf("evil hop: class %q detail %q", r.ErrorClass, r.ErrorDetail)
+	}
+
+	// A redirect must not lead to a mail server.
+	opts.Lookup = func(context.Context, string) ([]netip.Addr, error) {
+		t.Error("the mail port's host was looked up")
+		return nil, errors.New("unreachable")
+	}
+	for _, p := range []string{"25", "025"} {
+		s = spec(srv.URL + "/mail?" + p)
+		s.FollowRedirects = true
+		if r := HTTP(context.Background(), s, opts); r.ErrorClass != BlockedUnsafeTarget {
+			t.Errorf("hop to port %s: class %q detail %q", p, r.ErrorClass, r.ErrorDetail)
+		}
 	}
 
 	s = spec(srv.URL + "/hop/3")
