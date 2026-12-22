@@ -177,6 +177,7 @@ describe("creating a cron job", () => {
 
   it("isn't offered while the switch is off", async () => {
     vi.spyOn(features, "heartbeats", "get").mockReturnValue(false);
+    vi.spyOn(features, "ports", "get").mockReturnValue(false);
     renderApp("/app/monitors/new");
     const type = await screen.findByLabelText("Type");
     expect(within(type).getAllByRole("option").map((o) => o.textContent)).toEqual(["HTTP status", "Keyword"]);

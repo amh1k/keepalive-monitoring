@@ -1,6 +1,6 @@
-// Edge cases, end to end on the local stack (npm run dev:stack), as guests only: limits, unsafe
-// targets, a host that stops resolving, the break-it sequences that must NOT alert, isolation between
-// guests, the public demo feed's fixed text, and the monitor lifecycle around an open incident.
+// Edge cases, end to end on the local stack (npm run dev:stack), as guests: limits, unsafe targets, a
+// host that stops resolving, the break-it sequences that must NOT alert, isolation between guests, the
+// public demo feed's fixed text, and the monitor lifecycle around an open incident. As a member: a port.
 // No internet: every target is the chaos target, the nginx target or a reserved .invalid name.
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -527,6 +527,56 @@ describe.sequential("edges", () => {
         expect(rows[0].n).toBe(0);
       });
     });
+  });
+
+  // The stack's API has KA_PORT_CHECKS=on. The chaos target listens on 8080 and 8443 only.
+  it("a closed port opens an incident", async () => {
+    await resetRateLimits();
+    const m = await Session.member();
+    users.push(m.userId);
+    const path = `/webhook/port-${randomUUID()}`;
+    const { channel } = await m.json("/api/v2/channels", {
+      method: "POST", json: { type: "WEBHOOK", name: "Hook", config: { url: `http://hooksink:8090${path}` } },
+    });
+    const { monitor } = await m.json("/api/v2/monitors", {
+      method: "POST",
+      json: { type: "TCP", name: "port", target: "CHAOS:8080", intervalS: 30, regions: REGIONS, failureThreshold: 1, recoveryThreshold: 1 },
+    });
+    expect(monitor.target).toBe("chaos:8080");
+    await m.json(`/api/v2/monitors/${monitor.id}/policies`, {
+      method: "PUT", json: { policies: [{ channelId: channel.id, events: ["DOWN", "RECOVERED"] }] },
+    });
+    const current = async () => (await m.json(`/api/v2/monitors/${monitor.id}`)).monitor;
+    const up = await waitFor("UP from every region", 100_000, async () => {
+      const x = await current();
+      return x.state?.verdict === "UP" && x.latest.filter((l: any) => l.ok).length === 3 ? x : undefined;
+    }, POLL_MS);
+    for (const l of up.latest) {
+      expect(l.dnsMs).not.toBeNull();
+      expect(l.connectMs).not.toBeNull();
+      expect([l.tlsMs, l.ttfbMs, l.statusCode]).toEqual([null, null, null]);
+    }
+
+    await m.json(`/api/v2/monitors/${monitor.id}`, { method: "PATCH", json: { target: "chaos:8081" } });
+    const inc = await waitFor("an incident", 100_000, async () =>
+      (await m.json(`/api/v2/incidents?status=open&monitorId=${monitor.id}`)).incidents[0], POLL_MS);
+    expect(inc.errorClass).toBe("TCP_REFUSED");
+    expect(inc.summary).toMatch(/TCP_REFUSED\. The server refuses connections: nothing is listening on that port\.$/);
+    const alerts = async (event: string) =>
+      (await sink.requests(path)).filter((r) => r.headers["X-Keepalive-Event"]?.[0] === event);
+    await waitFor("the DOWN alert", 30_000, async () => ((await alerts("DOWN")).length > 0 ? true : undefined));
+    await sleep(35_000); // one more closed round: no second alert
+    expect(await alerts("DOWN")).toHaveLength(1);
+    expect(await alerts("RECOVERED")).toHaveLength(0);
+
+    await m.json(`/api/v2/monitors/${monitor.id}`, { method: "PATCH", json: { target: "chaos:8080" } });
+    await waitFor("the incident resolves", 100_000, async () =>
+      (await m.json(`/api/v2/incidents/${inc.id}`)).incident.status === "RESOLVED" ? true : undefined, POLL_MS);
+    await waitFor("the RECOVERED alert", 30_000, async () => ((await alerts("RECOVERED")).length > 0 ? true : undefined));
+    await sleep(35_000);
+    expect(await alerts("RECOVERED")).toHaveLength(1);
+    expect(await alerts("DOWN")).toHaveLength(1);
+    expect((await m.json(`/api/v2/incidents?monitorId=${monitor.id}`)).incidents).toHaveLength(1);
   });
 
   it("the public demo feed: fixed text, the demo host, no links, never a typed name", async () => {

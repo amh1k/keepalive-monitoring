@@ -20,6 +20,7 @@ import app from "../components/app.module.css";
 import { CertificateLine } from "../components/CertificateLine";
 import parts from "../components/components.module.css";
 import { scheduleText } from "../components/cron";
+import { isPortType, PORT_TYPES } from "../components/hostPort";
 import { CRON_CHECK_MINUTES, HeartbeatPanel, Runs } from "../components/HeartbeatPanel";
 import { Loading, LoadError } from "../components/LoadState";
 import { PolicyPicker } from "../components/PolicyPicker";
@@ -70,11 +71,14 @@ function Header({ m, children }: { m: MonitorDetail; children: ReactNode }) {
           <Link to="/app">Dashboard</Link> / {m.name}
         </span>
         <h1>{m.name}</h1>
-        {m.target !== null && (
-          <a href={m.target} className={styles.target} rel="noreferrer noopener" target="_blank">
-            {m.target}
-          </a>
-        )}
+        {m.target !== null &&
+          (isPortType(m.type) ? (
+            <span className={styles.target}>{`${PORT_TYPES[m.type]}, ${m.target}`}</span>
+          ) : (
+            <a href={m.target} className={styles.target} rel="noreferrer noopener" target="_blank">
+              {m.target}
+            </a>
+          ))}
         {m.type === "HEARTBEAT" && <span className={styles.target}>Cron job{m.heartbeat && `, ${scheduleText(m.heartbeat)}`}</span>}
         {features.certificates && <CertificateLine m={m} />}
       </div>
@@ -215,7 +219,7 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
             top={scaleOf(t.view).top}
           />
         </Panel>
-        {isMember && <PolicyPicker monitorId={m.id} monitorName={m.name} />}
+        {isMember && <PolicyPicker monitorId={m.id} monitorName={m.name} certificate={m.type !== "TCP"} />}
       </div>
 
       <Panel

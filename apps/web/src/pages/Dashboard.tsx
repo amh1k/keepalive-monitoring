@@ -8,6 +8,7 @@ import { useMe } from "../auth/session";
 import app from "../components/app.module.css";
 import { CRON_REGION } from "../components/cron";
 import { addLiveAnswers, type LiveByMonitor, type LiveRounds } from "../components/historyRounds";
+import { isPortType } from "../components/hostPort";
 import { HistoryWeave, ROUNDS } from "../components/HistoryWeave";
 import { Loading, LoadError } from "../components/LoadState";
 import { RegionChips, useChanges } from "../components/RegionChips";
@@ -37,8 +38,9 @@ const WAS_MS = 60 * 60_000;
 const isCron = (m: MonitorSummary) => m.type === "HEARTBEAT";
 const CRON_LANES = [CRON_REGION];
 
-const hostOf = (target: string | null) => {
+const hostOf = ({ type, target }: MonitorSummary) => {
   if (target === null) return "";
+  if (isPortType(type)) return target; // host:port, not a URL
   try {
     return new URL(target).host;
   } catch {
@@ -236,7 +238,7 @@ const Row = memo(function Row({ m, allRegions, past, live, fill }: RowProps) {
         <Link to={to} className={styles.name}>
           {m.name}
         </Link>
-        <span className={styles.host}>{cron ? "Cron job" : hostOf(m.target)}</span>
+        <span className={styles.host}>{cron ? "Cron job" : hostOf(m)}</span>
       </div>
       <div className={styles.votes}>
         <HistoryWeave to={to} past={past} live={live} lanes={lanes} current={cities} fill={fill} dim={m.pausedAt !== null} />

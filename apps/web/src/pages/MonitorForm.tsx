@@ -1,13 +1,14 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useForm, type FieldPath } from "react-hook-form";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../api/client";
 import { useCreateCron, useCreateMonitor, useMonitor, useRegions, useUpdateMonitor } from "../api/queries";
-import type { CreateMonitorInput, MonitorDetail, MonitorType, StatusRange } from "../api/types";
+import type { CreateHttpInput, CreatePortInput, MonitorDetail, MonitorType, StatusRange } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import s from "../components/app.module.css";
 import { amount, every, GRACES_S, PERIODS_S, scheduleText } from "../components/cron";
+import { hostOf, isPortType, PORT_TYPES } from "../components/hostPort";
 import { LoadError, Loading } from "../components/LoadState";
 import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
@@ -43,6 +44,10 @@ const FIELDS = new Set<string>([
   "name", "target", "type", "keyword", "keywordMode", "intervalS", "regions", "method", "expectStatus",
   "timeoutMs", "headers", "body", "followRedirects", "maxLatencyMs", "tlsWarnDays", "quorum", "periodS", "graceS",
 ]);
+
+/** The API's refusals that are about the target, and those about the type. */
+const TARGET_CODES = new Set(["UNSAFE_TARGET", "TARGET_DENIED", "PORT_NOT_ALLOWED", "TARGET_DAILY_LIMIT", "TRY_LATER"]);
+const TYPE_CODES = new Set(["TYPE_NOT_AVAILABLE", "GUEST_NOT_ALLOWED"]);
 
 const DEFAULTS: Values = {
   name: "",
@@ -165,7 +170,7 @@ function MonitorFields(props: FieldsProps) {
   const update = useUpdateMonitor(editing?.id ?? "");
   const [replaceHeaders, setReplaceHeaders] = useState(editing === null);
 
-  const { register, handleSubmit, formState, setError, watch, setValue, getValues } = useForm<Values>({
+  const { register, handleSubmit, formState, setError, clearErrors, watch, setValue, getValues } = useForm<Values>({
     defaultValues: editing ? valuesFrom(editing) : DEFAULTS,
     shouldFocusError: false, // the effect below does it, for the API's errors too
   });
@@ -194,13 +199,17 @@ function MonitorFields(props: FieldsProps) {
   }, [editing, regions.data, getValues, setValue]);
 
   const isGuest = me.data?.isGuest ?? false;
+  const isMember = me.data != null && !me.data.isGuest;
   const intervals = INTERVALS_S.filter((s) => !isGuest || s >= GUEST_MIN_INTERVAL_S);
   const type = watch("type");
   const cron = type === "HEARTBEAT";
+  const port = isPortType(type);
   const stored = editing?.heartbeat;
   const method = watch("method");
   const address = watch("target");
-  const hasCertificate = (target: string) => features.certificates && /^\s*https:/i.test(target);
+  const hasCertificate = (t: MonitorType, target: string) =>
+    features.certificates && (t === "TLS" || (t !== "TCP" && /^\s*https:/i.test(target)));
+  const startTls = type === "TLS" ? /:(587|143)\s*$/.exec(address)?.[1] : undefined;
 
   const submit = handleSubmit(async (v) => {
     const reject = (name: FieldPath<Values>, message: string) => {
@@ -208,9 +217,11 @@ function MonitorFields(props: FieldsProps) {
       rejected();
     };
     if (v.type === "HEARTBEAT") return submitCron(v);
-    const expectStatus = parseStatus(v.expectStatus);
+    // A port has no HTTP fields: what was typed there for another type is not looked at.
+    const http = !isPortType(v.type);
+    const expectStatus = http ? parseStatus(v.expectStatus) : [];
     if (!expectStatus) return reject("expectStatus", "Use codes or ranges, e.g. 200-299, 301");
-    const headers = replaceHeaders ? parseHeaders(v.headers) : {};
+    const headers = http && replaceHeaders ? parseHeaders(v.headers) : {};
     if (!headers) return reject("headers", "One header per line, as Name: value");
     const cities = v.regions.length;
     if (cities === 0) return reject("regions", "Pick at least one city");
@@ -219,27 +230,34 @@ function MonitorFields(props: FieldsProps) {
       return reject("quorum", `You picked ${cities} ${cities === 1 ? "city" : "cities"}, so at most ${cities} can agree`);
     }
 
-    const input: CreateMonitorInput = {
-      type: v.type,
-      name: v.name.trim() || defaultName(v.target),
+    const shared = {
+      name: v.name.trim() || defaultName(v.type, v.target),
       target: v.target.trim(),
+      timeoutMs: Number(v.timeoutMs),
+      intervalS: Number(v.intervalS),
+      regions: v.regions,
+      quorum,
+      // Left out while the field is hidden: the API then keeps what is set.
+      ...(hasCertificate(v.type, v.target) && { tlsWarnDays: Number(v.tlsWarnDays) }),
+    };
+    if (isPortType(v.type)) return save({ type: v.type, ...shared });
+    const input: CreateHttpInput = {
+      type: v.type,
+      ...shared,
       method: v.method,
       body: v.method === "POST" && v.body !== "" ? v.body : null,
       expectStatus,
       keyword: v.type === "KEYWORD" ? v.keyword : null,
       keywordMode: v.type === "KEYWORD" ? v.keywordMode : null,
-      timeoutMs: Number(v.timeoutMs),
-      intervalS: Number(v.intervalS),
-      regions: v.regions,
-      quorum,
       followRedirects: v.followRedirects,
       maxLatencyMs: optInt(v.maxLatencyMs),
     };
     // Headers are write-only: on edit they are sent only when the user replaces them.
     if (replaceHeaders) input.headers = headers;
-    // Left out while the field is hidden: the API then keeps what is set.
-    if (hasCertificate(v.target)) input.tlsWarnDays = Number(v.tlsWarnDays);
+    return save(input);
+  }, rejected);
 
+  async function save(input: CreateHttpInput | CreatePortInput) {
     try {
       if (editing) {
         const { type: _type, ...patch } = input;
@@ -254,7 +272,7 @@ function MonitorFields(props: FieldsProps) {
       applyApiError(e);
       rejected();
     }
-  }, rejected);
+  }
 
   /** A cron job has nothing to check, so only its name and schedule are sent. */
   async function submitCron(v: Values) {
@@ -280,8 +298,13 @@ function MonitorFields(props: FieldsProps) {
       setError("root", { message: "Something went wrong. Please try again." });
       return;
     }
-    if (e.code === "UNSAFE_TARGET" || e.code === "TARGET_DENIED") {
+    if (TARGET_CODES.has(e.code)) {
       setError("target", { message: e.message });
+      return;
+    }
+    if (TYPE_CODES.has(e.code)) {
+      // An existing monitor keeps its type, and only a new target is refused.
+      setError(editing ? "target" : "type", { message: e.message });
       return;
     }
     if (e.code === "VALIDATION_FAILED" && e.details?.length) {
@@ -307,7 +330,7 @@ function MonitorFields(props: FieldsProps) {
       ...(by && { "aria-describedby": by }),
     };
   };
-  const help = (name: keyof Values, text: string) => (
+  const help = (name: keyof Values, text: ReactNode) => (
     <span className={styles.help} id={`${uid}-${name}-help`}>
       {text}
     </span>
@@ -335,18 +358,40 @@ function MonitorFields(props: FieldsProps) {
 
         {!cron && (
           <div className={s.field}>
-            <label htmlFor={`${uid}-target`}>URL</label>
+            <label htmlFor={`${uid}-target`}>{port ? "Host and port" : "URL"}</label>
             <input
               className={s.input}
-              type="url"
+              type={port ? "text" : "url"}
               inputMode="url"
-              placeholder="https://example.com/health"
-              {...field("target")}
+              {...(port && { autoCapitalize: "none", autoCorrect: "off", spellCheck: false })}
+              placeholder={type === "TCP" ? "db.example.com:5432" : type === "TLS" ? "mail.example.com:993" : "https://example.com/health"}
+              {...field("target", port)}
               {...register("target", {
-                required: "Enter the URL to check",
-                pattern: { value: /^https?:\/\/\S+$/i, message: "Use an http:// or https:// URL" },
+                required: port ? "Enter the host and port to check" : "Enter the URL to check",
+                // Everything else about a host and port is the API's to decide.
+                validate: (v, all) =>
+                  isPortType(all.type)
+                    ? v.trim() !== "" || "Enter the host and port to check"
+                    : /^https?:\/\/\S+$/i.test(v) || "Use an http:// or https:// URL",
               })}
             />
+            {type === "TCP" &&
+              help(
+                "target",
+                "Up when a connection opens in time. Nothing is sent, so a database may log an incomplete startup packet for every check. That is normal.",
+              )}
+            {type === "TLS" &&
+              help(
+                "target",
+                <>
+                  Up when the TLS handshake succeeds and the certificate is valid for this host. Without a port, 443 is used. An IP address
+                  needs a certificate for that address. HTTPS sites don't need this type.
+                  <span role="status">
+                    {startTls &&
+                      ` Port ${startTls} usually starts without TLS and switches with STARTTLS, which isn't supported. Use port ${startTls === "587" ? 465 : 993} if the server has it.`}
+                  </span>
+                </>,
+              )}
             {err("target")}
           </div>
         )}
@@ -355,7 +400,7 @@ function MonitorFields(props: FieldsProps) {
           <label htmlFor={`${uid}-name`}>Name</label>
           <input
             className={s.input}
-            placeholder={cron ? "Nightly backup" : /^\s*https?:\/\/./i.test(address) ? defaultName(address) : "The address's host"}
+            placeholder={cron ? "Nightly backup" : (port ? address.trim() : /^\s*https?:\/\/./i.test(address)) ? defaultName(type, address) : "The address's host"}
             {...field("name")}
             {...register("name", {
               maxLength: { value: 100, message: "At most 100 characters" },
@@ -369,9 +414,23 @@ function MonitorFields(props: FieldsProps) {
         <div className={styles.row}>
           <div className={s.field}>
             <label htmlFor={`${uid}-type`}>Type</label>
-            <select className={s.input} disabled={editing !== null} {...field("type")} {...register("type")}>
+            <select
+              className={s.input}
+              disabled={editing !== null}
+              {...field("type")}
+              {...register("type", {
+                // What was wrong with a host and port says nothing about a URL, and the other way round.
+                onChange: (e: { target: { value: MonitorType } }) => void ((port || isPortType(e.target.value)) && clearErrors("target")),
+              })}
+            >
               <option value="HTTP">HTTP status</option>
               <option value="KEYWORD">Keyword</option>
+              {((features.ports && isMember) || port) &&
+                Object.entries(PORT_TYPES).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
               {(features.heartbeats || cron) && <option value="HEARTBEAT">Cron job</option>}
             </select>
             {err("type")}
@@ -474,36 +533,40 @@ function MonitorFields(props: FieldsProps) {
             <details className={styles.advanced}>
               <summary>Advanced</summary>
               <div className={styles.advancedBody}>
-                <div className={styles.row}>
-                  <div className={s.field}>
-                    <label htmlFor={`${uid}-method`}>Method</label>
-                    <select className={s.input} {...field("method")} {...register("method")}>
-                      <option value="GET">GET</option>
-                      <option value="HEAD">HEAD</option>
-                      <option value="POST">POST</option>
-                    </select>
-                    {err("method")}
+                {!port && (
+                  <div className={styles.row}>
+                    <div className={s.field}>
+                      <label htmlFor={`${uid}-method`}>Method</label>
+                      <select className={s.input} {...field("method")} {...register("method")}>
+                        <option value="GET">GET</option>
+                        <option value="HEAD">HEAD</option>
+                        <option value="POST">POST</option>
+                      </select>
+                      {err("method")}
+                    </div>
+                    <div className={s.field}>
+                      <label htmlFor={`${uid}-expectStatus`}>Expected status</label>
+                      <input className={s.input} {...field("expectStatus", true)} {...register("expectStatus")} />
+                      {help("expectStatus", "Codes or ranges that count as up, such as 200-299, 301. Any other code fails the check.")}
+                      {err("expectStatus")}
+                    </div>
                   </div>
-                  <div className={s.field}>
-                    <label htmlFor={`${uid}-expectStatus`}>Expected status</label>
-                    <input className={s.input} {...field("expectStatus", true)} {...register("expectStatus")} />
-                    {help("expectStatus", "Codes or ranges that count as up, such as 200-299, 301. Any other code fails the check.")}
-                    {err("expectStatus")}
-                  </div>
-                </div>
+                )}
                 <div className={styles.row}>
                   <div className={s.field}>
                     <label htmlFor={`${uid}-timeoutMs`}>Timeout (ms)</label>
                     <input className={s.input} type="number" min={1000} max={30000} step={500} {...field("timeoutMs", true)} {...register("timeoutMs", range(1000, 30000))} />
-                    {help("timeoutMs", "How long a city waits for the full answer before its check fails. 1000 to 30000.")}
+                    {help("timeoutMs", `How long a city waits for ${type === "TCP" ? "the connection" : type === "TLS" ? "the connection and the handshake" : "the full answer"} before its check fails. 1000 to 30000.`)}
                     {err("timeoutMs")}
                   </div>
-                  <div className={s.field}>
-                    <label htmlFor={`${uid}-maxLatencyMs`}>Max latency (ms)</label>
-                    <input className={s.input} type="number" min={1} max={30000} placeholder="No limit" {...field("maxLatencyMs", true)} {...register("maxLatencyMs", range(1, 30000))} />
-                    {help("maxLatencyMs", "A correct answer that takes longer than this fails the check. Empty means no limit.")}
-                    {err("maxLatencyMs")}
-                  </div>
+                  {!port && (
+                    <div className={s.field}>
+                      <label htmlFor={`${uid}-maxLatencyMs`}>Max latency (ms)</label>
+                      <input className={s.input} type="number" min={1} max={30000} placeholder="No limit" {...field("maxLatencyMs", true)} {...register("maxLatencyMs", range(1, 30000))} />
+                      {help("maxLatencyMs", "A correct answer that takes longer than this fails the check. Empty means no limit.")}
+                      {err("maxLatencyMs")}
+                    </div>
+                  )}
                   <div className={s.field}>
                     <label htmlFor={`${uid}-quorum`}>Cities that must agree</label>
                     <input className={s.input} type="number" min={1} placeholder="Majority" {...field("quorum", true)} {...register("quorum", { min: { value: 1, message: "At least 1" } })} />
@@ -511,7 +574,7 @@ function MonitorFields(props: FieldsProps) {
                     {err("quorum")}
                   </div>
                 </div>
-                {hasCertificate(address) && (
+                {hasCertificate(type, address) && (
                   <div className={s.field}>
                     <label htmlFor={`${uid}-tlsWarnDays`}>Warn me this many days before</label>
                     <input
@@ -530,42 +593,46 @@ function MonitorFields(props: FieldsProps) {
                     {err("tlsWarnDays")}
                   </div>
                 )}
-                <div className={s.field}>
-                  {editing && !replaceHeaders ? (
-                    <>
-                      <span className={styles.label}>Headers</span>
-                      <div className={styles.headerNames}>
-                        <span>{editing.headerNames.length ? editing.headerNames.join(", ") : "None"}</span>
-                        <span className={s.muted}>Values are never shown.</span>
-                        <button type="button" className={cx(s.btn, s.line, s.sm)} onClick={() => setReplaceHeaders(true)}>
-                          Replace headers
-                        </button>
+                {!port && (
+                  <>
+                    <div className={s.field}>
+                      {editing && !replaceHeaders ? (
+                        <>
+                          <span className={styles.label}>Headers</span>
+                          <div className={styles.headerNames}>
+                            <span>{editing.headerNames.length ? editing.headerNames.join(", ") : "None"}</span>
+                            <span className={s.muted}>Values are never shown.</span>
+                            <button type="button" className={cx(s.btn, s.line, s.sm)} onClick={() => setReplaceHeaders(true)}>
+                              Replace headers
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <label htmlFor={`${uid}-headers`}>Headers</label>
+                          <textarea
+                            className={cx(s.input, styles.area)}
+                            rows={3}
+                            placeholder={"Authorization: Bearer …\nX-Env: production"}
+                            {...field("headers")}
+                            {...register("headers")}
+                          />
+                        </>
+                      )}
+                      {err("headers")}
+                    </div>
+                    {method === "POST" && (
+                      <div className={s.field}>
+                        <label htmlFor={`${uid}-body`}>Body</label>
+                        <textarea className={cx(s.input, styles.area)} rows={3} {...field("body")} {...register("body")} />
+                        {err("body")}
                       </div>
-                    </>
-                  ) : (
-                    <>
-                      <label htmlFor={`${uid}-headers`}>Headers</label>
-                      <textarea
-                        className={cx(s.input, styles.area)}
-                        rows={3}
-                        placeholder={"Authorization: Bearer …\nX-Env: production"}
-                        {...field("headers")}
-                        {...register("headers")}
-                      />
-                    </>
-                  )}
-                  {err("headers")}
-                </div>
-                {method === "POST" && (
-                  <div className={s.field}>
-                    <label htmlFor={`${uid}-body`}>Body</label>
-                    <textarea className={cx(s.input, styles.area)} rows={3} {...field("body")} {...register("body")} />
-                    {err("body")}
-                  </div>
+                    )}
+                    <label className={styles.check}>
+                      <input type="checkbox" {...field("followRedirects")} {...register("followRedirects")} /> Follow redirects
+                    </label>
+                  </>
                 )}
-                <label className={styles.check}>
-                  <input type="checkbox" {...field("followRedirects")} {...register("followRedirects")} /> Follow redirects
-                </label>
               </div>
             </details>
           </>
@@ -587,10 +654,13 @@ function MonitorFields(props: FieldsProps) {
 export default MonitorForm;
 
 // "Try it" asks only for a URL (spec 5.3), so an empty name falls back to the target's host.
-function defaultName(target: string): string {
+function defaultName(type: MonitorType, target: string): string {
+  const text = target.trim();
+  let host = "";
   try {
-    return new URL(target.trim()).hostname.slice(0, 100) || target.trim().slice(0, 100);
+    host = isPortType(type) ? hostOf(text) : new URL(text).hostname;
   } catch {
-    return target.trim().slice(0, 100);
+    // Not a URL yet: its text is the name.
   }
+  return (host || text).slice(0, 100);
 }

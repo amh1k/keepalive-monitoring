@@ -14,15 +14,23 @@ const WHEN: Record<PolicyEvent, string> = { DOWN: "When it goes down", RECOVERED
 const WHEN_CRON: Record<PolicyEvent, string> = { ...WHEN, DOWN: "When a run is missed or fails", RECOVERED: "When it succeeds again" };
 const TYPE: Record<string, string> = { WEBHOOK: "Webhook", DISCORD: "Discord", SLACK: "Slack", EMAIL: "Email" };
 
+type Props = {
+  monitorId: string;
+  monitorName: string;
+  cron?: boolean;
+  /** False when no check of this monitor ever sees a certificate. */
+  certificate?: boolean;
+};
+
 /** The monitor page's "Alerts" section: one row per channel, a switch per event, saved as one set. */
-export function PolicyPicker({ monitorId, monitorName, cron = false }: { monitorId: string; monitorName: string; cron?: boolean }) {
+export function PolicyPicker({ monitorId, monitorName, cron = false, certificate = !cron }: Props) {
   const channels = useChannels();
   const policies = usePolicies(monitorId);
   const save = useSavePolicies(monitorId);
   const [picked, setPicked] = useState<Record<string, PolicyEvent[]>>({});
   const [saved, setSaved] = useState(false);
 
-  const shown = EVENTS.filter((e) => e !== "CERT_EXPIRY" || (features.certificates && !cron));
+  const shown = EVENTS.filter((e) => e !== "CERT_EXPIRY" || (features.certificates && certificate));
   const list = useMemo(() => (channels.data ?? []).filter((c) => !c.isDemoFeed), [channels.data]);
 
   useEffect(() => {
@@ -33,7 +41,7 @@ export function PolicyPicker({ monitorId, monitorName, cron = false }: { monitor
     setSaved(false);
     setPicked((cur) => {
       // The first tick on a channel without a policy turns everything on.
-      if (!cur[channelId] && features.certificates) return { ...cur, [channelId]: cron ? shown : EVENTS };
+      if (!cur[channelId] && features.certificates) return { ...cur, [channelId]: shown };
       const has = cur[channelId] ?? [];
       const next = has.includes(ev) ? has.filter((e) => e !== ev) : [...has, ev];
       // A hidden event is kept, but it can't be all that is left: nobody could see or remove it.

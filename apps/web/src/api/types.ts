@@ -6,13 +6,13 @@ export type RegionStatus = Record<string, { ok: boolean; ms?: number }>;
 
 export type MonitorState = { verdict: VerdictName; verdictSince: string; regionStatus: RegionStatus } | null;
 
-export type MonitorType = "HTTP" | "KEYWORD" | "HEARTBEAT";
+export type MonitorType = "HTTP" | "KEYWORD" | "TCP" | "TLS" | "HEARTBEAT";
 
 export type MonitorSummary = {
   id: string;
   name: string;
   type: MonitorType;
-  /** Null for a cron job: it calls us. */
+  /** A URL, or host:port for TCP and TLS. Null for a cron job: it calls us. */
   target: string | null;
   pausedAt: string | null;
   state: MonitorState;
@@ -48,7 +48,7 @@ export type MonitorConfig = {
   id: string;
   type: MonitorType;
   name: string;
-  /** Null for a cron job. */
+  /** A URL, or host:port for TCP and TLS. Null for a cron job. */
   target: string | null;
   method: "GET" | "HEAD" | "POST";
   body: string | null;
@@ -157,9 +157,9 @@ export type SignInMethods = {
 
 export type Region = { code: string; displayName: string; latitude: number; longitude: number };
 
-/** The body of createMonitorSchema (apps/api/src/monitors/schemas.ts); optional fields take the API's defaults. */
-export type CreateMonitorInput = {
-  type: Exclude<MonitorType, "HEARTBEAT">;
+/** The bodies of createMonitorSchema (apps/api/src/monitors/schemas.ts); optional fields take the API's defaults. */
+export type CreateHttpInput = {
+  type: "HTTP" | "KEYWORD";
   name: string;
   target: string;
   method?: "GET" | "HEAD" | "POST";
@@ -180,9 +180,24 @@ export type CreateMonitorInput = {
   tags?: string[];
 };
 
+/** It has no HTTP field and no latency limit: the API refuses them. */
+export type CreatePortInput = Pick<
+  CreateHttpInput, "name" | "timeoutMs" | "intervalS" | "regions" | "quorum" | "failureThreshold" | "recoveryThreshold" | "tags"
+> & {
+  type: "TCP" | "TLS";
+  /** host:port, with an IPv6 address in brackets. */
+  target: string;
+  /** TLS only. */
+  tlsWarnDays?: number;
+};
+
+export type CreateMonitorInput = CreateHttpInput | CreatePortInput;
 export type CreateCronInput = { type: "HEARTBEAT"; name: string; periodS: number; graceS?: number };
 /** The type can't change. */
-export type UpdateMonitorInput = Partial<Omit<CreateMonitorInput, "type">> | Partial<Omit<CreateCronInput, "type">>;
+export type UpdateMonitorInput =
+  | Partial<Omit<CreateHttpInput, "type">>
+  | Partial<Omit<CreatePortInput, "type">>
+  | Partial<Omit<CreateCronInput, "type">>;
 
 /* ---------- M4: incidents (apps/api/src/incidents/views.ts) ---------- */
 
