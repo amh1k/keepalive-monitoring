@@ -352,12 +352,12 @@ describeDb("monitors", () => {
     expect(lat[1].p95).toBeCloseTo(200, -1);
     expect((await get("/latency?hours=49")).status).toBe(400);
 
-    // Every monitor's recent rounds in one call, oldest first; the open round is left out.
+    // Every monitor's recent rounds in one call, oldest first; the open round is left out, a silent region is null.
     const history = async (cookie: string, q = "") => (await s.c.get(`/api/v2/monitors/history${q}`).set("Cookie", cookie)).body.history;
     expect(await history(s.cookie)).toEqual({
       [id]: [
         { scheduledAt: t0.toISOString(), verdict: "UP", regions: { fra: true, iad: true } },
-        { scheduledAt: t1.toISOString(), verdict: "UP", regions: { fra: false } },
+        { scheduledAt: t1.toISOString(), verdict: "UP", regions: { fra: false, iad: null } },
       ],
     });
     expect((await history(s.cookie, "?rounds=1"))[id].map((r: { scheduledAt: string }) => r.scheduledAt)).toEqual([t1.toISOString()]);

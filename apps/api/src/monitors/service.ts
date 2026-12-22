@@ -289,24 +289,26 @@ export async function listRounds(deps: Deps, userId: string, id: string, limit: 
   }));
 }
 
-export type HistoryRound = { scheduledAt: Date; verdict: string; regions: Record<string, boolean> };
+export type HistoryRound = { scheduledAt: Date; verdict: string; regions: Record<string, boolean | null> };
 
 /**
- * The newest closed rounds of every monitor the user has, oldest first, with each region's answer.
+ * The newest closed rounds of every monitor the user has, oldest first, with each region's answer (null: none came).
  * One call for the whole dashboard. Two days back at most, so it reads three daily chunks.
  */
 export async function history(deps: Deps, userId: string, rounds: number): Promise<Record<string, HistoryRound[]>> {
-  const rows = await deps.prisma.$queryRaw<{ id: string; scheduled_at: Date; verdict: string; regions: Record<string, boolean> | null }[]>`
+  const rows = await deps.prisma.$queryRaw<{ id: string; scheduled_at: Date; verdict: string; regions: Record<string, boolean | null> | null }[]>`
     SELECT m.id, r.scheduled_at, r.verdict::text AS verdict, c.regions
     FROM monitors m
     CROSS JOIN LATERAL (
-      SELECT scheduled_at, verdict FROM rounds
+      SELECT scheduled_at, verdict, expected_regions FROM rounds
       WHERE monitor_id = m.id AND closed_at IS NOT NULL AND scheduled_at > now() - interval '2 days'
       ORDER BY scheduled_at DESC LIMIT ${rounds}
     ) r
     LEFT JOIN LATERAL (
-      SELECT jsonb_object_agg(region, ok) AS regions FROM check_results
-      WHERE monitor_id = m.id AND scheduled_at = r.scheduled_at
+      SELECT jsonb_object_agg(e.region, cr.ok) AS regions
+      FROM unnest(r.expected_regions) AS e(region)
+      LEFT JOIN check_results cr ON cr.monitor_id = m.id AND cr.scheduled_at = r.scheduled_at AND cr.region = e.region
+        AND cr.scheduled_at > now() - interval '2 days' -- true already; lets the planner skip the older chunks
     ) c ON true
     WHERE m.user_id = ${userId}::uuid AND m.deleted_at IS NULL
     ORDER BY m.id, r.scheduled_at`;
