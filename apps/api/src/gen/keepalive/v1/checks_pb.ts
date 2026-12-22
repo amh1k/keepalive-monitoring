@@ -312,7 +312,7 @@ export type CheckResult = Message<"keepalive.v1.CheckResult"> & {
   scheduledAtMs: bigint;
 
   /**
-   * the certificate's expiry, when a TLS handshake completed
+   * the certificate's expiry, when a TLS handshake completed; a TLS check also sets the three fields when verification fails
    *
    * @generated from field: optional int64 tls_not_after_ms = 14;
    */

@@ -415,7 +415,7 @@ type CheckResult struct {
 	ResolvedIp     string                 `protobuf:"bytes,11,opt,name=resolved_ip,json=resolvedIp,proto3" json:"resolved_ip,omitempty"` // the IP that was connected to; empty if DNS failed
 	ProbeVersion   string                 `protobuf:"bytes,12,opt,name=probe_version,json=probeVersion,proto3" json:"probe_version,omitempty"`
 	ScheduledAtMs  int64                  `protobuf:"varint,13,opt,name=scheduled_at_ms,json=scheduledAtMs,proto3" json:"scheduled_at_ms,omitempty"`            // copied from CheckRequest: with monitor_id, the round's key
-	TlsNotAfterMs  *int64                 `protobuf:"varint,14,opt,name=tls_not_after_ms,json=tlsNotAfterMs,proto3,oneof" json:"tls_not_after_ms,omitempty"`    // the certificate's expiry, when a TLS handshake completed
+	TlsNotAfterMs  *int64                 `protobuf:"varint,14,opt,name=tls_not_after_ms,json=tlsNotAfterMs,proto3,oneof" json:"tls_not_after_ms,omitempty"`    // the certificate's expiry, when a TLS handshake completed; a TLS check also sets the three fields when verification fails
 	TlsIssuer      string                 `protobuf:"bytes,15,opt,name=tls_issuer,json=tlsIssuer,proto3" json:"tls_issuer,omitempty"`                           // the certificate issuer's common name, when a TLS handshake completed
 	TlsNotBeforeMs *int64                 `protobuf:"varint,16,opt,name=tls_not_before_ms,json=tlsNotBeforeMs,proto3,oneof" json:"tls_not_before_ms,omitempty"` // when the certificate became valid, when a TLS handshake completed
 	unknownFields  protoimpl.UnknownFields

@@ -35,7 +35,9 @@ export const file_keepalive_v1_stream: GenFile = /*@__PURE__*/
  *                      dispatched_at_ms = 0 (stored as NULL).
  *   HEARTBEAT_MISSED:  no ping before period + grace. As HEARTBEAT_PING, but probe_id
  *                      "scheduler", scheduled_at_ms = the deadline that passed, ok = false,
- *                      error_class "HEARTBEAT_MISSED".
+ *                      error_class "HEARTBEAT_MISSED". When Keepalive itself may have lost the
+ *                      ping, the entry is a PROBE_UNAVAILABLE instead: region "hb", probe_id
+ *                      "scheduler", error_detail "INGEST_GAP", started_at_ms = the deadline.
  *   WATERMARK:         only source and watermark_ms. Never stored.
  *
  * @generated from message keepalive.v1.ResultEntry

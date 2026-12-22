@@ -68,7 +68,7 @@ message CheckResult {
   string resolved_ip = 11; // the IP that was connected to; empty if DNS failed
   string probe_version = 12;
   int64 scheduled_at_ms = 13; // copied from CheckRequest: with monitor_id, the round's key
-  optional int64 tls_not_after_ms = 14; // the certificate's expiry, when a TLS handshake completed
+  optional int64 tls_not_after_ms = 14; // the certificate's expiry, when a TLS handshake completed; a TLS check also sets the three fields when verification fails
   string tls_issuer = 15; // the certificate issuer's common name, when a TLS handshake completed
   optional int64 tls_not_before_ms = 16; // when the certificate became valid, when a TLS handshake completed
 }
