@@ -144,7 +144,7 @@ Each feature lists: **what the user sees**, **behaviour rules**, and **the engin
 **Configurable per monitor:** name, target, method (GET/HEAD/POST), headers (encrypted at rest), body (POST), expected status ranges, keyword, timeout (1–30 s), interval (30 s–1 h; guests ≥ 60 s), regions (subset of available ones), quorum (default: majority), failure threshold (consecutive failed **rounds**, default 2), tags, paused flag.
 
 **Behaviour rules**
-- Redirects are **not** followed by default (keeps the SSRF guarantee). An option "follow up to 3 redirects" re-validates each hop against the SSRF rules.
+- Redirects are **not** followed by default (keeps the SSRF guarantee). An option "follow up to 3 redirects" re-validates each hop against the SSRF rules and refuses a hop to port 25.
 - Each probe request sends `User-Agent: KeepaliveBot/2 (+https://v2.<domain>/bot)` and `X-Keepalive-Region: <region>`, so users can recognise or allowlist our traffic.
 - **Bot page (D30):** `KA_BOT_URL` is `https://v2.<domain>/bot`, a static page of the web app. It says what the bot is, that it runs from `fra`, `iad` and `sin`, how often it calls, and how a site owner asks for exclusion: the host is added to the target denylist (D34), so new monitors for it are refused and existing ones are paused.
 - Response bodies are never stored, only the keyword verdict and the first 512 bytes of error bodies (truncated, for diagnosis).
