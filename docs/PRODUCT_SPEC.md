@@ -137,9 +137,9 @@ Each feature lists: **what the user sees**, **behaviour rules**, and **the engin
 |---|---|---|
 | **HTTP(S)** | Request to a URL | Expected status (default 200–399), optional keyword present or absent, optional max latency |
 | **Keyword** | HTTP plus body text | Body contains (or does not contain) a string. Only the first 64 KB is read |
-| **TCP port** | TCP connect to host:port | Connect succeeds within the timeout |
+| **TCP port** | TCP connect to `host:port` (IPv6: `[address]:port`). Nothing is sent or read | Connect succeeds within the timeout |
 | **Heartbeat (cron)** | *Your* job calls *us* | A ping arrives at least every `period + grace` |
-| **TLS certificate** | Cert of an HTTPS host | Valid and trusted for the host. A certificate that expires soon sends a warning and stays up |
+| **TLS certificate** | TLS handshake with `host:port` (443 if left out). No STARTTLS | Handshake succeeds, certificate valid and trusted for the host. A certificate that expires soon sends a warning and stays up |
 
 **Configurable per monitor:** name, target, method (GET/HEAD/POST), headers (encrypted at rest), body (POST), expected status ranges, keyword, timeout (1–30 s), interval (30 s–1 h; guests ≥ 60 s), regions (subset of available ones), quorum (default: majority), failure threshold (consecutive failed **rounds**, default 2), tags, paused flag.
 
@@ -148,6 +148,7 @@ Each feature lists: **what the user sees**, **behaviour rules**, and **the engin
 - Each probe request sends `User-Agent: KeepaliveBot/2 (+https://v2.<domain>/bot)` and `X-Keepalive-Region: <region>`, so users can recognise or allowlist our traffic.
 - **Bot page (D30):** `KA_BOT_URL` is `https://v2.<domain>/bot`, a static page of the web app. It says what the bot is, that it runs from `fra`, `iad` and `sin`, how often it calls, and how a site owner asks for exclusion: the host is added to the target denylist (D34), so new monitors for it are refused and existing ones are paused.
 - Response bodies are never stored, only the keyword verdict and the first 512 bytes of error bodies (truncated, for diagnosis).
+- TCP and TLS monitors need an account and `KA_PORT_CHECKS=on` (403 `GUEST_NOT_ALLOWED`, `TYPE_NOT_AVAILABLE`). They have no HTTP fields and no max latency. The target is stored in lower case with its port. A monitor's type can't be changed. With the switch off, existing ones keep running but can't get a new target.
 
 ### 4.2 Multi-region checks with quorum
 **What the user sees:** a row of region chips per monitor (🟢 fra 🟢 iad 🔴 sin), with a monitor-level verdict: **UP / DEGRADED / DOWN**.
@@ -961,6 +962,7 @@ A public demo that makes requests to user-supplied URLs is an attractive tool fo
 |---|---|
 | **SSRF** (reach internal networks / cloud metadata) | Validate in the API (existing `ssrf.ts`); **enforce at dial time in the probe** (Go `Dialer.Control` blocks private, loopback, link-local, CGNAT, metadata, reserved, IPv4-mapped IPv6). No redirects by default; when enabled, each hop re-validated. Probes run in VMs with no access to anything internal anyway |
 | **DDoS amplification** via many monitors on one victim | Identical checks sent once per region per dispatch, and a per-(region, target host) cap of 1 req/s on average (burst = tick seconds), both enforced by the scheduler leader (only our own demo target hosts in `KA_POLITENESS_EXEMPT_HOSTS` skip the host cap, D61); excess checks become missing votes, never DOWN (section 6.7, M3 D31); at most `KA_PROBE_CONCURRENCY` calls in flight per region (D32); per-account monitor caps; minimum intervals; a target-host denylist (`KA_TARGET_DENYLIST`: comma-separated host suffixes; a monitor whose host is a listed suffix or one of its subdomains is refused with 400 `TARGET_DENIED` on create and update, checked before DNS resolution; monitors that already exist when a host is added are paused by the operator with one SQL `UPDATE`, D34); guests limited further |
+| **Port scanning and spam** through monitors | At most 50 new `host:port` pairs per user per UTC day, all types, on create and edit (`ka:rl:target:<userId>:<YYYYMMDD>`, 429 `TARGET_DAILY_LIMIT`); a pair one of the user's monitors already uses is free. Without Redis, new TCP and TLS pairs are refused (503 `TRY_LATER`) and HTTP passes. Port 25 is refused for every type (400 `PORT_NOT_ALLOWED`). The denylist, SSRF rules and per-host cap apply to every type |
 | **Guest abuse** | Guest creation rate limited per IP (e.g. 5 per hour) through Redis; Cloudflare Turnstile (free) on "Try it" if abuse appears; guest data expires after 24 h |
 | **Probe impersonation / misuse** | Probe function URLs accept only HMAC-signed batches (per-region secret, timestamp, 30 s replay window). Lambda reserved concurrency capped (e.g. 5) so a leaked URL can't run up a bill. Results only enter the system through the dispatcher's response, never by direct publishing |
 | **Secrets in monitor headers** (e.g. API keys) | Encrypted at rest (AES-256-GCM, key from env / a secrets file); never returned in full by the API; never logged |

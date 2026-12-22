@@ -1,7 +1,10 @@
 package scheduler
 
 import (
+	"net"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,13 +18,22 @@ import (
 // burst seconds, so after this long a forgotten bucket and a new one behave the same.
 const hostIdle = 10 * time.Minute
 
-// HostOf is target's lowercased hostname, without port or trailing dot; "" if unparsable.
+// HostOf is the lowercased host of a URL or host:port, without port or trailing dot; "" if
+// unparsable. An IP address is returned in its short form, so every way to write it is one host.
 func HostOf(target string) string {
-	u, err := url.Parse(target)
-	if err != nil || u.Host == "" {
-		return ""
+	host := ""
+	if u, err := url.Parse(target); err == nil && u.Host != "" {
+		host = u.Hostname()
+	} else if h, port, err := net.SplitHostPort(target); err == nil {
+		if _, err := strconv.ParseUint(port, 10, 16); err == nil {
+			host = h
+		}
 	}
-	return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Unmap().String()
+	}
+	return host
 }
 
 type bucket struct {

@@ -3,11 +3,14 @@ import type { Deps } from "../app.js";
 import { MonitorEvent_Op } from "../gen/keepalive/v1/events_pb.js";
 import { isDenied } from "../lib/denylist.js";
 import { HttpError } from "../lib/errors.js";
+import { targetDayKey } from "../lib/rediskeys.js";
 import { AAD_MONITOR_HEADERS, encrypt } from "../lib/secrets.js";
-import { assertPublicMonitorUrl, UnsafeMonitorUrlError } from "../lib/ssrf.js";
+import {
+  assertPublicHost, assertPublicMonitorUrl, formatHostPort, type HostPort, parseHostPort, REFUSED_PORTS, UnsafeMonitorUrlError, urlHostPort,
+} from "../lib/ssrf.js";
 import { publishMonitorEvent } from "./events.js";
 import { changeSchedule, newPingToken, pingBase, rearm } from "./heartbeats.js";
-import type { CreateHeartbeat, CreateHttpMonitor, UpdateHeartbeat, UpdateMonitor } from "./schemas.js";
+import type { CreateHeartbeat, CreateHttpMonitor, CreatePortMonitor, UpdateHeartbeat, UpdateMonitor } from "./schemas.js";
 import { decryptHeaders, type HeartbeatRow, monitorView, type MonitorRow, stateView, type StateRow, type TlsView } from "./views.js";
 
 export const MEMBER_LIMIT = 20;
@@ -16,6 +19,8 @@ export const GUEST_LIMIT = 3;
 export const MEMBER_HEARTBEAT_LIMIT = 10;
 export const GUEST_HEARTBEAT_LIMIT = 1;
 export const GUEST_MIN_INTERVAL_S = 60;
+/** New host:port pairs a user may point monitors of any type at in one UTC day: more would be a port scan. */
+export const NEW_TARGETS_PER_DAY = 50;
 
 type User = { id: string; isGuest: boolean };
 
@@ -23,21 +28,78 @@ const notFound = () => new HttpError(404, "NOT_FOUND", "Monitor not found");
 const invalid = (message: string, path: string) =>
   new HttpError(400, "VALIDATION_FAILED", message, [{ path: [path], message }]);
 
-async function assertTarget(deps: Deps, target: string): Promise<void> {
-  // The denylist (D34) is checked before the DNS lookup. An unparsable URL falls through to the SSRF check.
-  let host: string | undefined;
+const isPortType = (type: string) => type === "TCP" || type === "TLS";
+
+/** The host and port a monitor connects to. Every check of a target uses this, whatever the type. */
+const targetHostPort = (type: string, target: string): HostPort => (isPortType(type) ? parseHostPort(target) : urlHostPort(target));
+
+/** TCP and TLS targets need KA_PORT_CHECKS=on (D105) and an account. The row decides, not the token. */
+async function assertPortChecks(deps: Deps, userId: string): Promise<void> {
+  if (!deps.config.portChecks) throw new HttpError(403, "TYPE_NOT_AVAILABLE", "Port and certificate monitors are not available");
+  const [u] = await deps.prisma.$queryRaw<{ is_guest: boolean }[]>`SELECT is_guest FROM users WHERE id = ${userId}::uuid`;
+  if (!u) throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
+  if (u.is_guest) throw new HttpError(403, "GUEST_NOT_ALLOWED", "Create an account to monitor a port or a certificate");
+}
+
+/** Refuses a target we must not connect to, and returns its host:port. */
+async function assertTarget(deps: Deps, type: string, target: string): Promise<string> {
   try {
-    host = new URL(target).hostname;
-  } catch {}
-  if (host && isDenied(host, deps.config.targetDenylist)) {
-    throw new HttpError(400, "TARGET_DENIED", "This host has asked not to be monitored");
-  }
-  try {
-    await assertPublicMonitorUrl(target, deps.config.ssrfAllow);
+    const at = targetHostPort(type, target);
+    // Before the DNS lookup (D34).
+    if (isDenied(at.host, deps.config.targetDenylist)) {
+      throw new HttpError(400, "TARGET_DENIED", "This host has asked not to be monitored");
+    }
+    if (REFUSED_PORTS.has(at.port)) throw new HttpError(400, "PORT_NOT_ALLOWED", `Port ${at.port} can't be monitored`);
+    if (isPortType(type)) await assertPublicHost(at.host, deps.config.ssrfAllow);
+    else await assertPublicMonitorUrl(target, deps.config.ssrfAllow);
+    return formatHostPort(at);
   } catch (e) {
-    if (e instanceof UnsafeMonitorUrlError) throw new HttpError(400, "UNSAFE_TARGET", e.message);
+    if (e instanceof HttpError) throw e;
+    if (e instanceof UnsafeMonitorUrlError) {
+      throw new HttpError(400, "UNSAFE_TARGET", isPortType(type) ? "The target must resolve to a public host" : e.message);
+    }
     // DNS failures (ENOTFOUND and friends): the target can't be checked, so refuse it.
     throw new HttpError(400, "UNSAFE_TARGET", "The target's host could not be resolved");
+  }
+}
+
+// One step, so parallel requests can't pass the limit and a refused pair is never in the set.
+const COUNT_TARGET = `
+if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then return 1 end
+if redis.call('SCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+redis.call('SADD', KEYS[1], ARGV[1])
+redis.call('EXPIRE', KEYS[1], 172800)
+return 1`;
+
+/**
+ * Counts a checked host:port against the user's day, unless one of their monitors already uses it. Without Redis
+ * a TCP or TLS target is refused and an HTTP one passes uncounted.
+ */
+async function countTarget(
+  deps: Deps, db: Pick<Prisma.TransactionClient, "$queryRaw">, userId: string, type: string, pair: string,
+): Promise<void> {
+  const rows = await db.$queryRaw<{ type: string; target: string }[]>`
+    SELECT type::text AS type, target FROM monitors
+    WHERE user_id = ${userId}::uuid AND deleted_at IS NULL AND target IS NOT NULL`;
+  const used = rows.some((r) => {
+    try {
+      return formatHostPort(targetHostPort(r.type, r.target)) === pair;
+    } catch {
+      return false;
+    }
+  });
+  if (used) return;
+  let counted: unknown;
+  try {
+    counted = await deps.redis.eval(COUNT_TARGET, 1, targetDayKey(userId, new Date()), pair, NEW_TARGETS_PER_DAY);
+  } catch (err) {
+    deps.log.warn("new target not counted", { type, err: String(err) });
+    if (isPortType(type)) throw new HttpError(503, "TRY_LATER", "This target can't be checked right now, try again shortly");
+    return;
+  }
+  if (counted !== 1) {
+    throw new HttpError(429, "TARGET_DAILY_LIMIT",
+      `An account can add at most ${NEW_TARGETS_PER_DAY} new hosts and ports a day. The count starts again at 00:00 UTC`);
   }
 }
 
@@ -113,13 +175,14 @@ async function loadState(deps: Deps, m: MonitorRow) {
 
 /**
  * The stored certificate, or null. It outlives a change of the target, and only the evaluator may clear it,
- * so it counts once a check after the monitor's last change has seen it. Never for http:// targets. Two days
+ * so it counts once a check after the monitor's last change has seen it. Never for http:// URLs. Two days
  * back at most: without a match (a new target that has no certificate) the query would read the whole history.
  */
 async function tlsView(
   deps: Deps, m: MonitorRow, s: { tls_not_after: Date | null; tls_issuer: string | null } | null,
 ): Promise<TlsView | null> {
-  if (!s?.tls_not_after || /^http:/i.test(m.target ?? "")) return null;
+  // A TLS target is host:port, and "http:443" is a host called http.
+  if (!s?.tls_not_after || (m.type !== "TLS" && /^http:/i.test(m.target ?? ""))) return null;
   const seen = await deps.prisma.$queryRaw<unknown[]>`
     SELECT 1 AS seen FROM check_results
     WHERE monitor_id = ${m.id}::uuid AND tls_not_after = ${s.tls_not_after.toISOString()}::timestamptz
@@ -172,35 +235,46 @@ async function assertRoom(deps: Deps, tx: Prisma.TransactionClient, userId: stri
   }
 }
 
-export async function createMonitor(deps: Deps, user: User, input: CreateHttpMonitor) {
+/** The columns only an HTTP or KEYWORD monitor sets; the others keep the defaults. */
+function httpColumns(deps: Deps, input: CreateHttpMonitor) {
+  return {
+    method: input.method,
+    ...encryptHeaders(deps, input.headers),
+    body: input.body,
+    expect_status: input.expectStatus,
+    keyword: input.keyword,
+    keyword_mode: input.keywordMode,
+    follow_redirects: input.followRedirects,
+    max_latency_ms: input.maxLatencyMs,
+  };
+}
+
+export async function createMonitor(deps: Deps, user: User, input: CreateHttpMonitor | CreatePortMonitor) {
+  const http = input.type === "HTTP" || input.type === "KEYWORD" ? input : null;
+  if (!http) await assertPortChecks(deps, user.id);
   const regions = input.regions ?? (await enabledRegions(deps));
-  await checkRules(deps, user, { ...input, regions });
-  await assertTarget(deps, input.target);
-  const enc = encryptHeaders(deps, input.headers);
+  await checkRules(deps, user, { method: "GET", body: null, keyword: null, keywordMode: null, ...input, regions });
+  const pair = await assertTarget(deps, input.type, input.target);
+  const columns = http && httpColumns(deps, http);
 
   const row = await deps.prisma.$transaction(async (tx) => {
     await assertRoom(deps, tx, user.id, false);
+    // After the monitor limit: a create that stops there checks nothing, so it doesn't use up the day.
+    await countTarget(deps, tx, user.id, input.type, pair);
     return tx.monitors.create({
       data: {
         user_id: user.id,
         type: input.type,
         name: input.name,
         target: input.target,
-        method: input.method,
-        ...enc,
-        body: input.body,
-        expect_status: input.expectStatus,
-        keyword: input.keyword,
-        keyword_mode: input.keywordMode,
-        follow_redirects: input.followRedirects,
-        max_latency_ms: input.maxLatencyMs,
+        ...columns,
         timeout_ms: input.timeoutMs,
         interval_s: input.intervalS,
         regions,
         quorum: input.quorum,
         failure_threshold: input.failureThreshold,
         recovery_threshold: input.recoveryThreshold,
-        tls_warn_days: input.tlsWarnDays,
+        ...("tlsWarnDays" in input && { tls_warn_days: input.tlsWarnDays }),
         tags: input.tags,
       },
       select: MONITOR_COLUMNS,
@@ -280,7 +354,11 @@ export async function updateMonitor(deps: Deps, user: User, id: string, patch: U
     quorum: patch.quorum !== undefined ? patch.quorum : cur.quorum,
   };
   await checkRules(deps, user, merged);
-  if (patch.target !== undefined && patch.target !== cur.target) await assertTarget(deps, patch.target);
+  if (patch.target !== undefined && patch.target !== cur.target) {
+    if (isPortType(cur.type)) await assertPortChecks(deps, user.id);
+    const pair = await assertTarget(deps, cur.type, patch.target);
+    await countTarget(deps, deps.prisma, user.id, cur.type, pair);
+  }
 
   const data = {
     ...(patch.name !== undefined && { name: patch.name }),
@@ -310,9 +388,10 @@ export async function updateMonitor(deps: Deps, user: User, id: string, patch: U
   return getMonitor(deps, user.id, id);
 }
 
-/** Which rules a PATCH follows. False for a monitor that isn't the user's: updateMonitor answers 404. */
-export async function isHeartbeat(deps: Deps, userId: string, id: string): Promise<boolean> {
-  return (await deps.prisma.monitors.count({ where: { id, user_id: userId, deleted_at: null, type: "HEARTBEAT" } })) === 1;
+/** Which rules a PATCH follows. Undefined for a monitor that isn't the user's: updateMonitor answers 404. */
+export async function monitorType(deps: Deps, userId: string, id: string): Promise<string | undefined> {
+  const m = await deps.prisma.monitors.findFirst({ where: { id, user_id: userId, deleted_at: null }, select: { type: true } });
+  return m?.type;
 }
 
 /** Only a period or grace that differs from the stored one re-arms. */

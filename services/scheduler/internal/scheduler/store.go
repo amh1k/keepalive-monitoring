@@ -13,15 +13,15 @@ import (
 // Store reads monitors from Postgres as ka_scheduler.
 type Store struct{ Pool *pgxpool.Pool }
 
-// loadSQL is DATABASE.md 5.1 plus max_latency_ms (D10), limited to the types M2 checks.
+// loadSQL is DATABASE.md 5.1 plus max_latency_ms (D10), limited to the types a probe checks.
 const loadSQL = `
 SELECT id::text, type::text, target, method, headers_enc, enc_key_id, body, expect_status, keyword,
        keyword_mode::text, follow_redirects, max_latency_ms, timeout_ms, interval_s, regions, quorum,
        config_version
 FROM monitors
-WHERE paused_at IS NULL AND deleted_at IS NULL AND type IN ('HTTP', 'KEYWORD')`
+WHERE paused_at IS NULL AND deleted_at IS NULL AND type IN ('HTTP', 'KEYWORD', 'TCP', 'TLS')`
 
-// LoadMonitors returns every live HTTP and KEYWORD monitor.
+// LoadMonitors returns every live monitor that a probe checks: all types but HEARTBEAT.
 func (s *Store) LoadMonitors(ctx context.Context) ([]Monitor, error) {
 	rows, err := s.Pool.Query(ctx, loadSQL)
 	if err != nil {
@@ -34,7 +34,7 @@ func (s *Store) LoadMonitors(ctx context.Context) ([]Monitor, error) {
 	return ms, nil
 }
 
-// LoadMonitor returns one monitor if it is live, HTTP or KEYWORD.
+// LoadMonitor returns one monitor if it is live and checked by a probe.
 func (s *Store) LoadMonitor(ctx context.Context, id string) (Monitor, bool, error) {
 	rows, err := s.Pool.Query(ctx, loadSQL+` AND id = $1::uuid`, id)
 	if err != nil {

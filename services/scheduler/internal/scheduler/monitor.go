@@ -11,9 +11,9 @@ import (
 	"github.com/amh1k/keepalive-monitoring/pkg/secrets"
 )
 
-// Monitor is the scheduler's view of one live HTTP or KEYWORD monitor (DATABASE.md 5.1).
+// Monitor is the scheduler's view of one live monitor that a probe checks (DATABASE.md 5.1).
 type Monitor struct {
-	ID, Type, Target, Method string // Type "HTTP" | "KEYWORD"
+	ID, Type, Target, Method string // Type "HTTP" | "KEYWORD" | "TCP" | "TLS"
 	HeadersEnc               []byte
 	EncKeyID                 *int16
 	Body                     *string
@@ -74,7 +74,14 @@ func Quorum(m Monitor) int32 {
 }
 
 // BuildSpec turns a monitor into the CheckSpec the probe runs, decrypting its headers.
+// A TCP or TLS spec has only a type, target and timeout.
 func BuildSpec(m Monitor, ring *secrets.KeyRing) (*kapb.CheckSpec, error) {
+	switch m.Type {
+	case "TCP":
+		return &kapb.CheckSpec{Type: kapb.CheckSpec_TYPE_TCP, Target: m.Target, TimeoutMs: m.TimeoutMs}, nil
+	case "TLS":
+		return &kapb.CheckSpec{Type: kapb.CheckSpec_TYPE_TLS, Target: m.Target, TimeoutMs: m.TimeoutMs}, nil
+	}
 	spec := &kapb.CheckSpec{
 		Type:            kapb.CheckSpec_TYPE_HTTP,
 		Target:          m.Target,

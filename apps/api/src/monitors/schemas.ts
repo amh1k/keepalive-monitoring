@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { UnsafeMonitorUrlError, validateMonitorUrl } from "../lib/ssrf.js";
+import { formatHostPort, parseHostPort, UnsafeMonitorUrlError, validateMonitorUrl } from "../lib/ssrf.js";
 
 const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
 const RESERVED_HEADERS = new Set(["host", "content-length", "transfer-encoding", "connection", "user-agent"]);
@@ -39,6 +39,18 @@ const targetSchema = z
     }
   });
 
+/** Becomes the text that is stored: lower case, the port always written. Syntax only, like targetSchema. */
+const hostPortSchema = (defaultPort?: number) =>
+  z.string().max(2048).transform((t, ctx) => {
+    try {
+      return formatHostPort(parseHostPort(t, defaultPort));
+    } catch (e) {
+      if (!(e instanceof UnsafeMonitorUrlError)) throw e;
+      ctx.addIssue({ code: "custom", message: e.message });
+      return z.NEVER;
+    }
+  });
+
 const fields = {
   name: z.string().min(1).max(100),
   target: targetSchema,
@@ -63,7 +75,7 @@ const fields = {
 };
 
 type Shape = {
-  type?: "HTTP" | "KEYWORD";
+  type?: "HTTP" | "KEYWORD" | "TCP" | "TLS";
   method?: string;
   body?: string | null;
   keyword?: string | null;
@@ -114,6 +126,47 @@ const createHttpSchema = z
   .superRefine(checkCrossFields);
 export type CreateHttpMonitor = z.infer<typeof createHttpSchema>;
 
+/** What a TCP or TLS monitor has: no HTTP field, and no latency limit, which the probe ignores for them. */
+const portFields = {
+  name: fields.name,
+  timeoutMs: fields.timeoutMs,
+  intervalS: fields.intervalS,
+  regions: fields.regions,
+  quorum: fields.quorum,
+  failureThreshold: fields.failureThreshold,
+  recoveryThreshold: fields.recoveryThreshold,
+  tags: fields.tags,
+};
+const portDefaults = {
+  ...portFields,
+  timeoutMs: fields.timeoutMs.default(10000),
+  intervalS: fields.intervalS.default(60),
+  regions: fields.regions.optional(), // default: all enabled regions
+  quorum: fields.quorum.default(null),
+  failureThreshold: fields.failureThreshold.default(2),
+  recoveryThreshold: fields.recoveryThreshold.default(2),
+  tags: fields.tags.default([]),
+};
+const tcpTarget = hostPortSchema();
+const tlsTarget = hostPortSchema(443);
+
+/** Names the fields this type doesn't have. */
+const only = (type: "TCP" | "TLS") => ({
+  error: (iss: { code?: string; keys?: string[] }) => {
+    if (iss.code !== "unrecognized_keys") return undefined;
+    const keys = iss.keys ?? [];
+    return keys.includes("type") ? "A monitor's type can't be changed" : `Not available for ${type} monitors: ${keys.join(", ")}`;
+  },
+});
+
+const createTcpSchema = z
+  .strictObject({ type: z.literal("TCP"), target: tcpTarget, ...portDefaults }, only("TCP"))
+  .superRefine(checkCrossFields);
+const createTlsSchema = z
+  .strictObject({ type: z.literal("TLS"), target: tlsTarget, ...portDefaults, tlsWarnDays: fields.tlsWarnDays.default(14) }, only("TLS"))
+  .superRefine(checkCrossFields);
+export type CreatePortMonitor = z.infer<typeof createTcpSchema> | z.infer<typeof createTlsSchema>;
+
 const schedule = {
   periodS: z.number().int().min(60).max(30 * 24 * 3600),
   graceS: z.number().int().min(0).max(24 * 3600),
@@ -130,7 +183,9 @@ const createHeartbeatSchema = z
 export type CreateHeartbeat = z.infer<typeof createHeartbeatSchema>;
 
 /** One member per kind of monitor, each with its own fields. */
-export const createMonitorSchema = z.discriminatedUnion("type", [createHttpSchema, createHeartbeatSchema]);
+export const createMonitorSchema = z.discriminatedUnion("type", [
+  createHttpSchema, createTcpSchema, createTlsSchema, createHeartbeatSchema,
+]);
 export type CreateMonitor = z.infer<typeof createMonitorSchema>;
 
 /** Throws a ZodError. Without a known type the union only reports `type`: such a body is read as an HTTP monitor's, so every wrong field is named. */
@@ -167,6 +222,13 @@ export const updateMonitorSchema = z
   .strict()
   .superRefine(checkCrossFields);
 export type UpdateMonitor = z.infer<typeof updateMonitorSchema>;
+
+/** Partial, for a TCP or TLS monitor. */
+export const updateTcpSchema = z
+  .strictObject({ target: tcpTarget, ...portFields }, only("TCP")).partial().superRefine(checkCrossFields);
+export const updateTlsSchema = z
+  .strictObject({ target: tlsTarget, ...portFields, tlsWarnDays: fields.tlsWarnDays }, only("TLS")).partial()
+  .superRefine(checkCrossFields);
 
 /** All that can change about a cron job monitor. */
 export const updateHeartbeatSchema = z.object({ name: fields.name, tags: fields.tags, ...schedule }).partial().strict();

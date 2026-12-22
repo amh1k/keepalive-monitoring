@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
 	"github.com/amh1k/keepalive-monitoring/pkg/secrets"
 )
@@ -122,5 +124,38 @@ func TestBuildSpec(t *testing.T) {
 	m.EncKeyID = ptr(int16(9))
 	if _, err := BuildSpec(m, ring); err == nil {
 		t.Fatal("unknown key must fail")
+	}
+}
+
+// The row carries HTTP values, some of them column defaults; none may reach the probe.
+func testBuildSpecPort(t *testing.T, typ, target string, want kapb.CheckSpec_Type) {
+	t.Helper()
+	m := Monitor{
+		ID: "m1", Type: typ, Target: target, Method: "GET", HeadersEnc: []byte("x"), Body: ptr("b"),
+		ExpectStatus: [][2]int32{{200, 399}}, Keyword: ptr("k"), KeywordMode: ptr("NOT_CONTAINS"),
+		FollowRedirects: true, MaxLatencyMs: ptr(int32(500)), TimeoutMs: 7000, IntervalS: 60,
+	}
+	spec, err := BuildSpec(m, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := (&kapb.CheckSpec{Type: want, Target: target, TimeoutMs: 7000}); !proto.Equal(spec, w) {
+		t.Fatalf("spec %v, want %v", spec, w)
+	}
+}
+
+func TestBuildSpecTCP(t *testing.T) {
+	testBuildSpecPort(t, "TCP", "db.example.com:5432", kapb.CheckSpec_TYPE_TCP)
+}
+
+func TestBuildSpecTLS(t *testing.T) {
+	testBuildSpecPort(t, "TLS", "mail.example.com:993", kapb.CheckSpec_TYPE_TLS)
+}
+
+func TestBuildSpecRefusesOtherTypes(t *testing.T) {
+	for _, typ := range []string{"HEARTBEAT", ""} {
+		if spec, err := BuildSpec(Monitor{ID: "m1", Type: typ}, nil); err == nil {
+			t.Errorf("type %q gave %v", typ, spec)
+		}
 	}
 }

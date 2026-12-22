@@ -5,7 +5,10 @@ import { getPolicies, putPolicies } from "../channels/service.js";
 import { putPoliciesSchema } from "../channels/schemas.js";
 import { HttpError } from "../lib/errors.js";
 import { rotatePingToken } from "./heartbeats.js";
-import { checksQuery, historyQuery, idParam, latencyQuery, parseCreateMonitor, roundsQuery, updateHeartbeatSchema, updateMonitorSchema } from "./schemas.js";
+import {
+  checksQuery, historyQuery, idParam, latencyQuery, parseCreateMonitor, roundsQuery, updateHeartbeatSchema, updateMonitorSchema,
+  updateTcpSchema, updateTlsSchema,
+} from "./schemas.js";
 import * as svc from "./service.js";
 
 export function monitorsRouter(deps: Deps): Router {
@@ -38,12 +41,14 @@ export function monitorsRouter(deps: Deps): Router {
   });
   r.patch("/:id", async (req, res) => {
     const monitorId = id(req.params);
-    if (await svc.isHeartbeat(deps, req.user!.id, monitorId)) {
+    const type = await svc.monitorType(deps, req.user!.id, monitorId);
+    if (type === "HEARTBEAT") {
       const patch = updateHeartbeatSchema.parse(req.body ?? {});
       res.json({ monitor: await svc.updateHeartbeat(deps, req.user!.id, monitorId, patch) });
       return;
     }
-    const patch = updateMonitorSchema.parse(req.body ?? {});
+    const schema = type === "TCP" ? updateTcpSchema : type === "TLS" ? updateTlsSchema : updateMonitorSchema;
+    const patch = schema.parse(req.body ?? {});
     res.json({ monitor: await svc.updateMonitor(deps, req.user!, monitorId, patch) });
   });
   r.post("/:id/pause", async (req, res) => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   checksQuery, createMonitorSchema, latencyQuery, parseCreateMonitor, roundsQuery, updateHeartbeatSchema, updateMonitorSchema,
+  updateTcpSchema, updateTlsSchema,
 } from "../../../src/monitors/schemas.js";
 
 const base = { type: "HTTP", name: "Site", target: "https://example.com/health" };
@@ -163,7 +164,7 @@ describe("cron job monitors", () => {
   };
 
   it("a body without a known type still names every wrong field", () => {
-    for (const body of [{}, { type: "TCP" }, { type: null, name: "" }]) {
+    for (const body of [{}, { type: "FTP" }, { type: null, name: "" }]) {
       const got = issues(body);
       expect(got.map((i) => i.path.join("."))).toEqual(["type", "name", "target"]);
       expect(got[0]).toMatchObject({ code: "invalid_value", message: 'Invalid option: expected one of "HTTP"|"KEYWORD"' });
@@ -175,6 +176,69 @@ describe("cron job monitors", () => {
     expect(issues({ type: "HTTP", name: "", target: "ftp://x" }).map((i) => i.path.join("."))).toEqual(["name", "target"]);
     expect(issues({ type: "HEARTBEAT", name: "", periodS: 1 }).map((i) => i.path.join("."))).toEqual(["name", "periodS"]);
     expect(issues({ type: "KEYWORD", name: "x", target: "https://example.com" })).toMatchObject([{ code: "custom", path: ["keyword"] }]);
+  });
+});
+
+describe("TCP and TLS monitors", () => {
+  const tcp = { type: "TCP", name: "Database", target: "DB.example.com.:5432" };
+  const tls = { type: "TLS", name: "Mail", target: "mail.example.com" };
+  const HTTP_ONLY = {
+    method: "GET", body: null, headers: {}, expectStatus: [[200, 399]], keyword: null, keywordMode: null,
+    followRedirects: false, maxLatencyMs: null,
+  };
+  const messages = (r: { success: boolean; error?: { issues: { message: string }[] } }) => r.error?.issues.map((i) => i.message) ?? [];
+
+  it("defaults, and the target as it will be stored", () => {
+    const common = { timeoutMs: 10000, intervalS: 60, quorum: null, failureThreshold: 2, recoveryThreshold: 2, tags: [] };
+    expect(createMonitorSchema.parse(tcp)).toEqual({ ...tcp, ...common, target: "db.example.com:5432" });
+    expect(createMonitorSchema.parse(tls)).toEqual({ ...tls, ...common, target: "mail.example.com:443", tlsWarnDays: 14 });
+    expect(createMonitorSchema.parse({ ...tls, target: "mail.example.com:993" })).toMatchObject({ target: "mail.example.com:993" });
+  });
+
+  it("only a TLS target may leave out the port", () => {
+    expect(messages(createMonitorSchema.safeParse({ ...tcp, target: "db.example.com" }))).toEqual(["Add a port, such as example.com:5432"]);
+    expect(messages(updateTcpSchema.safeParse({ target: "db.example.com" }))).toEqual(["Add a port, such as example.com:5432"]);
+    expect(updateTlsSchema.parse({ target: "[2606:4700::1111]" })).toEqual({ target: "[2606:4700::1111]:443" });
+  });
+
+  it("a wrong target is reported under target", () => {
+    for (const target of ["https://example.com", "example.com:0", "2001:db8::1:443", "", 5432, null, "a".repeat(3000)]) {
+      for (const base of [tcp, tls]) {
+        const r = createMonitorSchema.safeParse({ ...base, target });
+        expect(r.error?.issues.map((i) => i.path), `${base.type} ${String(target).slice(0, 40)}`).toEqual([["target"]]);
+      }
+    }
+  });
+
+  it("refuses each HTTP field by name, on create and update", () => {
+    for (const [field, value] of Object.entries(HTTP_ONLY)) {
+      for (const [type, schema, body] of [
+        ["TCP", createMonitorSchema, { ...tcp, [field]: value }], ["TLS", createMonitorSchema, { ...tls, [field]: value }],
+        ["TCP", updateTcpSchema, { [field]: value }], ["TLS", updateTlsSchema, { [field]: value }],
+      ] as const) {
+        expect(messages(schema.safeParse(body)), `${type} ${field}`).toEqual([`Not available for ${type} monitors: ${field}`]);
+      }
+    }
+    expect(messages(createMonitorSchema.safeParse({ ...tcp, tlsWarnDays: 14 }))).toEqual(["Not available for TCP monitors: tlsWarnDays"]);
+    expect(messages(updateTcpSchema.safeParse({ tlsWarnDays: 14 }))).toEqual(["Not available for TCP monitors: tlsWarnDays"]);
+    expect(createMonitorSchema.safeParse({ ...tcp, isDemo: true }).success).toBe(false);
+  });
+
+  it("the type can't change", () => {
+    for (const schema of [updateTcpSchema, updateTlsSchema]) {
+      for (const type of ["HTTP", "TCP", "TLS", "HEARTBEAT"]) {
+        expect(messages(schema.safeParse({ type }))).toEqual(["A monitor's type can't be changed"]);
+      }
+    }
+  });
+
+  it("an update has no defaults and keeps the limits", () => {
+    expect(updateTcpSchema.parse({})).toEqual({});
+    expect(updateTlsSchema.parse({ tlsWarnDays: 30 })).toEqual({ tlsWarnDays: 30 });
+    for (const bad of [{ intervalS: 10 }, { timeoutMs: 1 }, { regions: ["fra"], quorum: 2 }, { name: "" }]) {
+      expect(updateTcpSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+      expect(createMonitorSchema.safeParse({ ...tls, ...bad }).success, JSON.stringify(bad)).toBe(false);
+    }
   });
 });
 
