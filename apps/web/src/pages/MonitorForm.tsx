@@ -2,11 +2,12 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useForm, type FieldPath } from "react-hook-form";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../api/client";
-import { useCreateMonitor, useMonitor, useRegions, useUpdateMonitor } from "../api/queries";
-import type { CreateMonitorInput, MonitorDetail, StatusRange } from "../api/types";
+import { useCreateCron, useCreateMonitor, useMonitor, useRegions, useUpdateMonitor } from "../api/queries";
+import type { CreateMonitorInput, MonitorDetail, MonitorType, StatusRange } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import s from "../components/app.module.css";
+import { amount, every, GRACES_S, PERIODS_S, scheduleText } from "../components/cron";
 import { LoadError, Loading } from "../components/LoadState";
 import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
@@ -20,7 +21,7 @@ export const GUEST_MIN_INTERVAL_S = 60;
 type Values = {
   name: string;
   target: string;
-  type: "HTTP" | "KEYWORD";
+  type: MonitorType;
   keyword: string;
   keywordMode: "CONTAINS" | "NOT_CONTAINS";
   intervalS: string;
@@ -34,11 +35,13 @@ type Values = {
   maxLatencyMs: string;
   tlsWarnDays: string;
   quorum: string;
+  periodS: string;
+  graceS: string;
 };
 
 const FIELDS = new Set<string>([
   "name", "target", "type", "keyword", "keywordMode", "intervalS", "regions", "method", "expectStatus",
-  "timeoutMs", "headers", "body", "followRedirects", "maxLatencyMs", "tlsWarnDays", "quorum",
+  "timeoutMs", "headers", "body", "followRedirects", "maxLatencyMs", "tlsWarnDays", "quorum", "periodS", "graceS",
 ]);
 
 const DEFAULTS: Values = {
@@ -58,14 +61,21 @@ const DEFAULTS: Values = {
   maxLatencyMs: "",
   tlsWarnDays: "14",
   quorum: "",
+  periodS: "86400",
+  graceS: "300",
 };
+
+/** The choices, and the stored value when it isn't one of them, so saving doesn't change it. */
+const withStored = (list: number[], stored: number | null | undefined) =>
+  stored == null || list.includes(stored) ? list : [...list, stored].sort((a, b) => a - b);
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 const formatInterval = (s: number) => (s < 60 ? `${s} s` : s < 3600 ? `${s / 60} min` : `${s / 3600} h`);
 
 function valuesFrom(m: MonitorDetail): Values {
   return {
     name: m.name,
-    target: m.target,
+    target: m.target ?? "",
     type: m.type,
     keyword: m.keyword ?? "",
     keywordMode: m.keywordMode ?? "CONTAINS",
@@ -80,6 +90,8 @@ function valuesFrom(m: MonitorDetail): Values {
     maxLatencyMs: m.maxLatencyMs == null ? "" : String(m.maxLatencyMs),
     tlsWarnDays: String(m.tlsWarnDays ?? DEFAULTS.tlsWarnDays),
     quorum: m.quorum == null ? "" : String(m.quorum),
+    periodS: String(m.heartbeat?.periodS ?? DEFAULTS.periodS),
+    graceS: String(m.heartbeat?.graceS ?? DEFAULTS.graceS),
   };
 }
 
@@ -148,6 +160,7 @@ function MonitorFields(props: FieldsProps) {
   const regions = useRegions();
   const city = useCityName();
   const create = useCreateMonitor();
+  const createCron = useCreateCron();
   const editing = props.mode === "edit" ? props.monitor : null;
   const update = useUpdateMonitor(editing?.id ?? "");
   const [replaceHeaders, setReplaceHeaders] = useState(editing === null);
@@ -183,6 +196,8 @@ function MonitorFields(props: FieldsProps) {
   const isGuest = me.data?.isGuest ?? false;
   const intervals = INTERVALS_S.filter((s) => !isGuest || s >= GUEST_MIN_INTERVAL_S);
   const type = watch("type");
+  const cron = type === "HEARTBEAT";
+  const stored = editing?.heartbeat;
   const method = watch("method");
   const address = watch("target");
   const hasCertificate = (target: string) => features.certificates && /^\s*https:/i.test(target);
@@ -192,6 +207,7 @@ function MonitorFields(props: FieldsProps) {
       setError(name, { message });
       rejected();
     };
+    if (v.type === "HEARTBEAT") return submitCron(v);
     const expectStatus = parseStatus(v.expectStatus);
     if (!expectStatus) return reject("expectStatus", "Use codes or ranges, e.g. 200-299, 301");
     const headers = replaceHeaders ? parseHeaders(v.headers) : {};
@@ -239,6 +255,25 @@ function MonitorFields(props: FieldsProps) {
       rejected();
     }
   }, rejected);
+
+  /** A cron job has nothing to check, so only its name and schedule are sent. */
+  async function submitCron(v: Values) {
+    const name = v.name.trim();
+    const graceS = Number(v.graceS);
+    try {
+      if (editing) {
+        // A cron expression has no period: leaving it out keeps it.
+        await update.mutateAsync({ name, graceS, ...(stored?.cronExpr == null && { periodS: Number(v.periodS) }) });
+        void navigate(`/app/monitors/${editing.id}`);
+      } else {
+        const m = await createCron.mutateAsync({ type: "HEARTBEAT", name, periodS: Number(v.periodS), graceS });
+        void navigate(`/app/monitors/${m.id}`);
+      }
+    } catch (e) {
+      applyApiError(e);
+      rejected();
+    }
+  }
 
   function applyApiError(e: unknown) {
     if (!(e instanceof ApiError)) {
@@ -298,29 +333,35 @@ function MonitorFields(props: FieldsProps) {
           </p>
         )}
 
-        <div className={s.field}>
-          <label htmlFor={`${uid}-target`}>URL</label>
-          <input
-            className={s.input}
-            type="url"
-            inputMode="url"
-            placeholder="https://example.com/health"
-            {...field("target")}
-            {...register("target", {
-              required: "Enter the URL to check",
-              pattern: { value: /^https?:\/\/\S+$/i, message: "Use an http:// or https:// URL" },
-            })}
-          />
-          {err("target")}
-        </div>
+        {!cron && (
+          <div className={s.field}>
+            <label htmlFor={`${uid}-target`}>URL</label>
+            <input
+              className={s.input}
+              type="url"
+              inputMode="url"
+              placeholder="https://example.com/health"
+              {...field("target")}
+              {...register("target", {
+                required: "Enter the URL to check",
+                pattern: { value: /^https?:\/\/\S+$/i, message: "Use an http:// or https:// URL" },
+              })}
+            />
+            {err("target")}
+          </div>
+        )}
 
         <div className={s.field}>
           <label htmlFor={`${uid}-name`}>Name</label>
           <input
             className={s.input}
-            placeholder={/^\s*https?:\/\/./i.test(address) ? defaultName(address) : "The address's host"}
+            placeholder={cron ? "Nightly backup" : /^\s*https?:\/\/./i.test(address) ? defaultName(address) : "The address's host"}
             {...field("name")}
-            {...register("name", { maxLength: { value: 100, message: "At most 100 characters" } })}
+            {...register("name", {
+              maxLength: { value: 100, message: "At most 100 characters" },
+              // A cron job has no address to be named after.
+              validate: (v, all) => all.type !== "HEARTBEAT" || v.trim() !== "" || "Enter a name",
+            })}
           />
           {err("name")}
         </div>
@@ -331,21 +372,65 @@ function MonitorFields(props: FieldsProps) {
             <select className={s.input} disabled={editing !== null} {...field("type")} {...register("type")}>
               <option value="HTTP">HTTP status</option>
               <option value="KEYWORD">Keyword</option>
+              {(features.heartbeats || cron) && <option value="HEARTBEAT">Cron job</option>}
             </select>
             {err("type")}
           </div>
-          <div className={s.field}>
-            <label htmlFor={`${uid}-intervalS`}>Interval</label>
-            <select className={s.input} {...field("intervalS")} {...register("intervalS")}>
-              {intervals.map((i) => (
-                <option key={i} value={String(i)}>
-                  Every {formatInterval(i)}
-                </option>
-              ))}
-            </select>
-            {err("intervalS")}
-          </div>
+          {!cron && (
+            <div className={s.field}>
+              <label htmlFor={`${uid}-intervalS`}>Interval</label>
+              <select className={s.input} {...field("intervalS")} {...register("intervalS")}>
+                {intervals.map((i) => (
+                  <option key={i} value={String(i)}>
+                    Every {formatInterval(i)}
+                  </option>
+                ))}
+              </select>
+              {err("intervalS")}
+            </div>
+          )}
         </div>
+
+        {cron && (
+          <div className={styles.row}>
+            {stored?.cronExpr != null ? (
+              <div className={s.field}>
+                <span className={styles.label}>Schedule</span>
+                <span className={s.mono}>{scheduleText(stored)}</span>
+              </div>
+            ) : (
+              <div className={s.field}>
+                <label htmlFor={`${uid}-periodS`}>How often it runs</label>
+                <select className={s.input} {...field("periodS", true)} {...register("periodS")}>
+                  {withStored(PERIODS_S, stored?.periodS).map((p) => (
+                    <option key={p} value={String(p)}>
+                      {capital(every(p))}
+                    </option>
+                  ))}
+                </select>
+                {help("periodS", "The next ping is expected this long after the last one.")}
+                {err("periodS")}
+              </div>
+            )}
+            <div className={s.field}>
+              <label htmlFor={`${uid}-graceS`}>How long to wait before alerting</label>
+              <select className={s.input} {...field("graceS", true)} {...register("graceS")}>
+                {withStored(GRACES_S, stored?.graceS).map((g) => (
+                  <option key={g} value={String(g)}>
+                    {g === 0 ? "Don't wait" : amount(g)}
+                  </option>
+                ))}
+              </select>
+              {help("graceS", "Room for a late start or a longer run. After it, the run counts as missed.")}
+              {err("graceS")}
+            </div>
+            {!editing && (
+              <p className={styles.help} style={{ gridColumn: "1 / -1", margin: 0 }}>
+                After saving you get a URL that the job calls at the end of every run. No alert is sent before its first call.
+              </p>
+            )}
+          </div>
+        )}
 
         {type === "KEYWORD" && (
           <div className={styles.row}>
@@ -365,122 +450,126 @@ function MonitorFields(props: FieldsProps) {
           </div>
         )}
 
-        <fieldset className={styles.cities} {...field("regions")}>
-          <legend>Check from</legend>
-          {(regions.data ?? []).map((r) => (
-            <label key={r.code} className={styles.check}>
-              <input type="checkbox" value={r.code} {...register("regions")} /> {city(r.code)}
-            </label>
-          ))}
-          {regions.isPending && <span className={s.muted}>Loading cities…</span>}
-          {regions.isError && (
-            <span role="alert">
-              The cities could not be loaded.{" "}
-              <button type="button" className={s.linkbtn} onClick={() => void regions.refetch()}>
-                Try again
-              </button>
-            </span>
-          )}
-          {err("regions")}
-        </fieldset>
-
-        <details className={styles.advanced}>
-          <summary>Advanced</summary>
-          <div className={styles.advancedBody}>
-            <div className={styles.row}>
-              <div className={s.field}>
-                <label htmlFor={`${uid}-method`}>Method</label>
-                <select className={s.input} {...field("method")} {...register("method")}>
-                  <option value="GET">GET</option>
-                  <option value="HEAD">HEAD</option>
-                  <option value="POST">POST</option>
-                </select>
-                {err("method")}
-              </div>
-              <div className={s.field}>
-                <label htmlFor={`${uid}-expectStatus`}>Expected status</label>
-                <input className={s.input} {...field("expectStatus", true)} {...register("expectStatus")} />
-                {help("expectStatus", "Codes or ranges that count as up, such as 200-299, 301. Any other code fails the check.")}
-                {err("expectStatus")}
-              </div>
-            </div>
-            <div className={styles.row}>
-              <div className={s.field}>
-                <label htmlFor={`${uid}-timeoutMs`}>Timeout (ms)</label>
-                <input className={s.input} type="number" min={1000} max={30000} step={500} {...field("timeoutMs", true)} {...register("timeoutMs", range(1000, 30000))} />
-                {help("timeoutMs", "How long a city waits for the full answer before its check fails. 1000 to 30000.")}
-                {err("timeoutMs")}
-              </div>
-              <div className={s.field}>
-                <label htmlFor={`${uid}-maxLatencyMs`}>Max latency (ms)</label>
-                <input className={s.input} type="number" min={1} max={30000} placeholder="No limit" {...field("maxLatencyMs", true)} {...register("maxLatencyMs", range(1, 30000))} />
-                {help("maxLatencyMs", "A correct answer that takes longer than this fails the check. Empty means no limit.")}
-                {err("maxLatencyMs")}
-              </div>
-              <div className={s.field}>
-                <label htmlFor={`${uid}-quorum`}>Cities that must agree</label>
-                <input className={s.input} type="number" min={1} placeholder="Majority" {...field("quorum", true)} {...register("quorum", { min: { value: 1, message: "At least 1" } })} />
-                {help("quorum", "How many cities must fail in the same round before it counts as down. Empty means a majority.")}
-                {err("quorum")}
-              </div>
-            </div>
-            {hasCertificate(address) && (
-              <div className={s.field}>
-                <label htmlFor={`${uid}-tlsWarnDays`}>Warn me this many days before</label>
-                <input
-                  className={s.input}
-                  type="number"
-                  min={1}
-                  max={90}
-                  {...field("tlsWarnDays", true)}
-                  {...register("tlsWarnDays", {
-                    required: "Use 1 to 90",
-                    ...range(1, 90),
-                    validate: (v) => Number.isInteger(Number(v)) || "Use a whole number",
-                  })}
-                />
-                {help("tlsWarnDays", "The first warning is sent this many days before the certificate expires. 1 to 90.")}
-                {err("tlsWarnDays")}
-              </div>
-            )}
-            <div className={s.field}>
-              {editing && !replaceHeaders ? (
-                <>
-                  <span className={styles.label}>Headers</span>
-                  <div className={styles.headerNames}>
-                    <span>{editing.headerNames.length ? editing.headerNames.join(", ") : "None"}</span>
-                    <span className={s.muted}>Values are never shown.</span>
-                    <button type="button" className={cx(s.btn, s.line, s.sm)} onClick={() => setReplaceHeaders(true)}>
-                      Replace headers
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <label htmlFor={`${uid}-headers`}>Headers</label>
-                  <textarea
-                    className={cx(s.input, styles.area)}
-                    rows={3}
-                    placeholder={"Authorization: Bearer …\nX-Env: production"}
-                    {...field("headers")}
-                    {...register("headers")}
-                  />
-                </>
+        {!cron && (
+          <>
+            <fieldset className={styles.cities} {...field("regions")}>
+              <legend>Check from</legend>
+              {(regions.data ?? []).map((r) => (
+                <label key={r.code} className={styles.check}>
+                  <input type="checkbox" value={r.code} {...register("regions")} /> {city(r.code)}
+                </label>
+              ))}
+              {regions.isPending && <span className={s.muted}>Loading cities…</span>}
+              {regions.isError && (
+                <span role="alert">
+                  The cities could not be loaded.{" "}
+                  <button type="button" className={s.linkbtn} onClick={() => void regions.refetch()}>
+                    Try again
+                  </button>
+                </span>
               )}
-              {err("headers")}
-            </div>
-            {method === "POST" && (
-              <div className={s.field}>
-                <label htmlFor={`${uid}-body`}>Body</label>
-                <textarea className={cx(s.input, styles.area)} rows={3} {...field("body")} {...register("body")} />
-                {err("body")}
+              {err("regions")}
+            </fieldset>
+
+            <details className={styles.advanced}>
+              <summary>Advanced</summary>
+              <div className={styles.advancedBody}>
+                <div className={styles.row}>
+                  <div className={s.field}>
+                    <label htmlFor={`${uid}-method`}>Method</label>
+                    <select className={s.input} {...field("method")} {...register("method")}>
+                      <option value="GET">GET</option>
+                      <option value="HEAD">HEAD</option>
+                      <option value="POST">POST</option>
+                    </select>
+                    {err("method")}
+                  </div>
+                  <div className={s.field}>
+                    <label htmlFor={`${uid}-expectStatus`}>Expected status</label>
+                    <input className={s.input} {...field("expectStatus", true)} {...register("expectStatus")} />
+                    {help("expectStatus", "Codes or ranges that count as up, such as 200-299, 301. Any other code fails the check.")}
+                    {err("expectStatus")}
+                  </div>
+                </div>
+                <div className={styles.row}>
+                  <div className={s.field}>
+                    <label htmlFor={`${uid}-timeoutMs`}>Timeout (ms)</label>
+                    <input className={s.input} type="number" min={1000} max={30000} step={500} {...field("timeoutMs", true)} {...register("timeoutMs", range(1000, 30000))} />
+                    {help("timeoutMs", "How long a city waits for the full answer before its check fails. 1000 to 30000.")}
+                    {err("timeoutMs")}
+                  </div>
+                  <div className={s.field}>
+                    <label htmlFor={`${uid}-maxLatencyMs`}>Max latency (ms)</label>
+                    <input className={s.input} type="number" min={1} max={30000} placeholder="No limit" {...field("maxLatencyMs", true)} {...register("maxLatencyMs", range(1, 30000))} />
+                    {help("maxLatencyMs", "A correct answer that takes longer than this fails the check. Empty means no limit.")}
+                    {err("maxLatencyMs")}
+                  </div>
+                  <div className={s.field}>
+                    <label htmlFor={`${uid}-quorum`}>Cities that must agree</label>
+                    <input className={s.input} type="number" min={1} placeholder="Majority" {...field("quorum", true)} {...register("quorum", { min: { value: 1, message: "At least 1" } })} />
+                    {help("quorum", "How many cities must fail in the same round before it counts as down. Empty means a majority.")}
+                    {err("quorum")}
+                  </div>
+                </div>
+                {hasCertificate(address) && (
+                  <div className={s.field}>
+                    <label htmlFor={`${uid}-tlsWarnDays`}>Warn me this many days before</label>
+                    <input
+                      className={s.input}
+                      type="number"
+                      min={1}
+                      max={90}
+                      {...field("tlsWarnDays", true)}
+                      {...register("tlsWarnDays", {
+                        required: "Use 1 to 90",
+                        ...range(1, 90),
+                        validate: (v) => Number.isInteger(Number(v)) || "Use a whole number",
+                      })}
+                    />
+                    {help("tlsWarnDays", "The first warning is sent this many days before the certificate expires. 1 to 90.")}
+                    {err("tlsWarnDays")}
+                  </div>
+                )}
+                <div className={s.field}>
+                  {editing && !replaceHeaders ? (
+                    <>
+                      <span className={styles.label}>Headers</span>
+                      <div className={styles.headerNames}>
+                        <span>{editing.headerNames.length ? editing.headerNames.join(", ") : "None"}</span>
+                        <span className={s.muted}>Values are never shown.</span>
+                        <button type="button" className={cx(s.btn, s.line, s.sm)} onClick={() => setReplaceHeaders(true)}>
+                          Replace headers
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <label htmlFor={`${uid}-headers`}>Headers</label>
+                      <textarea
+                        className={cx(s.input, styles.area)}
+                        rows={3}
+                        placeholder={"Authorization: Bearer …\nX-Env: production"}
+                        {...field("headers")}
+                        {...register("headers")}
+                      />
+                    </>
+                  )}
+                  {err("headers")}
+                </div>
+                {method === "POST" && (
+                  <div className={s.field}>
+                    <label htmlFor={`${uid}-body`}>Body</label>
+                    <textarea className={cx(s.input, styles.area)} rows={3} {...field("body")} {...register("body")} />
+                    {err("body")}
+                  </div>
+                )}
+                <label className={styles.check}>
+                  <input type="checkbox" {...field("followRedirects")} {...register("followRedirects")} /> Follow redirects
+                </label>
               </div>
-            )}
-            <label className={styles.check}>
-              <input type="checkbox" {...field("followRedirects")} {...register("followRedirects")} /> Follow redirects
-            </label>
-          </div>
-        </details>
+            </details>
+          </>
+        )}
 
         <div className={styles.buttons}>
           <button className={cx(s.btn, s.primary)} type="submit" disabled={isSubmitting}>

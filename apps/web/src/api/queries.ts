@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { mergeSnapshot, withAsOf, type MonitorData } from "../live/merge";
 import { api, type ApiError } from "./client";
+import { holdPingUrl } from "./pingUrl";
 import type {
   Provider,
   SignInMethods,
@@ -19,6 +20,7 @@ import type {
   LinkIncident,
   Policy,
   CheckPoint,
+  CreateCronInput,
   CreateMonitorInput,
   HistoryRound,
   LatencyPoint,
@@ -26,6 +28,7 @@ import type {
   MonitorSummary,
   Region,
   RoundRow,
+  UpdateMonitorInput,
 } from "./types";
 
 export const keys = {
@@ -131,7 +134,32 @@ export function useCreateMonitor(): UseMutationResult<MonitorDetail, ApiError, C
   });
 }
 
-export function useUpdateMonitor(id: string): UseMutationResult<MonitorDetail, ApiError, Partial<CreateMonitorInput>> {
+/** The ping URL goes to holdPingUrl, not into the result: results stay in the mutation cache. */
+export function useCreateCron(): UseMutationResult<MonitorDetail, ApiError, CreateCronInput> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input) => {
+      const { monitor, pingUrl } = await api<{ monitor: MonitorDetail; pingUrl: string }>("/api/v2/monitors", { method: "POST", json: input });
+      holdPingUrl(monitor.id, pingUrl);
+      return monitor;
+    },
+    onSuccess: async (m) => {
+      qc.setQueryData(keys.monitor(m.id), withAsOf(m));
+      await qc.invalidateQueries({ queryKey: keys.monitors, exact: true });
+    },
+  });
+}
+
+/** Replaces the ping URL and hands the new one to `show`; like above, it is not in the result. */
+export function useReplacePingUrl(id: string, show: (url: string) => void): UseMutationResult<void, ApiError, void> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () => show((await api<{ pingUrl: string }>(`${base(id)}/ping-url`, { method: "POST" })).pingUrl),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.monitor(id), exact: true }),
+  });
+}
+
+export function useUpdateMonitor(id: string): UseMutationResult<MonitorDetail, ApiError, UpdateMonitorInput> {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (patch) => (await api<{ monitor: MonitorDetail }>(base(id), { method: "PATCH", json: patch })).monitor,

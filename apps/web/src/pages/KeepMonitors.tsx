@@ -38,8 +38,12 @@ export function KeepMonitors() {
   });
   const merge = me.data?.pendingMerge;
   if (!merge) return <Navigate to="/app" replace />;
-  const { room, monitors } = merge;
-  const over = picked.length > room;
+  const { room, cronRoom, monitors } = merge;
+  const crons = monitors.filter((m) => m.type === "HEARTBEAT").map((m) => m.id);
+  const pickedCrons = crons.filter((id) => picked.includes(id)).length;
+  // Said only when it can matter; an older API doesn't say it at all.
+  const showCrons = cronRoom !== undefined && crons.length > 0;
+  const over = picked.length > room || (cronRoom !== undefined && pickedCrons > cronRoom);
   const toggle = (id: string) => {
     setSure(false);
     setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
@@ -58,7 +62,7 @@ export function KeepMonitors() {
       <h1>Bring your guest monitors</h1>
       <div className={cx(ex.ex, a.panel)}>
         <p className={k.lead}>
-          Your account has room for {room} more. Pick the guest monitors to
+          Your account has room for {room} more{showCrons && `, and ${cronRoom} of them can be cron jobs`}. Pick the guest monitors to
           keep; the rest will be deleted.
         </p>
         <ul className={k.list}>
@@ -71,13 +75,14 @@ export function KeepMonitors() {
                   onChange={() => toggle(m.id)}
                 />
                 <span className={k.name}>{m.name}</span>
-                <span className={k.target}>{m.target ?? m.type}</span>
+                <span className={k.target}>{m.target ?? (m.type === "HEARTBEAT" ? "Cron job" : m.type)}</span>
               </label>
             </li>
           ))}
         </ul>
         <p className={cx(k.count, over && k.over)} aria-live="polite">
           {picked.length} picked, room for {room}.
+          {showCrons && ` ${pickedCrons} ${pickedCrons === 1 ? "cron job" : "cron jobs"} picked, room for ${cronRoom}.`}
         </p>
         <div>
           <button

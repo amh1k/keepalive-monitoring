@@ -2,7 +2,8 @@
  * Monotonic merging of live updates and REST snapshots (D27). A REST response that started
  * before a live update must never overwrite it.
  */
-import type { CheckPoint, LatestResult, MonitorDetail, MonitorSummary, RegionStatus, VerdictName } from "../api/types";
+import type { CheckPoint, Heartbeat, LatestResult, MonitorDetail, MonitorSummary, RegionStatus, VerdictName } from "../api/types";
+import { CRON_REGION, isPing } from "../components/cron";
 import { Verdict, type LiveResult, type LiveUpdate } from "../gen/keepalive/v1/events_pb";
 
 /** A monitor with `asOf`: the newest result scheduledAt (ms) it contains. */
@@ -69,6 +70,7 @@ export function withAsOf(raw: MonitorDetail): MonitorData {
 function stateFromLive(u: LiveUpdate): NonNullable<MonitorDetail["state"]> {
   const regionStatus: RegionStatus = {};
   for (const [code, s] of Object.entries(u.regions)) {
+    if (code === CRON_REGION) continue; // not a city: the verdict says it all
     regionStatus[code] = s.ms === undefined ? { ok: s.ok } : { ok: s.ok, ms: s.ms };
   }
   return { verdict: verdictName(u.verdict), verdictSince: iso(u.verdictSinceMs) ?? new Date(0).toISOString(), regionStatus };
@@ -84,6 +86,23 @@ function mergeLatest(a: LatestResult[], b: LatestResult[]): LatestResult[] {
   return [...byRegion.values()].sort((x, y) => x.region.localeCompare(y.region));
 }
 
+const pingTime = (h: Heartbeat) => (h.lastPingAt === null ? 0 : timeOf(h.lastPingAt));
+
+/** A live ping, in the cron job's own fields. The next one is expected a period later; for an expression, the API knows. */
+function applyPing(h: Heartbeat, results: LatestResult[]): Heartbeat {
+  const ping = results.filter(isPing).sort((a, b) => timeOf(b.scheduledAt) - timeOf(a.scheduledAt))[0];
+  if (!ping || timeOf(ping.scheduledAt) <= pingTime(h)) return h;
+  const nextDueAt = h.periodS === null ? null : new Date(timeOf(ping.scheduledAt) + h.periodS * 1000).toISOString();
+  return { ...h, lastPingAt: ping.scheduledAt, lastPingOk: ping.ok, lastRunMs: ping.totalMs, startedAt: null, nextDueAt };
+}
+
+/** The settings of the snapshot, and the newer ping of the two. */
+function mergePing(old: Heartbeat, fresh: Heartbeat): Heartbeat {
+  if (pingTime(old) <= pingTime(fresh)) return fresh;
+  const { lastPingAt, lastPingOk, lastRunMs, startedAt, nextDueAt } = old;
+  return { ...fresh, lastPingAt, lastPingOk, lastRunMs, startedAt, nextDueAt };
+}
+
 /** Applies a live update: the state only if it is at least as new; latest per region by scheduledAt. */
 export function applyLive(d: MonitorData, u: LiveUpdate): MonitorData {
   if (u.monitorId && u.monitorId !== d.id) return d;
@@ -94,6 +113,7 @@ export function applyLive(d: MonitorData, u: LiveUpdate): MonitorData {
     ...d,
     state: stateIsNew ? stateFromLive(u) : d.state,
     latest: mergeLatest(d.latest, fresh),
+    ...(d.heartbeat && { heartbeat: applyPing(d.heartbeat, fresh) }),
     asOf: Math.max(d.asOf, newest),
   };
 }
@@ -105,6 +125,7 @@ export function mergeSnapshot(old: MonitorData | undefined, fresh: MonitorData):
     ...fresh,
     state: fresh.asOf >= old.asOf ? fresh.state : old.state,
     latest: mergeLatest(old.latest, fresh.latest),
+    ...(old.heartbeat && fresh.heartbeat && { heartbeat: mergePing(old.heartbeat, fresh.heartbeat) }),
     asOf: Math.max(old.asOf, fresh.asOf),
   };
 }

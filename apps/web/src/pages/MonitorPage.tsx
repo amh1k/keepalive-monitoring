@@ -19,6 +19,8 @@ import { useMe } from "../auth/session";
 import app from "../components/app.module.css";
 import { CertificateLine } from "../components/CertificateLine";
 import parts from "../components/components.module.css";
+import { scheduleText } from "../components/cron";
+import { CRON_CHECK_MINUTES, HeartbeatPanel, Runs } from "../components/HeartbeatPanel";
 import { Loading, LoadError } from "../components/LoadState";
 import { PolicyPicker } from "../components/PolicyPicker";
 import { formatDuration, StatusCell } from "../components/StatusCell";
@@ -44,10 +46,23 @@ import styles from "./MonitorPage.module.css";
 const TABLE_ROWS = 20;
 const IS: Record<VerdictName, string> = { UP: "is up", DEGRADED: "is degraded", DOWN: "is down", UNKNOWN: "" };
 
+/** Under the verdict, how long it has been so, or what it waits for. */
+function Since({ m }: { m: MonitorDetail }) {
+  const was = usePreviousVerdict(m.state?.verdict);
+  const cron = m.type === "HEARTBEAT";
+  if (m.pausedAt) return `since ${utcWhen(m.pausedAt)} UTC, ${cron ? "pings are not judged" : "no checks are sent"}`;
+  if (cron && (!m.state || m.state.verdict === "UNKNOWN")) return `Waiting for the ${m.heartbeat?.lastPingAt ? "next" : "first"} ping`;
+  if (!m.state) return "Waiting for the first round";
+  return (
+    <>
+      since {utcWhen(m.state.verdictSince)} UTC
+      {was && was !== "UNKNOWN" && <span>, was {VERDICT[was]} until then</span>}
+    </>
+  );
+}
+
 /** The name, and the one word that matters: the verdict, or "Paused" while nothing is checked. */
 function Header({ m, children }: { m: MonitorDetail; children: ReactNode }) {
-  const verdict = m.state?.verdict;
-  const was = usePreviousVerdict(verdict);
   return (
     <header className={styles.header}>
       <div className={styles.title}>
@@ -55,23 +70,19 @@ function Header({ m, children }: { m: MonitorDetail; children: ReactNode }) {
           <Link to="/app">Dashboard</Link> / {m.name}
         </span>
         <h1>{m.name}</h1>
-        <a href={m.target} className={styles.target} rel="noreferrer noopener" target="_blank">
-          {m.target}
-        </a>
+        {m.target !== null && (
+          <a href={m.target} className={styles.target} rel="noreferrer noopener" target="_blank">
+            {m.target}
+          </a>
+        )}
+        {m.type === "HEARTBEAT" && <span className={styles.target}>Cron job{m.heartbeat && `, ${scheduleText(m.heartbeat)}`}</span>}
         {features.certificates && <CertificateLine m={m} />}
       </div>
       <div className={styles.verdict}>
-        {m.pausedAt ? <span className={styles.paused}>Paused</span> : <VerdictBadge verdict={verdict} />}
-        {m.pausedAt ? (
-          <span className={styles.since}>since {utcWhen(m.pausedAt)} UTC, no checks are sent</span>
-        ) : m.state ? (
-          <span className={styles.since}>
-            since {utcWhen(m.state.verdictSince)} UTC
-            {was && was !== "UNKNOWN" && <span>, was {VERDICT[was]} until then</span>}
-          </span>
-        ) : (
-          <span className={styles.since}>Waiting for the first round</span>
-        )}
+        {m.pausedAt ? <span className={styles.paused}>Paused</span> : <VerdictBadge verdict={m.state?.verdict} />}
+        <span className={styles.since}>
+          <Since m={m} />
+        </span>
       </div>
       {children}
     </header>
@@ -219,12 +230,25 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
   );
 }
 
+/** A cron job calls us: it has no cities, no request phases and no latency, only pings and runs. */
+function CronJob({ m, isMember }: { m: MonitorDetail; isMember: boolean }) {
+  return (
+    <>
+      <div className={cx(styles.top, isMember && styles.two)}>
+        {m.heartbeat && <HeartbeatPanel m={m} h={m.heartbeat} />}
+        {isMember && <PolicyPicker monitorId={m.id} monitorName={m.name} cron />}
+      </div>
+      <Runs m={m} />
+    </>
+  );
+}
+
 export function MonitorPage() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const monitor = useMonitor(id);
-  const minutes = checkMinutes(monitor.data?.intervalS);
+  const minutes = monitor.data?.type === "HEARTBEAT" ? CRON_CHECK_MINUTES : checkMinutes(monitor.data?.intervalS);
   const pause = usePauseMonitor(id);
   const resume = useResumeMonitor(id);
   const del = useDeleteMonitor(id);
@@ -310,7 +334,11 @@ export function MonitorPage() {
         </p>
       ))}
 
-      <Rounds key={`rounds-${m.id}`} m={m} minutes={minutes} isMember={isMember} />
+      {m.type === "HEARTBEAT" ? (
+        <CronJob key={`runs-${m.id}`} m={m} isMember={isMember} />
+      ) : (
+        <Rounds key={`rounds-${m.id}`} m={m} minutes={minutes} isMember={isMember} />
+      )}
     </article>
   );
 }

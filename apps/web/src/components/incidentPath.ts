@@ -1,4 +1,5 @@
 import type { IncidentAlert, IncidentDetail, RoundRow } from "../api/types";
+import { CAUSE, cronCause, sentence } from "./cron";
 import type { PathChannel, PathIncident, PathModel, PathRound } from "./AlertPath";
 import { formatDuration, utcTime } from "./StatusCell";
 
@@ -29,7 +30,11 @@ function decidedBy(rounds: RoundRow[], at: string): RoundRow[] {
 }
 
 const nth = (n: number) => `${ORDINAL[n] ?? `${n}th`} in a row`;
-const first = (iso: string): PathRound => ({ label: "First failed round", time: utcTime(iso), look: "fail" });
+const FIRST = { missed: "Missed run", failed: "Failed run" } as const;
+const first = (inc: IncidentDetail): PathRound => {
+  const cause = cronCause(inc);
+  return { label: cause ? FIRST[cause] : "First failed round", time: utcTime(inc.firstFailureAt), look: "fail" };
+};
 
 /**
  * The bad rounds that opened an incident: the first, and the one that reached the monitor's threshold. The incident
@@ -38,18 +43,18 @@ const first = (iso: string): PathRound => ({ label: "First failed round", time: 
 function badRounds(inc: IncidentDetail, rounds: RoundRow[]): PathRound[] {
   const streak = decidedBy(rounds, inc.openedAt).filter((r) => ms(r.scheduledAt) >= ms(inc.firstFailureAt));
   const complete = streak.length > 1 && ms(streak[0]!.scheduledAt) === ms(inc.firstFailureAt) && streak.every((r) => r.verdict === "DOWN");
-  if (!complete) return [first(inc.firstFailureAt)];
-  return [first(inc.firstFailureAt), { label: nth(streak.length), time: utcTime(streak.at(-1)!.scheduledAt), look: "fail" }];
+  if (!complete) return [first(inc)];
+  return [first(inc), { label: nth(streak.length), time: utcTime(streak.at(-1)!.scheduledAt), look: "fail" }];
 }
 
 /** The rounds that closed it: the first after Down, and the one that reached the threshold. Null when not loaded. */
-function goodRounds(rounds: RoundRow[], resolvedAt: string): PathRound[] | null {
+function goodRounds(rounds: RoundRow[], resolvedAt: string, cron: boolean): PathRound[] | null {
   const before = decidedBy(rounds, resolvedAt);
   const down = before.map((r) => r.verdict).lastIndexOf("DOWN");
   const streak = before.slice(down + 1);
   if (down < 0 || streak.length === 0) return null;
   const look = (r: RoundRow) => (r.verdict === "DEGRADED" ? "deg" : "ok");
-  const label = streak[0]!.verdict === "DEGRADED" ? "First round not Down" : "First good round";
+  const label = cron ? "Successful run" : streak[0]!.verdict === "DEGRADED" ? "First round not Down" : "First good round";
   const start: PathRound = { label, time: utcTime(streak[0]!.scheduledAt), look: look(streak[0]!) };
   if (streak.length === 1) return [start];
   return [start, { label: nth(streak.length), time: utcTime(streak.at(-1)!.scheduledAt), look: look(streak.at(-1)!) }];
@@ -78,13 +83,15 @@ function channelOf(a: IncidentAlert): PathChannel {
 
 function incidentOf(inc: IncidentDetail): PathIncident {
   const cls = inc.errorClass;
+  const cause = cronCause(inc);
   if (inc.status === "RESOLVED") {
     const after = inc.durationMs != null ? `Recovered after ${formatDuration(inc.durationMs)}.` : "Recovered.";
-    return { status: "resolved", text: `${after}${cls ? ` It was failing with ${cls}.` : ""}` };
+    return { status: "resolved", text: `${after}${cause ? ` It opened because ${CAUSE[cause]}.` : cls ? ` It was failing with ${cls}.` : ""}` };
   }
   if (inc.status === "ACKNOWLEDGED") {
-    return { status: "acknowledged", text: `Acknowledged${inc.acknowledgedAt ? ` since ${utcTime(inc.acknowledgedAt)}` : ""}. Checks continue.` };
+    return { status: "acknowledged", text: `Acknowledged${inc.acknowledgedAt ? ` since ${utcTime(inc.acknowledgedAt)}` : ""}. ${cause ? "Its runs are still judged" : "Checks continue"}.` };
   }
+  if (cause) return { status: "open", text: `Opened at ${utcTime(inc.openedAt)}. ${sentence(CAUSE[cause])}. It closes by itself when the job pings again.` };
   return { status: "open", text: `Opened at ${utcTime(inc.openedAt)}${cls ? ` with ${cls}` : ""}. It closes by itself when the checks pass again.` };
 }
 
@@ -102,7 +109,7 @@ export function incidentPath(inc: IncidentDetail, rounds: RoundRow[] | undefined
   );
   return {
     id: inc.id,
-    rounds: (recovered && inc.resolvedAt && rounds && goodRounds(rounds, inc.resolvedAt)) || badRounds(inc, rounds ?? []),
+    rounds: (recovered && inc.resolvedAt && rounds && goodRounds(rounds, inc.resolvedAt, cronCause(inc) !== null)) || badRounds(inc, rounds ?? []),
     incident: incidentOf(inc),
     channels,
     caption: recovered ? "Recovered message" : "Down message",

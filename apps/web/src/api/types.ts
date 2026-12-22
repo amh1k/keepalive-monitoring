@@ -6,13 +6,14 @@ export type RegionStatus = Record<string, { ok: boolean; ms?: number }>;
 
 export type MonitorState = { verdict: VerdictName; verdictSince: string; regionStatus: RegionStatus } | null;
 
-export type MonitorType = "HTTP" | "KEYWORD";
+export type MonitorType = "HTTP" | "KEYWORD" | "HEARTBEAT";
 
 export type MonitorSummary = {
   id: string;
   name: string;
   type: MonitorType;
-  target: string;
+  /** Null for a cron job: it calls us. */
+  target: string | null;
   pausedAt: string | null;
   state: MonitorState;
 };
@@ -47,7 +48,8 @@ export type MonitorConfig = {
   id: string;
   type: MonitorType;
   name: string;
-  target: string;
+  /** Null for a cron job. */
+  target: string | null;
   method: "GET" | "HEAD" | "POST";
   body: string | null;
   headerNames: string[];
@@ -74,7 +76,31 @@ export type MonitorConfig = {
 /** The certificate the last checks saw: null for http:// targets and until a check has seen one. */
 export type MonitorTls = { notAfter: string; issuer: string | null };
 
-export type MonitorDetail = MonitorConfig & { state: MonitorState; latest: LatestResult[]; tls?: MonitorTls | null };
+/** A cron job's own fields. The ping URL is not among them: only creating and replacing it answer with one. */
+export type Heartbeat = {
+  /** Null when the schedule is a cron expression. */
+  periodS: number | null;
+  cronExpr: string | null;
+  timezone: string;
+  graceS: number;
+  tokenPrefix: string;
+  lastPingAt: string | null;
+  lastPingOk: boolean | null;
+  lastRunMs: number | null;
+  /** A run that has called /start and not finished. */
+  startedAt: string | null;
+  /** When the next ping is expected, before the grace time. Out of date while the monitor is paused. */
+  nextDueAt: string | null;
+  scheduleError: string | null;
+};
+
+export type MonitorDetail = MonitorConfig & {
+  state: MonitorState;
+  latest: LatestResult[];
+  tls?: MonitorTls | null;
+  /** Null for every other type; an older API leaves it out. */
+  heartbeat?: Heartbeat | null;
+};
 
 export type CheckPoint = {
   scheduledAt: string;
@@ -107,7 +133,12 @@ export type RoundRow = {
 export type LatencyPoint = { bucket: string; region: string; p50: number; p95: number };
 
 /** Guest monitors that didn't fit into the account, waiting for the member to pick (guest-to-account design). */
-export type PendingMerge = { room: number; monitors: { id: string; name: string; type: string; target: string | null }[] };
+export type PendingMerge = {
+  room: number;
+  /** How many of the kept monitors may be cron jobs. An older API leaves it out. */
+  cronRoom?: number;
+  monitors: { id: string; name: string; type: string; target: string | null }[];
+};
 
 export type User = {
   id: string; email: string | null; isGuest: boolean; guestExpiresAt: string | null; hasPassword?: boolean;
@@ -128,7 +159,7 @@ export type Region = { code: string; displayName: string; latitude: number; long
 
 /** The body of createMonitorSchema (apps/api/src/monitors/schemas.ts); optional fields take the API's defaults. */
 export type CreateMonitorInput = {
-  type: MonitorType;
+  type: Exclude<MonitorType, "HEARTBEAT">;
   name: string;
   target: string;
   method?: "GET" | "HEAD" | "POST";
@@ -148,6 +179,10 @@ export type CreateMonitorInput = {
   tlsWarnDays?: number;
   tags?: string[];
 };
+
+export type CreateCronInput = { type: "HEARTBEAT"; name: string; periodS: number; graceS?: number };
+/** The type can't change. */
+export type UpdateMonitorInput = Partial<Omit<CreateMonitorInput, "type">> | Partial<Omit<CreateCronInput, "type">>;
 
 /* ---------- M4: incidents (apps/api/src/incidents/views.ts) ---------- */
 

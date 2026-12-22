@@ -11,17 +11,18 @@ import { Loading, LoadError } from "./LoadState";
 
 const EVENTS: PolicyEvent[] = ["DOWN", "RECOVERED", "CERT_EXPIRY"];
 const WHEN: Record<PolicyEvent, string> = { DOWN: "When it goes down", RECOVERED: "When it is back", CERT_EXPIRY: "Certificate expiring" };
+const WHEN_CRON: Record<PolicyEvent, string> = { ...WHEN, DOWN: "When a run is missed or fails", RECOVERED: "When it succeeds again" };
 const TYPE: Record<string, string> = { WEBHOOK: "Webhook", DISCORD: "Discord", SLACK: "Slack", EMAIL: "Email" };
 
 /** The monitor page's "Alerts" section: one row per channel, a switch per event, saved as one set. */
-export function PolicyPicker({ monitorId, monitorName }: { monitorId: string; monitorName: string }) {
+export function PolicyPicker({ monitorId, monitorName, cron = false }: { monitorId: string; monitorName: string; cron?: boolean }) {
   const channels = useChannels();
   const policies = usePolicies(monitorId);
   const save = useSavePolicies(monitorId);
   const [picked, setPicked] = useState<Record<string, PolicyEvent[]>>({});
   const [saved, setSaved] = useState(false);
 
-  const shown = EVENTS.filter((e) => e !== "CERT_EXPIRY" || features.certificates);
+  const shown = EVENTS.filter((e) => e !== "CERT_EXPIRY" || (features.certificates && !cron));
   const list = useMemo(() => (channels.data ?? []).filter((c) => !c.isDemoFeed), [channels.data]);
 
   useEffect(() => {
@@ -32,7 +33,7 @@ export function PolicyPicker({ monitorId, monitorName }: { monitorId: string; mo
     setSaved(false);
     setPicked((cur) => {
       // The first tick on a channel without a policy turns everything on.
-      if (!cur[channelId] && features.certificates) return { ...cur, [channelId]: EVENTS };
+      if (!cur[channelId] && features.certificates) return { ...cur, [channelId]: cron ? shown : EVENTS };
       const has = cur[channelId] ?? [];
       const next = has.includes(ev) ? has.filter((e) => e !== ev) : [...has, ev];
       // A hidden event is kept, but it can't be all that is left: nobody could see or remove it.
@@ -68,7 +69,7 @@ export function PolicyPicker({ monitorId, monitorName }: { monitorId: string; mo
       )}
       {ready && list.length === 0 && (
         <p className={styles.empty}>
-          No channels yet. <Link to="/app/channels">Add one on the Alerts page</Link> to be alerted when this monitor goes down.
+          No channels yet. <Link to="/app/channels">Add one on the Alerts page</Link> to be alerted when {cron ? "a run is missed or fails" : "this monitor goes down"}.
         </p>
       )}
       {ready &&
@@ -85,7 +86,7 @@ export function PolicyPicker({ monitorId, monitorName }: { monitorId: string; mo
               {shown.map((ev) => (
                 <label key={ev} className={cx(s.tog, styles.pick, ev === "DOWN" && s.dn)}>
                   <input type="checkbox" checked={(picked[c.id] ?? []).includes(ev)} onChange={() => toggle(c.id, ev)} />
-                  <span>{WHEN[ev]}</span>
+                  <span>{(cron ? WHEN_CRON : WHEN)[ev]}</span>
                 </label>
               ))}
             </div>

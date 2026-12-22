@@ -1,0 +1,99 @@
+/* A cron job: its facts as a ledger, its ping URL while that is known, and its runs. */
+.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  margin: 0;
+}
+
+.facts > div {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  gap: 24px;
+  padding: 9px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.facts > div:last-child {
+  border-bottom: 0;
+}
+
+.facts dt {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 24px;
+}
+
+.facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.sub {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.alert {
+  color: var(--alert);
+}
+
+.replace {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+.wrap {
+  padding: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* One press selects all of it, for copying by hand. */
+.secret code {
+  user-select: all;
+}
+
+.secret .command {
+  white-space: pre-wrap;
+  color: var(--text);
+}
+
+.copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+/* One square per run, the newest on the right. The columns are fixed, so a square has one size however many there are. */
+.runs {
+  display: grid;
+  grid-template-columns: repeat(var(--runs), minmax(0, 1fr));
+  gap: 3px;
+  max-width: calc(var(--runs) * 19px);
+  padding: 18px;
+}
+
+.runs > i {
+  width: auto;
+  height: auto;
+  aspect-ratio: 1;
+}
+
+@media (max-width: 640px) {
+  .facts > div {
+    gap: 14px;
+    padding-inline: 12px;
+  }
+
+  .wrap,
+  .runs {
+    padding: 14px 12px;
+  }
+}

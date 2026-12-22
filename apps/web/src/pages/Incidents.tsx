@@ -3,6 +3,7 @@ import { useIncidents, useMonitors } from "../api/queries";
 import type { Incident } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import s from "../components/app.module.css";
+import { CAUSE, cronCause, sentence } from "../components/cron";
 import { LoadError, Loading } from "../components/LoadState";
 import { joinCities, useCityName } from "../components/regions";
 import { formatDuration, StatusCell } from "../components/StatusCell";
@@ -29,6 +30,13 @@ const day = (iso: string, now: number) =>
   now - Date.parse(iso) < 86_400_000
     ? `${new Date(iso).toISOString().slice(11, 16)} UTC`
     : new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+
+/** The line under the name when the incident has no summary. */
+function fallback(inc: Incident, city: (code: string) => string): string {
+  const cause = cronCause(inc);
+  if (cause) return sentence(CAUSE[cause]);
+  return `${inc.status === "RESOLVED" ? "Failed" : "Failing"} from ${joinCities(inc.failingRegions.map(city))}`;
+}
 
 /** Unresolved first, then newest first. */
 function order(list: Incident[]): Incident[] {
@@ -95,6 +103,7 @@ export function Incidents() {
           <p style={{ margin: 0, color: "var(--text)" }}>No incidents</p>
           <p style={{ margin: "4px 0 0", fontSize: 14, maxWidth: "62ch" }}>
             {show === "open" ? "None is open right now." : "None yet."} By default, an incident opens after two failed rounds in a row. A round fails when most of the cities fail.
+            {monitors.data?.some((m) => m.type === "HEARTBEAT") && " A cron job's incident opens at its first missed or failed run."}
           </p>
         </div>
       )}
@@ -106,7 +115,7 @@ export function Incidents() {
                 <StatusCell status={inc.status} />
                 <span className={s.who}>
                   <Link to={`/app/incidents/${inc.id}`}>{inc.monitorName}</Link>
-                  <span>{inc.summary ?? `${inc.status === "RESOLVED" ? "Failed" : "Failing"} from ${joinCities(inc.failingRegions.map(city))}`}</span>
+                  <span>{inc.summary ?? fallback(inc, city)}</span>
                 </span>
                 <span className={s.stripCol}>
                   <MiniStrip inc={inc} now={now} />

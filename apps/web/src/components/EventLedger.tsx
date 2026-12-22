@@ -1,6 +1,7 @@
 import type { IncidentAlert, TimelineEvent } from "../api/types";
 import { cx } from "../landing/motion";
 import s from "./app.module.css";
+import { CAUSE, cronCause } from "./cron";
 import { joinCities, useCityName } from "./regions";
 import { utcTime } from "./StatusCell";
 
@@ -40,8 +41,11 @@ export function eventSentence(e: TimelineEvent, alerts: IncidentAlert[], city: (
 
   switch (e.kind) {
     case "OPENED": {
-      const cities = Array.isArray(d.failing_regions) ? d.failing_regions.map((r) => city(String(r))) : [];
+      const codes = Array.isArray(d.failing_regions) ? d.failing_regions.map(String) : [];
       const cls = text(d.error_class);
+      const cause = cronCause({ errorClass: cls, failingRegions: codes });
+      if (cause) return `Incident opened${because || `: ${CAUSE[cause]}`}`;
+      const cities = codes.map(city);
       if (cities.length === 0) return `Incident opened${cls ? ` with ${cls}` : ""}${because}`;
       return `Incident opened. ${joinCities(cities)} failed${cls ? ` with ${cls}` : ""}${because}`;
     }

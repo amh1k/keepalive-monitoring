@@ -6,6 +6,7 @@ import type { HistoryRound, MonitorSummary, VerdictName } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import app from "../components/app.module.css";
+import { CRON_REGION } from "../components/cron";
 import { addLiveAnswers, type LiveByMonitor, type LiveRounds } from "../components/historyRounds";
 import { HistoryWeave, ROUNDS } from "../components/HistoryWeave";
 import { Loading, LoadError } from "../components/LoadState";
@@ -33,7 +34,11 @@ const SLIDE_MS = 500;
 /** How long a row says what it was before; then it says for how long it has been so. */
 const WAS_MS = 60 * 60_000;
 
-const hostOf = (target: string) => {
+const isCron = (m: MonitorSummary) => m.type === "HEARTBEAT";
+const CRON_LANES = [CRON_REGION];
+
+const hostOf = (target: string | null) => {
+  if (target === null) return "";
   try {
     return new URL(target).host;
   } catch {
@@ -72,11 +77,30 @@ const failingCities = (m: MonitorSummary, city: (code: string) => string) =>
 const names = (list: MonitorSummary[]) =>
   joinCities(list.length > 4 ? [...list.slice(0, 3).map((m) => m.name), `${list.length - 3} more`] : list.map((m) => m.name));
 
+/** One sentence about the monitors that are checked and one about the cron jobs, leaving out the empty one. */
+function perKind(list: MonitorSummary[], checked: (l: MonitorSummary[]) => string, crons: (l: MonitorSummary[]) => string): string {
+  const [a, b] = [list.filter((m) => !isCron(m)), list.filter(isCron)];
+  return [a.length > 0 && checked(a), b.length > 0 && crons(b)].filter(Boolean).join(" ");
+}
+
 /** `some` of `all` monitors are in a state: by name when it is one, as a count when it is more. */
 function count(some: MonitorSummary[], all: number, state: string): string {
   if (some.length === 1) return `${some[0]!.name} is ${state}.`;
   if (some.length < all) return `${some.length} of ${all} are ${state}.`;
   return all === 2 ? `Both are ${state}.` : `All ${all} are ${state}.`;
+}
+
+function passed(up: MonitorSummary[]): string {
+  const crons = up.filter(isCron).length;
+  if (crons === 0) return "All of the latest checks passed.";
+  if (crons < up.length) return "All of the latest checks and runs passed.";
+  return crons === 1 ? "Its last run succeeded." : "All of the latest runs succeeded.";
+}
+
+function pausedLine(paused: MonitorSummary[]): string {
+  const [one, crons] = [paused.length === 1, paused.filter(isCron).length];
+  const what = crons === 0 ? "No checks are sent" : crons < paused.length ? "No checks are sent and no pings are judged" : `${one ? "Its" : "Their"} pings are not judged`;
+  return `${what} while ${one ? "it is" : "they are"} paused.`;
 }
 
 /** The page's heading and the line under it. Paused monitors and those without a verdict are never "up". */
@@ -87,7 +111,7 @@ export function situation(monitors: MonitorSummary[], city: (code: string) => st
   if (all === 0) {
     return {
       title: count(paused, paused.length, "paused"),
-      line: `No checks are sent while ${paused.length === 1 ? "it is" : "they are"} paused.`,
+      line: pausedLine(paused),
       down: false,
     };
   }
@@ -99,16 +123,33 @@ export function situation(monitors: MonitorSummary[], city: (code: string) => st
   const waiting = by(null);
 
   const degradedNote = degraded.length > 0 && `${names(degraded)} ${degraded.length === 1 ? "is" : "are"} degraded.`;
-  const unknownNote = unknown.length > 0 && `${names(unknown)} ${unknown.length === 1 ? "has" : "have"} no verdict, because too few cities answered.`;
-  const waitingNote =
-    waiting.length > 0 && `${names(waiting)} ${waiting.length === 1 ? "is waiting for its" : "are waiting for their"} first answers.`;
+  const unknownNote = perKind(
+    unknown,
+    (l) => `${names(l)} ${l.length === 1 ? "has" : "have"} no verdict, because too few cities answered.`,
+    (l) => `${names(l)} ${l.length === 1 ? "has" : "have"} no verdict yet.`,
+  );
+  const waitingNote = perKind(
+    waiting,
+    (l) => `${names(l)} ${l.length === 1 ? "is waiting for its" : "are waiting for their"} first answers.`,
+    (l) => `${names(l)} ${l.length === 1 ? "is waiting for its" : "are waiting for their"} first ping.`,
+  );
   const pausedNote = paused.length > 0 && `${names(paused)} ${paused.length === 1 ? "is" : "are"} paused.`;
   const say = (title: string, ...line: (string | false)[]) => ({ title, line: line.filter(Boolean).join(" "), down: down.length > 0 });
 
   if (down.length > 0) {
     const cities = down.length === 1 ? failingCities(down[0]!, city) : [];
     const what =
-      down.length > 1 ? `${names(down)} fail their checks.` : cities.length > 0 ? `Its checks fail from ${joinCities(cities)}.` : "Its last round failed.";
+      down.length > 1
+        ? perKind(
+            down,
+            (l) => `${names(l)} ${l.length === 1 ? "fails its" : "fail their"} checks.`,
+            (l) => `The last ${l.length === 1 ? "run" : "runs"} of ${names(l)} ${l.length === 1 ? "was" : "were"} missed or failed.`,
+          )
+        : isCron(down[0]!)
+          ? "Its last run was missed or failed."
+          : cities.length > 0
+            ? `Its checks fail from ${joinCities(cities)}.`
+            : "Its last round failed.";
     return say(count(down, all, "down"), what, degradedNote, unknownNote, waitingNote, pausedNote);
   }
   if (degraded.length > 0) {
@@ -126,16 +167,19 @@ export function situation(monitors: MonitorSummary[], city: (code: string) => st
     const early = up.find((m) => failingCities(m, city).length > 0);
     const what = early
       ? `${early.name} just failed from ${joinCities(failingCities(early, city))}. The verdict is set when the round ends.`
-      : up.length === all && "All of the latest checks passed.";
+      : up.length === all && passed(up);
     return say(count(up, all, "up"), what, unknownNote, waitingNote, pausedNote);
   }
   if (unknown.length > 0) {
     const title = all === 1 ? `${unknown[0]!.name} has no verdict.` : "No verdicts right now.";
-    return say(title, waiting.length > 0 ? unknownNote : "Too few cities answered in the last round to decide.", waitingNote, pausedNote);
+    return say(title, waiting.length > 0 || unknown.some(isCron) ? unknownNote : "Too few cities answered in the last round to decide.", waitingNote, pausedNote);
   }
+  const crons = waiting.filter(isCron).length;
+  const first = crons === 0 ? "first answers" : crons < all ? "first results" : all === 1 ? "first ping" : "first pings";
   return say(
-    all === 1 ? `${waiting[0]!.name} is waiting for its first answers.` : "Waiting for the first answers.",
-    "Results appear here as each city answers.",
+    all === 1 ? `${waiting[0]!.name} is waiting for its ${first}.` : `Waiting for the ${first}.`,
+    crons < all && "Results appear here as each city answers.",
+    crons > 0 && "A cron job has a verdict once it has called its ping URL.",
     pausedNote,
   );
 }
@@ -159,11 +203,11 @@ function useNow(): number {
 }
 
 /** Under the verdict: what it was until the change this page saw, or for how long it has been so. */
-function Since({ verdict, since }: { verdict: VerdictName | null; since: number }) {
+function Since({ verdict, since, cron }: { verdict: VerdictName | null; since: number; cron: boolean }) {
   const was = usePreviousVerdict(verdict);
   const now = useNow();
-  if (!verdict) return "waiting for the first round";
-  if (verdict === "UNKNOWN") return "too few cities answered";
+  if (!verdict) return cron ? "waiting for the first ping" : "waiting for the first round";
+  if (verdict === "UNKNOWN") return cron ? "no run was judged yet" : "too few cities answered";
   if (was && was !== "UNKNOWN" && now - since < WAS_MS) return `was ${VERDICT[was]} until ${utcTime(new Date(since).toISOString())} UTC`;
   return forDuration(now - since);
 }
@@ -179,11 +223,12 @@ type RowProps = {
 /** One monitor. Memoized: a live update changes one monitor's data, so only its row renders again. */
 const Row = memo(function Row({ m, allRegions, past, live, fill }: RowProps) {
   const verdict = verdictNow(m);
+  const cron = isCron(m);
   const status = m.state?.regionStatus;
   // Before its first round has closed, a monitor does not say which cities check it.
   const closedOnce = m.state !== null && (m.state.verdict !== "UNKNOWN" || sinceMs(m) > 0);
-  const cities = [...new Set([...(closedOnce ? [] : allRegions), ...Object.keys(status ?? {})])].sort();
-  const lanes = [...new Set([...allRegions, ...cities])].sort();
+  const cities = cron ? [] : [...new Set([...(closedOnce ? [] : allRegions), ...Object.keys(status ?? {})])].sort();
+  const lanes = cron ? CRON_LANES : [...new Set([...allRegions, ...cities])].sort();
   const to = `/app/monitors/${m.id}`;
   return (
     <li className={styles.row} data-id={m.id} data-testid={`monitor-row-${m.id}`}>
@@ -191,7 +236,7 @@ const Row = memo(function Row({ m, allRegions, past, live, fill }: RowProps) {
         <Link to={to} className={styles.name}>
           {m.name}
         </Link>
-        <span className={styles.host}>{hostOf(m.target)}</span>
+        <span className={styles.host}>{cron ? "Cron job" : hostOf(m.target)}</span>
       </div>
       <div className={styles.votes}>
         <HistoryWeave to={to} past={past} live={live} lanes={lanes} current={cities} fill={fill} dim={m.pausedAt !== null} />
@@ -200,7 +245,7 @@ const Row = memo(function Row({ m, allRegions, past, live, fill }: RowProps) {
       </div>
       <div className={styles.verdict}>
         {m.pausedAt ? <span className={styles.paused}>Paused</span> : <VerdictBadge verdict={verdict} />}
-        <span className={styles.since}>{m.pausedAt ? "no checks are sent" : <Since verdict={verdict} since={sinceMs(m)} />}</span>
+        <span className={styles.since}>{m.pausedAt ? (cron ? "pings are not judged" : "no checks are sent") : <Since verdict={verdict} since={sinceMs(m)} cron={cron} />}</span>
       </div>
     </li>
   );

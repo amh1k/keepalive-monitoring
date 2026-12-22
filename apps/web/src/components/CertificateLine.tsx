@@ -1,20 +1,10 @@
-import { useEffect, useState } from "react";
 import type { MonitorDetail } from "../api/types";
 import styles from "../pages/MonitorPage.module.css";
+import { useMinute } from "./useMinute";
 import { utcWhen } from "./when";
 
 const DAY_MS = 86_400_000;
 const DEFAULT_WARN_DAYS = 14;
-
-/** The time, read again every minute: the page can stay open for days. */
-function useMinute(): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(t);
-  }, []);
-  return now;
-}
 
 /** Days are rounded up, as in the warning message (services/evaluator, certNotice). */
 function expiry(notAfter: string, issuer: string | null, now: number): string {
