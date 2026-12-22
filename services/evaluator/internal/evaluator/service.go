@@ -26,6 +26,7 @@ type Config struct {
 	BatchSize     int64         // XREADGROUP COUNT, default 500
 	Block         time.Duration // XREADGROUP BLOCK, default 1 s
 	Refresh       time.Duration // full monitor config reload, default 5 min
+	AccuracyEvery time.Duration // how often demo runs are measured, default 1 min
 	MaxDeliveries int64         // an entry delivered more often goes to the dead letter, default 5
 	Events        string        // monitor events channel, default pipeline.MonitorEvents
 	Metrics       *Metrics      // nil = no metrics
@@ -65,6 +66,9 @@ func NewService(cfg Config, store *Store, stream Stream, rdb redis.UniversalClie
 	}
 	if cfg.Refresh <= 0 {
 		cfg.Refresh = 5 * time.Minute
+	}
+	if cfg.AccuracyEvery <= 0 {
+		cfg.AccuracyEvery = time.Minute
 	}
 	if cfg.MaxDeliveries <= 0 {
 		cfg.MaxDeliveries = 5
@@ -131,6 +135,7 @@ func (s *Service) Lead(ctx context.Context) {
 	defer wg.Wait()
 	wg.Go(func() { s.watchEvents(ctx) })
 	wg.Go(func() { s.refreshLoop(ctx) })
+	wg.Go(func() { s.accuracyLoop(ctx) })
 
 	// Finish the previous leader's work first, however recently it was read.
 	claimed, ok := retry(ctx, s.log, "claim", s.stream.ClaimAll)
