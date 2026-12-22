@@ -24,7 +24,7 @@ const decidedBy = (rounds: RoundRow[], at: string) =>
     .sort((a, b) => ms(a.scheduledAt) - ms(b.scheduledAt));
 
 const nth = (n: number) => `${ORDINAL[n] ?? `${n}th`} in a row`;
-const first = (iso: string): PathRound => ({ label: "First bad round", time: utcTime(iso), look: "fail" });
+const first = (iso: string): PathRound => ({ label: "First failed round", time: utcTime(iso), look: "fail" });
 
 /**
  * The bad rounds that opened an incident: the first, and the one that reached the monitor's threshold. The incident
@@ -78,7 +78,7 @@ function incidentOf(inc: IncidentDetail): PathIncident {
     return { status: "resolved", text: `${after}${cls ? ` It was failing with ${cls}.` : ""}` };
   }
   if (inc.status === "ACKNOWLEDGED") {
-    return { status: "acknowledged", text: `Someone is on it${inc.acknowledgedAt ? ` since ${utcTime(inc.acknowledgedAt)}` : ""}. Checks carry on.` };
+    return { status: "acknowledged", text: `Acknowledged${inc.acknowledgedAt ? ` since ${utcTime(inc.acknowledgedAt)}` : ""}. Checks continue.` };
   }
   return { status: "open", text: `Opened at ${utcTime(inc.openedAt)}${cls ? ` with ${cls}` : ""}. It closes by itself when the checks pass again.` };
 }

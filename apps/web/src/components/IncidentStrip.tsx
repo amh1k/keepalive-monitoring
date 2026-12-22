@@ -26,9 +26,9 @@ function emptyReason(incident: IncidentDetail, rounds: RoundRow[]): string {
   if (!incident.resolvedAt) return "No round has finished since the incident opened.";
   const oldest = rounds.map((r) => r.scheduledAt).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
   if (oldest && Date.parse(oldest) > Date.parse(incident.openedAt)) {
-    return `This incident is older than the rounds this page loads, which start on ${utcDate(oldest)} at ${utcTime(oldest)} UTC. Its events are in the ledger below.`;
+    return `This incident is older than the rounds this page loads, which start on ${utcDate(oldest)} at ${utcTime(oldest)} UTC. Its events are in the event log below.`;
   }
-  return "There are no rounds to show for this incident. Its events are in the ledger below.";
+  return "There are no rounds to show for this incident. Its events are in the event log below.";
 }
 
 /** One cell per round between open and resolve, with markers for queued, delivered, acknowledged and resolved. */

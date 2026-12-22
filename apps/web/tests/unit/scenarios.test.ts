@@ -23,7 +23,7 @@ describe("scenarios", () => {
     expect(steps.verdict).toMatchObject({ done: true, at: isoAt(T + 10_000) });
     expect(steps.no_incident).toMatchObject({ done: true, at: isoAt(T + 30_000) });
     expect(steps.no_alert).toMatchObject({ done: true, at: isoAt(T + 30_000) });
-    expect(steps.no_alert!.note).toBe("a monitor in one city would have woken you for this");
+    expect(steps.no_alert!.note).toBe("a monitor in one city would have sent an alert");
   });
 
   it("down_region counts clean rounds out loud", () => {

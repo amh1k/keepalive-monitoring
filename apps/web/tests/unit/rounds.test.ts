@@ -109,6 +109,6 @@ describe("words", () => {
     const r = one([bad("fra", T)]);
     expect(say(r, true)).toBe("Frankfurt failed. Waiting for Virginia and Singapore.");
     expect(roundText(r, true)).toBe("12:00:00 UTC, not finished, 1 of 3 answered");
-    expect(say(one(REGIONS.map((c) => check(c, T))), true)).toBe("Every answer is in. The verdict is on its way.");
+    expect(say(one(REGIONS.map((c) => check(c, T))), true)).toBe("All cities have answered. Waiting for the verdict.");
   });
 });

@@ -47,7 +47,7 @@ describe("pages", () => {
     expect(main).not.toHaveTextContent("<domain>");
     expect(document.title).toBe("KeepaliveBot | Keepalive");
     for (const r of ["fra", "iad", "sin"]) expect(main).toHaveTextContent(r);
-    expect(screen.getByRole("heading", { name: "How to ask for exclusion" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "How to be excluded" })).toBeInTheDocument();
     expect(main).toHaveTextContent(/denylist/);
   });
 

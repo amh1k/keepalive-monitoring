@@ -117,7 +117,7 @@ describe("dashboard", () => {
   it("without monitors it asks what to watch", async () => {
     stub(member, []);
     renderApp("/app");
-    expect(await screen.findByRole("heading", { name: "What should we watch?" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Add your first monitor" })).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "Add monitor" })).toHaveLength(1);
     expect(screen.getByRole("link", { name: "Add monitor" })).toHaveAttribute("href", "/app/monitors/new");
   });
@@ -193,7 +193,7 @@ describe("dashboard", () => {
     expect(screen.getByTestId("region-chip-fra").querySelector(".land")).not.toBeNull();
     expect(screen.getByTestId("region-chip-sin")).toHaveAttribute("data-state", "pending");
     expect(screen.getByTestId("verdict-badge")).toHaveTextContent("No data");
-    expect(screen.getByText("the first round is on its way")).toBeInTheDocument();
+    expect(screen.getByText("waiting for the first round")).toBeInTheDocument();
   });
 });
 
@@ -213,18 +213,18 @@ describe("situation", () => {
   const PAUSED = "2026-12-15T11:00:00.000Z";
 
   it.each<[string, MonitorSummary[], string, string]>([
-    ["one up", [mon("Shop", "UP")], "Shop is up.", "The latest answers are all good."],
-    ["all up", ["A", "B", "C", "D", "E"].map((n) => mon(n, "UP")), "All 5 are up.", "The latest answers are all good."],
+    ["one up", [mon("Shop", "UP")], "Shop is up.", "All of the latest checks passed."],
+    ["all up", ["A", "B", "C", "D", "E"].map((n) => mon(n, "UP")), "All 5 are up.", "All of the latest checks passed."],
     ["one down", [mon("Blog", "UP"), mon("Shop", "DOWN", all)], "Shop is down.", "Its checks fail from Frankfurt, Virginia and Singapore."],
     ["two of five down", [mon("A", "DOWN", all), mon("B", "UP"), mon("C", "DOWN", all), mon("D", "UP"), mon("E", "UP")], "2 of 5 are down.", "A and C fail their checks."],
     ["down beats degraded", [mon("Docs", "DEGRADED", ["sin"]), mon("Shop", "DOWN", all)], "Shop is down.", "Its checks fail from Frankfurt, Virginia and Singapore. Docs is degraded."],
     ["degraded", [mon("Shop", "UP"), mon("Docs", "DEGRADED", ["sin"])], "Docs is degraded.", "Its checks fail from Singapore. That is too few cities to call it down."],
-    ["a city failed, the round is still open", [mon("Shop", "UP", ["sin"])], "Shop is up.", "Shop just failed from Singapore. The verdict follows when the round closes."],
-    ["paused is not up", [mon("Shop", "UP"), mon("Docs", "UP"), mon("Blog", "UP", [], PAUSED)], "Both are up.", "The latest answers are all good. Blog is paused."],
-    ["paused is not down", [mon("Shop", "UP"), mon("Blog", "DOWN", all, PAUSED)], "Shop is up.", "The latest answers are all good. Blog is paused."],
+    ["a city failed, the round is still open", [mon("Shop", "UP", ["sin"])], "Shop is up.", "Shop just failed from Singapore. The verdict is set when the round ends."],
+    ["paused is not up", [mon("Shop", "UP"), mon("Docs", "UP"), mon("Blog", "UP", [], PAUSED)], "Both are up.", "All of the latest checks passed. Blog is paused."],
+    ["paused is not down", [mon("Shop", "UP"), mon("Blog", "DOWN", all, PAUSED)], "Shop is up.", "All of the latest checks passed. Blog is paused."],
     ["all paused", [mon("Shop", "UP", [], PAUSED)], "Shop is paused.", "No checks are sent while it is paused."],
     ["no data is not up", [mon("A", "UP"), mon("B", "UP"), mon("New", null)], "2 of 3 are up.", "New is waiting for its first answers."],
-    ["no data at all", [mon("A", null), mon("B", null)], "Waiting for the first answers.", "Each city's answer shows here as it lands."],
+    ["no data at all", [mon("A", null), mon("B", null)], "Waiting for the first answers.", "Results appear here as each city answers."],
     ["unknown is not up", [mon("Shop", "UNKNOWN")], "Shop has no verdict.", "Too few cities answered in the last round to decide."],
   ])("%s", (_, monitors, title, line) => {
     expect(situation(monitors, city)).toMatchObject({ title, line });

@@ -42,7 +42,7 @@ export function CertCountdown() {
           <i className={cx(ex.cell, ex.none)} />
           <span>{SOON}</span>
         </p>
-        <p className={s.today}>Today, an expired certificate fails the check and the incident names it.</p>
+        <p className={s.today}>For now, an expired certificate fails the check and is shown as the incident's cause.</p>
       </div>
     </div>
   );

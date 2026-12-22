@@ -11,10 +11,10 @@ import { demoRound, demoState, incidentDetail, isoAt, T } from "../fixtures";
 const QUIET: AlertPathProps = {
   id: null,
   rounds: [
-    { label: "First bad round", time: "waiting", look: "none" },
+    { label: "First failed round", time: "waiting", look: "none" },
     { label: "Second in a row", time: "waiting", look: "none" },
   ],
-  incident: { status: "none", text: "An incident opens after two bad rounds in a row." },
+  incident: { status: "none", text: "An incident opens after two failed rounds in a row." },
   channels: [{ id: "c1", name: "#ops", type: "Slack", status: "idle", label: "not needed" }],
 };
 const channel = (over: Partial<PathChannel> = {}): PathChannel => ({
@@ -23,7 +23,7 @@ const channel = (over: Partial<PathChannel> = {}): PathChannel => ({
 const OPEN: AlertPathProps = {
   id: "i1",
   rounds: [
-    { label: "First bad round", time: "11:59:00", look: "fail" },
+    { label: "First failed round", time: "11:59:00", look: "fail" },
     { label: "Second in a row", time: "12:00:00", look: "fail" },
   ],
   incident: { status: "open", text: "HTTP_5XX in every city." },
@@ -171,7 +171,7 @@ describe("incident path", () => {
     const inc = incidentDetail({ ...opened, alerts: [alert()] });
     const two = [round(T + 57_000, "DOWN"), round(T - 3000, "DOWN"), round(T - 60_000, "DOWN"), round(T - 120_000, "UP")];
     expect(incidentPath(inc, two).rounds).toEqual([
-      { label: "First bad round", time: "11:59:00", look: "fail" },
+      { label: "First failed round", time: "11:59:00", look: "fail" },
       { label: "Second in a row", time: "11:59:57", look: "fail" },
     ]);
     // A monitor that waits for three.
@@ -184,7 +184,7 @@ describe("incident path", () => {
   it("with the rounds not loaded it shows only the first failure, which the incident knows", () => {
     const inc = incidentDetail({ ...opened, alerts: [alert()] });
     for (const rounds of [undefined, [], [round(T + 7_200_000, "UP")], [round(T - 3000, "DOWN")]]) {
-      expect(incidentPath(inc, rounds).rounds).toEqual([{ label: "First bad round", time: "11:59:00", look: "fail" }]);
+      expect(incidentPath(inc, rounds).rounds).toEqual([{ label: "First failed round", time: "11:59:00", look: "fail" }]);
     }
   });
 
@@ -243,7 +243,7 @@ describe("demo path", () => {
   it("one failing city opens nothing, and the path says so", () => {
     const p = demoPath(demoState({ ...since, rounds: [demoRound(T - 10_000, "DEGRADED", ["sin"])] }));
     expect(p.rounds.map((r) => r.look)).toEqual(["none", "none"]);
-    expect(p.incident).toEqual({ status: "none", text: "Only Singapore failed. That is Degraded, not Down, so no incident opens and no message goes out." });
+    expect(p.incident).toEqual({ status: "none", text: "Only Singapore failed. The round is Degraded, so no incident opens." });
     expect(p.channels[0]).toMatchObject({ status: "idle", label: "not needed" });
   });
 
@@ -292,7 +292,7 @@ describe("landing exhibit", () => {
         <AlertPathExhibit />
       </MotionProvider>,
     );
-    expect(screen.getByText("Shop checkout, example")).toBeInTheDocument();
+    expect(screen.getByText("Example alert")).toBeInTheDocument();
     expect(looks(container)).toEqual(["fail", "fail"]);
     expect(container.querySelector("[data-incident]")).toHaveAttribute("data-incident", "open");
     const states = [...container.querySelectorAll<HTMLElement>("[data-channel]")].map((c) => c.dataset.channel);

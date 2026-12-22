@@ -77,7 +77,7 @@ describe("exhibits show their still frame off screen", () => {
     expect(container.querySelector("[data-days]")).toHaveTextContent("12");
     expect(container.querySelector("[data-soon]")).toHaveTextContent("Coming soon");
     expect(container.querySelector("[data-msg]")).toHaveTextContent("Coming soon: a warning");
-    expect(screen.getByText("Today, an expired certificate fails the check and the incident names it.")).toBeInTheDocument();
+    expect(screen.getByText("For now, an expired certificate fails the check and is shown as the incident's cause.")).toBeInTheDocument();
   });
 
   it("keyword check: the keyword is missing", () => {

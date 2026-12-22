@@ -27,7 +27,7 @@ function stub(user: object, chaos: () => Response = () => HttpResponse.json({ de
 
 async function exhibit() {
   renderApp("/app");
-  return screen.findByRole("region", { name: "Break the demo target" });
+  return screen.findByRole("region", { name: "Break the demo site" });
 }
 
 describe("break-it exhibit", () => {
@@ -49,7 +49,7 @@ describe("break-it exhibit", () => {
     await waitFor(() => expect(posts).toEqual([{ mode: "down_all" }]));
     await waitFor(() => expect(within(board).getByRole("button", { name: /Fail everywhere/ })).toHaveAttribute("aria-pressed", "true"));
     for (const b of within(board).getAllByRole("button", { name: /Fail|Slow|flaky|certificate|Restore/ })) expect(b).toBeDisabled();
-    expect(within(ex).getByText(/Next press in [12] s, 29 left this hour/)).toBeInTheDocument();
+    expect(within(ex).getByText(/Next change in [12] s, 29 left this hour/)).toBeInTheDocument();
     await waitFor(() => expect(within(board).getByRole("button", { name: /Restore/ })).toBeEnabled(), { timeout: 4000 });
   });
 
@@ -69,10 +69,10 @@ describe("break-it exhibit", () => {
     const ex = await exhibit();
     const all = within(ex).getByRole("button", { name: /Fail everywhere/ });
     expect(all).not.toHaveAccessibleDescription();
-    expect(within(ex).queryByText(/Expect two bad rounds/)).toBeNull();
+    expect(within(ex).queryByText(/Expect two failed rounds/)).toBeNull();
     await userEvent.click(all);
-    expect(await within(ex).findByText(/Expect two bad rounds/)).toBeInTheDocument();
-    expect(all).toHaveAccessibleDescription(/Expect two bad rounds/);
+    expect(await within(ex).findByText(/Expect two failed rounds/)).toBeInTheDocument();
+    expect(all).toHaveAccessibleDescription(/Expect two failed rounds/);
     expect(within(ex).getByRole("button", { name: /Restore/ })).not.toHaveAccessibleDescription();
     expect(within(ex).getAllByText(/^Expect .*\.$/)).toHaveLength(1);
   });
@@ -82,7 +82,7 @@ describe("break-it exhibit", () => {
     const ex = await exhibit();
     await userEvent.click(within(ex).getByRole("button", { name: /Slow it down/ }));
     const next = new Date((Math.floor(Date.now() / 3_600_000) + 1) * 3_600_000).toISOString().slice(11, 16);
-    expect(await within(ex).findByText(`That was 30 presses this hour. Try again at ${next} UTC.`)).toBeInTheDocument();
+    expect(await within(ex).findByText(`You've used all 30 changes for this hour. Try again at ${next} UTC.`)).toBeInTheDocument();
   });
 
   it("busy fast lane", async () => {
@@ -145,7 +145,7 @@ describe("break-it exhibit", () => {
     demo = { ...demo, mode: "down_all", modeSince: isoAt(t - 25_000), rounds: [demoRound(t - 20_000, "DOWN", ["fra", "iad", "sin"])] };
     stub(guest);
     renderApp("/app");
-    const ex = await screen.findByRole("region", { name: "Break the demo target" });
+    const ex = await screen.findByRole("region", { name: "Break the demo site" });
     const incident = within(ex).getByRole("group", { name: "Incident" });
     expect(incident).toHaveTextContent("No incident");
     demo = {
@@ -165,7 +165,7 @@ describe("break-it exhibit", () => {
     demo = { ...demo, mode: "down_region:sin", modeSince: isoAt(t - 45_000), rounds: [demoRound(t - 10_000, "DEGRADED", ["sin"])] };
     stub(guest);
     const ex = await exhibit();
-    const summary = within(ex).getByText("Every answer since the press").closest("summary")!;
+    const summary = within(ex).getByText("Results since your last change").closest("summary")!;
     expect(summary).toHaveTextContent("1 round");
     await userEvent.click(summary);
     expect(within(ex).getByText("Singapore HTTP_5XX")).toBeVisible();
@@ -207,7 +207,7 @@ describe("break-it exhibit", () => {
     );
     renderApp("/app");
     await screen.findByTestId(`monitor-row-${MID}`);
-    await screen.findByRole("region", { name: "Break the demo target" });
+    await screen.findByRole("region", { name: "Break the demo site" });
     expect(screen.getByRole("link", { name: "Add monitor" })).toHaveAttribute("href", "/app/monitors/new");
   });
 
@@ -216,7 +216,7 @@ describe("break-it exhibit", () => {
     server.use(http.get(url("/api/v2/demo"), () => apiError(404, "NOT_FOUND")));
     renderApp("/app");
     await screen.findByTestId(`monitor-row-${MID}`);
-    expect(screen.queryByRole("region", { name: "Break the demo target" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Break the demo site" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Demo feed" })).toBeNull();
   });
 });

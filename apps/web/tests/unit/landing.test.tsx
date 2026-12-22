@@ -8,7 +8,7 @@ import { apiError, guest, member, server, url } from "../server";
 
 const NOTICE = "The live demo is temporarily unavailable.";
 const TRY = "Check from 3 cities";
-const DEMO = "Or break our example site and watch the alert";
+const DEMO = "Or try the demo: break our test site and see the alert";
 /** The hero's button; the call to action at the bottom of the page repeats it. */
 const tryButton = () => screen.getAllByRole("button", { name: TRY })[0];
 const regionsUp = http.get(url("/api/v2/regions"), () => HttpResponse.json({ regions: [] }));
@@ -131,7 +131,7 @@ describe("landing: check from 3 cities", () => {
     const { router } = renderApp("/");
     await userEvent.type(field(1), "https://Shop.example.com/health");
     await userEvent.click(screen.getAllByRole("button", { name: TRY })[1]);
-    expect(await screen.findByRole("button", { name: "Asking 3 cities" })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "Checking from 3 cities" })).toBeDisabled();
     await waitFor(() => expect(router.state.location.pathname).toBe(`/app/monitors/${MID}`));
     // Everything else takes the API's defaults.
     expect(calls.bodies).toEqual([{ type: "HTTP", name: "shop.example.com", target: "https://Shop.example.com/health" }]);

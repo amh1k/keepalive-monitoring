@@ -68,7 +68,7 @@ describe("incidents", () => {
     list = [];
     stub();
     renderApp("/app/incidents");
-    expect(await screen.findByText(/By default, an incident opens after two bad rounds in a row/)).toBeInTheDocument();
+    expect(await screen.findByText(/By default, an incident opens after two failed rounds in a row/)).toBeInTheDocument();
     expect(document.title).toBe("Incidents | Keepalive");
   });
 

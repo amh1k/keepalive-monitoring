@@ -125,8 +125,8 @@ export function situation(monitors: MonitorSummary[], city: (code: string) => st
     // Each answer shows as it lands, so a city can have failed before the round closes with its verdict.
     const early = up.find((m) => failingCities(m, city).length > 0);
     const what = early
-      ? `${early.name} just failed from ${joinCities(failingCities(early, city))}. The verdict follows when the round closes.`
-      : up.length === all && "The latest answers are all good.";
+      ? `${early.name} just failed from ${joinCities(failingCities(early, city))}. The verdict is set when the round ends.`
+      : up.length === all && "All of the latest checks passed.";
     return say(count(up, all, "up"), what, unknownNote, waitingNote, pausedNote);
   }
   if (unknown.length > 0) {
@@ -135,7 +135,7 @@ export function situation(monitors: MonitorSummary[], city: (code: string) => st
   }
   return say(
     all === 1 ? `${waiting[0]!.name} is waiting for its first answers.` : "Waiting for the first answers.",
-    "Each city's answer shows here as it lands.",
+    "Results appear here as each city answers.",
     pausedNote,
   );
 }
@@ -162,7 +162,7 @@ function useNow(): number {
 function Since({ verdict, since }: { verdict: VerdictName | null; since: number }) {
   const was = usePreviousVerdict(verdict);
   const now = useNow();
-  if (!verdict) return "the first round is on its way";
+  if (!verdict) return "waiting for the first round";
   if (verdict === "UNKNOWN") return "too few cities answered";
   if (was && was !== "UNKNOWN" && now - since < WAS_MS) return `was ${VERDICT[was]} until ${utcTime(new Date(since).toISOString())} UTC`;
   return forDuration(now - since);
@@ -333,10 +333,10 @@ export function Dashboard() {
   const empty = monitors.isSuccess && list.length === 0;
   // Until the list has loaded, or when loading it again failed, the page can't say how things are.
   const now = empty
-    ? { title: "What should we watch?", line: "Add an address and several cities check it every minute, unless you choose another interval.", down: false }
+    ? { title: "Add your first monitor", line: "Enter a URL and Keepalive checks it from several cities every minute. You can change the interval.", down: false }
     : monitors.isSuccess
       ? situation(list, city)
-      : { title: "Your monitors", line: monitors.isError && list.length > 0 ? "These are the last answers this page got." : "", down: false };
+      : { title: "Your monitors", line: monitors.isError && list.length > 0 ? "Showing the last results that loaded." : "", down: false };
   usePageTitle(now.title.replace(/\.$/, ""));
 
   return (
@@ -387,7 +387,7 @@ export function Dashboard() {
           <Wall rows={rows} allRegions={allRegions} history={history.data} live={live} fill={fill} />
           {history.isError && !history.data && (
             <p className={styles.noHistory}>
-              Past rounds could not be loaded. New ones still show here as they land.{" "}
+              Past rounds could not be loaded. New rounds will still appear here.{" "}
               <button type="button" className={app.linkbtn} onClick={() => void history.refetch()}>
                 Try again
               </button>

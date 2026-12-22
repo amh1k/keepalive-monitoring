@@ -52,7 +52,7 @@ describe("incident page", () => {
     expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(inc.summary!);
     await waitFor(() => expect(screen.getAllByTestId("strip-cell")).toHaveLength(3));
     expect(screen.getAllByTestId("strip-cell").map((c) => c.dataset.verdict)).toEqual(["DOWN", "DEGRADED", "DOWN"]);
-    const ledger = screen.getByRole("table", { name: "Ledger" });
+    const ledger = screen.getByRole("table", { name: "Events" });
     const rows = within(ledger).getAllByRole("row") as HTMLTableRowElement[];
     expect(rows.map((r) => r.cells[1]!.textContent)).toEqual([
       "Incident opened",
@@ -91,7 +91,7 @@ describe("incident page", () => {
     });
     stub();
     renderApp(`/app/incidents/${IID}`);
-    const rows = within(await screen.findByRole("table", { name: "Ledger" })).getAllByRole("row") as HTMLTableRowElement[];
+    const rows = within(await screen.findByRole("table", { name: "Events" })).getAllByRole("row") as HTMLTableRowElement[];
     await waitFor(() => expect(rows[0]!.cells[1]!.textContent).toBe("Incident opened. Frankfurt and Singapore failed with HTTP_5XX"));
     expect(rows.slice(1).map((r) => r.cells[1]!.textContent)).toEqual([
       "Down message queued for Slack (#ops)",
@@ -119,7 +119,7 @@ describe("incident page", () => {
     inc = incidentDetail();
     stub();
     renderApp(`/app/incidents/${IID}`);
-    expect(await screen.findByText("Anyone who opens the alert sees that someone is on it.")).toBeInTheDocument();
+    expect(await screen.findByText("This shows everyone who opens the alert that it is being handled.")).toBeInTheDocument();
     expect(await screen.findByText("Frankfurt, Virginia and Singapore")).toBeInTheDocument();
     expect(screen.queryByText(/your team/)).toBeNull();
   });
@@ -183,7 +183,7 @@ describe("incident page", () => {
     stub();
     rounds = [round(T + 57_000, "DOWN"), round(T - 3000, "DOWN"), round(T - 63_000, "DOWN"), round(T - 123_000, "UP")];
     renderApp(`/app/incidents/${IID}`);
-    const path = await screen.findByRole("region", { name: "How the message got out" });
+    const path = await screen.findByRole("region", { name: "Alert delivery" });
     await waitFor(() => expect(within(path).getByText("Second in a row")).toBeInTheDocument());
     expect(within(path).getByText("11:58:57")).toBeInTheDocument();
     expect(within(path).getByText("11:59:57")).toBeInTheDocument();
@@ -197,9 +197,9 @@ describe("incident page", () => {
     stub();
     server.use(http.get(url(`/api/v2/monitors/${MID}/rounds`), () => apiError(500, "INTERNAL")));
     renderApp(`/app/incidents/${IID}`);
-    const path = await screen.findByRole("region", { name: "How the message got out" });
+    const path = await screen.findByRole("region", { name: "Alert delivery" });
     await screen.findByRole("alert");
-    expect(within(path).getByText("First bad round")).toBeInTheDocument();
+    expect(within(path).getByText("First failed round")).toBeInTheDocument();
     expect(within(path).queryByText(/in a row/)).toBeNull();
   });
 
@@ -207,13 +207,13 @@ describe("incident page", () => {
     inc = incidentDetail({ timeline: [{ id: "1", at: isoAt(T), kind: "OPENED", actor: "system", data: {} }] });
     stub();
     const first = renderApp(`/app/incidents/${IID}`);
-    expect(await screen.findByText(/No channel was set up to tell, so no message went out/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Choose who gets told" })).toHaveAttribute("href", `/app/monitors/${MID}`);
+    expect(await screen.findByText(/This monitor had no alert channels, so no alert was sent/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Choose alert channels" })).toHaveAttribute("href", `/app/monitors/${MID}`);
     first.unmount();
     inc = incidentDetail(); // a message was queued, but its channel is gone
     stub();
     renderApp(`/app/incidents/${IID}`);
-    expect(await screen.findByText("The channels it told have been deleted since.")).toBeInTheDocument();
+    expect(await screen.findByText("The channels that were alerted have since been deleted.")).toBeInTheDocument();
   });
 
   it("a live round refetches the incident, so the path moves by itself", async () => {

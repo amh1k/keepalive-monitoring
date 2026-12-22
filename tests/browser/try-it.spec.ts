@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { BASE_URL, CLEANUP, TARGET } from "./env.ts";
 
 /** The landing page's "Try it" button; the hero and the closing call to action both have one. */
-const TRY = "Check from 3 regions";
+const TRY = "Check from 3 cities";
 
 /** No horizontal scrolling on the page currently shown. */
 async function expectNoHorizontalScroll(page: Page) {

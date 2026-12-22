@@ -232,7 +232,7 @@ describe("round timeline", () => {
     await openPage();
     expect(await screen.findByText(/Each round will add a bar per city here/)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "The first round" })).toBeInTheDocument();
-    expect(screen.getByTestId("round-means")).toHaveTextContent("The first round is on its way.");
+    expect(screen.getByTestId("round-means")).toHaveTextContent("Waiting for the first round.");
     live("fra", 10);
     await waitFor(async () => expect(await line()).toHaveAttribute("aria-valuetext", "12:01:00 UTC, not finished, 1 of 3 answered"));
   });

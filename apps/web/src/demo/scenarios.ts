@@ -124,7 +124,7 @@ export function observe(mode: PanelMode, s: DemoState, now: number): Step[] {
         const broke = id === "no_incident" ? incidentAfterClick : s.feed.some((f) => Date.parse(f.createdAt) >= since);
         if (broke) return { id, label, done: false, at: null, note: id === "no_incident" ? "an incident opened" : "an alert was sent" };
         if (rounds.length >= quiet) {
-          const note = r && id === "no_alert" ? "a monitor in one city would have woken you for this" : undefined;
+          const note = r && id === "no_alert" ? "a monitor in one city would have sent an alert" : undefined;
           return step(rounds[quiet - 1]!.scheduledAt, note ? { note } : {});
         }
         return step(null, { note: `${rounds.length} of ${quiet} rounds, nothing sent` });

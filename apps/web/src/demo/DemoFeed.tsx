@@ -15,12 +15,12 @@ export function DemoFeed({ demo, offerAccount }: { demo: DemoState; offerAccount
     <section className={cx(ex.ex, s.feed)} aria-label="Demo feed">
       <div className={s.intro}>
         <h2>Demo feed</h2>
-        <p>Every message about Demo target lands here, newest first. Times are in UTC.</p>
+        <p>Alerts for Demo target, newest first. Times are in UTC.</p>
       </div>
       <div className={s.rows}>
         {rows.length === 0 && (
           <span className={s.empty}>
-            No alerts yet. Break the demo target to get one.
+            No alerts yet. Break the demo site to get one.
           </span>
         )}
         {rows.map((f) => (
@@ -39,9 +39,9 @@ export function DemoFeed({ demo, offerAccount }: { demo: DemoState; offerAccount
       {/* The guest has just seen an alert arrive: the moment to ask. */}
       {delivered && offerAccount && (
         <div className={s.offer}>
-          <p>With an account, alerts like this go to your own Discord, Slack, email or webhook.</p>
+          <p>With an account, you can send alerts to your own Discord, Slack, email or webhook.</p>
           <Link to="/register" className={cx(app.btn, app.primary)}>
-            Do this for your own site
+            Create an account
           </Link>
         </div>
       )}

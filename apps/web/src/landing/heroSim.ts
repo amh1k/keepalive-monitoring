@@ -45,13 +45,13 @@ function explain(lanes: Record<RegionId, Lane>, bad: typeof REGIONS): string {
     return `All three cities reached it, in ${Math.min(...ms)} to ${Math.max(...ms)} ms.`;
   }
   if (bad.length === 1) {
-    return `${bad[0].name} can't reach it. ${names(REGIONS.filter((r) => r !== bad[0]))} can, so no one is woken.`;
+    return `${bad[0].name} can't reach it. ${names(REGIONS.filter((r) => r !== bad[0]))} can, so the round is Degraded.`;
   }
-  if (bad.length === 2) return `${names(bad)} can't reach it. Two of three is a majority, so the site counts as down.`;
-  if (bad.every((r) => lanes[r.id].status)) return "All three cities got HTTP 503. That's a real outage.";
+  if (bad.length === 2) return `${names(bad)} can't reach it. Two of three failed, so the round is Down.`;
+  if (bad.every((r) => lanes[r.id].status)) return "All three cities got HTTP 503.";
   return bad.every((r) => lanes[r.id].timedOut)
     ? "None of the three cities can reach it."
-    : "None of the three cities got a good answer.";
+    : "The check failed in all three cities.";
 }
 
 export type Streak = { bad: number; good: number; alerted: boolean };
@@ -61,20 +61,20 @@ export const NO_STREAK: Streak = { bad: 0, good: 0, alerted: false };
 export function countRound({ bad, good, alerted }: Streak, verdict: SimVerdict): { streak: Streak; note: string } {
   if (verdict === "DOWN") {
     const note = alerted
-      ? "Still down. The first alert was enough, so no second one."
+      ? "Still down. The alert has already been sent."
       : bad === 0
-        ? "One failed round. A second in a row would send an alert."
-        : "Two failed rounds in a row. An alert would go out now.";
+        ? "One failed round. A second in a row sends an alert."
+        : "Two failed rounds in a row. An alert is sent.";
     return { streak: { bad: bad + 1, good: 0, alerted: alerted || bad > 0 }, note };
   }
   const note = !alerted
-    ? "No alert goes out."
+    ? "No alert is sent."
     : good === 0
-      ? "This round isn't down. A second in a row counts as recovered."
-      : "Two in a row. A recovery message would go out.";
+      ? "One round without a Down result. A second in a row resolves the incident."
+      : "Two in a row. A recovery message is sent.";
   return { streak: { bad: 0, good: good + 1, alerted: alerted && good === 0 }, note };
 }
 
 /** What a single finished round means, when no more rounds follow it. */
 export const singleRoundNote = (verdict: SimVerdict) =>
-  verdict === "DOWN" ? "Two failed rounds in a row like this one would send an alert." : "No alert goes out.";
+  verdict === "DOWN" ? "Two rounds like this in a row send an alert." : "No alert is sent.";

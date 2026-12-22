@@ -171,7 +171,7 @@ describe("monitor page", () => {
       http.get(url(`/api/v2/monitors/${MID}/latency`), () => fail()),
     );
     await openPage();
-    const latency = screen.getByRole("region", { name: "The last rounds, one bar each" });
+    const latency = screen.getByRole("region", { name: "Recent rounds by city" });
     const rounds = screen.getByRole("region", { name: "Recent rounds" });
     expect(await within(latency).findByRole("alert")).toHaveTextContent("could not be loaded");
     expect(await within(rounds).findByRole("alert")).toHaveTextContent("could not be loaded");

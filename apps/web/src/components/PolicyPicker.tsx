@@ -62,7 +62,7 @@ export function PolicyPicker({ monitorId, monitorName }: { monitorId: string; mo
       )}
       {ready && list.length === 0 && (
         <p className={styles.empty}>
-          No channels yet. <Link to="/app/channels">Add one on the Alerts page</Link> to get told when this monitor goes down.
+          No channels yet. <Link to="/app/channels">Add one on the Alerts page</Link> to be alerted when this monitor goes down.
         </p>
       )}
       {ready &&

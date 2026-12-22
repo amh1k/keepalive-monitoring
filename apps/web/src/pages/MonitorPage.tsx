@@ -67,7 +67,7 @@ function Header({ m, children }: { m: MonitorDetail; children: ReactNode }) {
             {was && was !== "UNKNOWN" && <span>, was {VERDICT[was]} until then</span>}
           </span>
         ) : (
-          <span className={styles.since}>The first round is on its way</span>
+          <span className={styles.since}>Waiting for the first round</span>
         )}
       </div>
       {children}
@@ -131,14 +131,14 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
     ? `Checks are paused, and none ran in the last ${minutes === 60 ? "hour" : `${minutes / 60} hours`}.`
     : round
       ? `No round ran in the last ${minutes === 60 ? "hour" : `${minutes / 60} hours`}.`
-      : "Each round will add a bar per city here. The first one is on its way.";
+      : "Each round will add a bar per city here. The first one hasn't finished yet.";
 
   return (
     <>
       <div ref={line} className={styles.line}>
         <Panel
           id="line-h"
-          title={view === "rounds" ? "The last rounds, one bar each" : "Latency over 24 hours"}
+          title={view === "rounds" ? "Recent rounds by city" : "Latency over 24 hours"}
           meta={
             <div className={styles.chartMeta}>
               <span className={parts.meta}>Times in UTC</span>

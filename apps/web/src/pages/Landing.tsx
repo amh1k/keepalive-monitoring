@@ -203,7 +203,7 @@ function TryForm({ from, down, offerDemo, tryIt, animate }: TryFormProps) {
               <i />
             </span>
           )}
-          {checking ? "Asking 3 cities" : "Check from 3 cities"}
+          {checking ? "Checking from 3 cities" : "Check from 3 cities"}
         </button>
       </div>
       {failure && (
@@ -213,7 +213,7 @@ function TryForm({ from, down, offerDemo, tryIt, animate }: TryFormProps) {
       )}
       {offerDemo && (
         <button type="button" className={styles.demo} disabled={down || busy !== null} onClick={() => tryIt.openDemo(from)}>
-          {opening ? "Opening the demo…" : "Or break our example site and watch the alert"}
+          {opening ? "Opening the demo…" : "Or try the demo: break our test site and see the alert"}
         </button>
       )}
     </form>
@@ -237,16 +237,15 @@ export function Landing() {
   return (
     <div className={styles.page}>
       <Hero>
-        <h1 className={styles.display}>Down for everyone, or just Singapore?</h1>
+        <h1 className={styles.display}>Uptime monitoring from three cities</h1>
         <p className={styles.sub}>
-          Keepalive checks your site from Frankfurt, Virginia and Singapore at the same moment, and calls it down only
-          when most of them agree. One bad network path won't wake you at 3&nbsp;a.m.
+          Keepalive requests your URL from Frankfurt, Virginia and Singapore every minute. If at least two of them fail twice in a row, it opens an incident and alerts you on Discord, Slack, email or a webhook.
         </p>
         <div className={styles.heroForm}>
           <TryForm from="hero" {...form} />
         </div>
         <p className={styles.hint}>
-          No account needed. Sites you add are kept for 24 hours after your last visit. The demo ends after 24 hours.
+          You can try it without an account. Guest monitors are deleted 24 hours after your last visit, and the demo ends after 24 hours.
         </p>
         {down && (
           <p className={styles.notice} role="status">
@@ -258,10 +257,9 @@ export function Landing() {
       <section className={styles.sec} id="vote">
         <div className={styles.wrap}>
           <div className={styles.secHead}>
-            <h2 className={styles.display}>One bad network isn't an outage</h2>
+            <h2 className={styles.display}>When a site counts as down</h2>
             <p className={styles.lede}>
-              A monitor in one place can't tell its own broken connection from your site going down. Keepalive asks
-              three cities every round, goes with the majority, and alerts after two failed rounds in a row.
+              All three cities check at the same time. We call that a round. If one city fails, the round is marked Degraded and no alert is sent. If two or three fail, the round is Down, and two Down rounds in a row open an incident.
             </p>
           </div>
           <div className={styles.secBody}>
@@ -273,10 +271,9 @@ export function Landing() {
       <section className={styles.sec} id="time">
         <div className={styles.wrap}>
           <div className={styles.secHead}>
-            <h2 className={styles.display}>See where the time goes</h2>
+            <h2 className={styles.display}>Timing for each step of a request</h2>
             <p className={styles.lede}>
-              Every request is split into DNS, connect, TLS and first byte, in every city, so a slow lookup in Singapore
-              never looks like a slow server. When your site goes down, the message names the step that failed.
+              Each check records how long DNS, connect, TLS and the first byte took in each city. When a check fails, the alert includes the error, such as a DNS failure, an expired certificate or an HTTP 503.
             </p>
           </div>
           <div className={`${styles.secBody} ${styles.grid3}`}>
@@ -292,10 +289,9 @@ export function Landing() {
       <section className={styles.sec} id="alert">
         <div className={styles.wrap}>
           <div className={styles.secHead}>
-            <h2 className={styles.display}>Two bad rounds, then one message each</h2>
+            <h2 className={styles.display}>What happens when a site goes down</h2>
             <p className={styles.lede}>
-              Keepalive opens one incident and tells each of your channels once, not once per failed check. If a channel
-              doesn't answer, it tries again after 5 seconds, then 30, up to 8 times.
+              Each alert channel gets one message when the incident opens and one when it is resolved. If a message can't be delivered, Keepalive retries after 5 seconds, then 30, for up to 8 attempts in total.
             </p>
           </div>
           <div className={styles.secBody}>
@@ -307,10 +303,9 @@ export function Landing() {
       <section className={styles.sec} id="live">
         <div className={`${styles.wrap} ${styles.split}`}>
           <div>
-            <h2 className={styles.display}>Results as they happen</h2>
+            <h2 className={styles.display}>Live results</h2>
             <p className={styles.lede}>
-              Each city's answer lands on the page as it arrives, without refreshing. When something changes, you also
-              see what it was before.
+              A monitor's page updates as each city finishes its check, without a refresh. When the status changes, the previous one is shown next to it.
             </p>
           </div>
           <LiveStream />
@@ -321,13 +316,12 @@ export function Landing() {
         <div className={`${styles.wrap} ${styles.split} ${styles.flip}`}>
           <BotRequest />
           <div>
-            <h2 className={styles.display}>Honest about its traffic</h2>
+            <h2 className={styles.display}>Requests your server can identify</h2>
             <p className={styles.lede}>
-              Every request says it's KeepaliveBot and which city sent it. It fetches only the URLs people asked it to
-              watch, never keeps page contents, and any site owner can ask to be left out.
+              Every request has a KeepaliveBot user agent and a header with the city it came from. The bot only requests URLs that users have added, and page contents are not stored. Site owners can ask to be excluded.
             </p>
             <p className={styles.more}>
-              <Link to="/bot">How KeepaliveBot behaves</Link>
+              <Link to="/bot">About KeepaliveBot</Link>
             </p>
           </div>
         </div>
@@ -336,8 +330,8 @@ export function Landing() {
       <section className={styles.cta} id="try">
         <div className={`${styles.wrap} ${styles.ctaGrid}`}>
           <div>
-            <h2 className={styles.display}>Check a URL now</h2>
-            <p>Three cities, one verdict. No account needed.</p>
+            <h2 className={styles.display}>Check a URL</h2>
+            <p>Enter an address to check it from all three cities. You don't need an account.</p>
           </div>
           <div>
             <TryForm from="cta" {...form} animate />

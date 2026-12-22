@@ -145,7 +145,7 @@ export function RoundAnswer({ round, open, following, loading, before, regions, 
             {!round
               ? paused
                 ? "Nothing has been checked yet. Resume the monitor to start."
-                : "The first round is on its way."
+                : "Waiting for the first round."
               : loading
                 ? "Loading the verdict."
                 : explain(round, open, city, failureThreshold)}

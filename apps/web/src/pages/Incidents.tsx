@@ -94,8 +94,7 @@ export function Incidents() {
         <div className={cx(ex.ex, s.empty)}>
           <p style={{ margin: 0, color: "var(--text)" }}>No incidents</p>
           <p style={{ margin: "4px 0 0", fontSize: 14, maxWidth: "62ch" }}>
-            {show === "open" ? "None is open right now." : "None yet."} By default, an incident opens after two bad rounds in a row. A
-            round is bad when enough cities fail in it.
+            {show === "open" ? "None is open right now." : "None yet."} By default, an incident opens after two failed rounds in a row. A round fails when most of the cities fail.
           </p>
         </div>
       )}

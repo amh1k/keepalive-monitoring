@@ -16,11 +16,11 @@ const MAX_COLS = 8;
 
 type Switch = { name: string; mode: PanelMode | "region"; does: string; expect: string };
 const SWITCHES: Switch[] = [
-  { name: "Fail in one city", mode: "region", does: "Only one city gets an error.", expect: "Expect one failed answer, a Degraded verdict, no incident and no alert." },
-  { name: "Fail everywhere", mode: "down_all", does: "Every city gets an error.", expect: "Expect two bad rounds, then one incident and one alert in the feed." },
-  { name: "Slow it down", mode: "slow:1500", does: "Answers take 1.5 s longer.", expect: "Expect slower answers and a verdict that stays Up. Slow is not down." },
-  { name: "Make it flaky", mode: "flaky:30", does: "Now and then a city gets an error.", expect: "Expect single failures now and then, and never an incident." },
-  { name: "Expire its certificate", mode: "tls_expired", does: "Browsers would refuse it.", expect: "Expect an incident that names the certificate as the reason." },
+  { name: "Fail in one city", mode: "region", does: "Only one city gets an error.", expect: "Expect one failed check and a Degraded verdict, with no incident or alert." },
+  { name: "Fail everywhere", mode: "down_all", does: "Every city gets an error.", expect: "Expect two failed rounds, then an incident and an alert in the feed." },
+  { name: "Slow it down", mode: "slow:1500", does: "Answers take 1.5 s longer.", expect: "Expect slower answers. The verdict stays Up, because this monitor has no latency limit." },
+  { name: "Make it flaky", mode: "flaky:30", does: "Now and then a city gets an error.", expect: "Expect an occasional failed check and no incident." },
+  { name: "Expire its certificate", mode: "tls_expired", does: "The site serves an expired certificate.", expect: "Expect an incident that names the certificate as the reason." },
   { name: "Restore", mode: "healthy", does: "Everything works again.", expect: "Expect every city to pass. An open incident is resolved after two good rounds." },
 ];
 
@@ -103,7 +103,7 @@ function Tape({ demo }: { demo: DemoState }) {
         <span className={s.lab}>Alert</span>
       </div>
       <div className={s.cols}>
-        {cols.length === 0 && <span className={s.empty}>The next round lands within 20 s.</span>}
+        {cols.length === 0 && <span className={s.empty}>The next round finishes within 20 s.</span>}
         {cols.map((r, i) => (
           <Column
             key={r.scheduledAt}
@@ -124,7 +124,7 @@ function Path({ demo }: { demo: DemoState }) {
   const seen = useRef<SeenRounds>({});
   const path = useMemo(() => demoPath(demo, seen.current), [demo]);
   return (
-    <div className={s.path} role="group" aria-label="The way the alert takes">
+    <div className={s.path} role="group" aria-label="Alert progress">
       <AlertPath {...path} />
     </div>
   );
@@ -160,11 +160,11 @@ function Observed({ demo }: { demo: DemoState }) {
   return (
     <details className={s.observed}>
       <summary>
-        <span>Every answer since the press</span>
+        <span>Results since your last change</span>
         <span>{rounds.length === 1 ? "1 round" : `${rounds.length} rounds`}</span>
       </summary>
       <div className={s.obs}>
-        {rounds.length === 0 && <span>Waiting for the first round after the press.</span>}
+        {rounds.length === 0 && <span>Waiting for the first round after your change.</span>}
         {rounds.map((r) => (
           <div key={r.scheduledAt} className={s.obsLine}>
             <span>{utcTime(r.scheduledAt)}</span>
@@ -209,10 +209,10 @@ export function BreakIt({ demo }: { demo: DemoState }) {
   const chosen = SWITCHES.find((w) => isOn(w, mode))!;
 
   return (
-    <section className={cx(ex.ex, s.bk)} aria-label="Break the demo target">
+    <section className={cx(ex.ex, s.bk)} aria-label="Break the demo site">
       <div className={s.intro}>
-        <h2>Break this one.</h2>
-        <p>Demo target is a site we run so you can break it. Press a switch and watch who gets told.</p>
+        <h2>Break the demo site</h2>
+        <p>Demo target is a test site we run. Pick a failure below, then follow the checks, the incident and the alert.</p>
       </div>
       <div className={s.board} role="group" aria-label="Modes">
         {SWITCHES.map((w, i) => (
@@ -250,11 +250,11 @@ export function BreakIt({ demo }: { demo: DemoState }) {
         {/* Always one line here, so the result below never jumps. */}
         {hourly ? (
           <p className={s.limit} role="status">
-            {`That was 30 presses this hour. Try again at ${tryAgain} UTC.`}
+            {`You've used all 30 changes for this hour. Try again at ${tryAgain} UTC.`}
           </p>
         ) : waitS > 0 ? (
           <div className={s.cooldown} role="timer">
-            <span>{`Next press in ${waitS} s, ${demo.limits.clicksLeftThisHour} left this hour`}</span>
+            <span>{`Next change in ${waitS} s, ${demo.limits.clicksLeftThisHour} left this hour`}</span>
             {!paused && (
               <span className={s.bar} aria-hidden="true">
                 <i style={{ transform: `scaleX(${Math.min(1, (nextAt! - now) / 5000)})` }} />
@@ -262,7 +262,7 @@ export function BreakIt({ demo }: { demo: DemoState }) {
             )}
           </div>
         ) : (
-          <p className={s.cooldown}>Up to 30 presses an hour, one every 5 s.</p>
+          <p className={s.cooldown}>Up to 30 changes an hour, one every 5 s.</p>
         )}
         {setMode.error && setMode.error.status !== 429 && (
           <p className={cx(s.limit, app.err)} role="alert">
@@ -309,7 +309,7 @@ export function BreakIt({ demo }: { demo: DemoState }) {
       </div>
       <div className={s.foot}>
         {demo.fastLane ? (
-          <span>After a press, rounds run every 10 s for a while. Results arrive about 2 s after each one.</span>
+          <span>After a change, rounds run every 10 s for a while. Results arrive about 2 s after each round.</span>
         ) : (
           <span className={s.busy}>The demo is busy, so results take up to 20 s.</span>
         )}

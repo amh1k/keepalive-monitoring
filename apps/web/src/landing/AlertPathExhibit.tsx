@@ -8,7 +8,7 @@ import { makeClock, useExhibitMotion, type ExhibitMotion } from "./motion";
 type Moment = PathModel & { say: string };
 
 const rounds = (kind: "bad" | "good", times: string[]): PathRound[] =>
-  [`First ${kind} round`, "Second in a row"].map((label, i) => ({
+  [`First ${kind === "bad" ? "failed" : kind} round`, "Second in a row"].map((label, i) => ({
     label,
     time: times[i] ?? "waiting",
     look: times[i] ? (kind === "bad" ? "fail" : "ok") : "none",
@@ -29,21 +29,21 @@ const BAD = ["03:12:00", "03:12:30"];
 const quiet: Moment = {
   id: null,
   rounds: rounds("bad", []),
-  incident: { status: "none", text: "An incident opens after two bad rounds in a row." },
+  incident: { status: "none", text: "An incident opens after two failed rounds in a row." },
   channels: channels(() => ({ status: "idle", label: "not needed" })),
-  say: "All quiet.",
+  say: "No failed rounds.",
 };
 const once: Moment = {
   ...quiet,
   rounds: rounds("bad", BAD.slice(0, 1)),
-  say: "One bad round. It could be a hiccup, so Keepalive waits for the next one.",
+  say: "One failed round. An incident opens if the next one fails too.",
 };
 const opened: Moment = {
   id: "example",
   rounds: rounds("bad", BAD),
   incident: { status: "open", text: SUMMARY },
   channels: channels(() => ({ status: "waiting", label: "queued", message: "down" })),
-  say: "Two in a row. One incident opens, with the reason written down.",
+  say: "Two failed rounds in a row. An incident opens with the error.",
 };
 // The notifier's own rule: a 5xx answer is tried again after 5 s, then 30 s, up to 8 tries (apps/api/src/notifier/backoff.ts).
 const refused: Moment = {
@@ -53,26 +53,26 @@ const refused: Moment = {
       ? { status: "failed", label: "503, next try in 5 s", message: "down" }
       : { status: "delivered", label: c.took, message: "down" },
   ),
-  say: "The webhook answered 503. That message isn't lost: it is sent again after 5 seconds.",
+  say: "The webhook returned 503. Keepalive retries it after 5 seconds.",
 };
 const delivered: Moment = {
   ...opened,
   channels: channels((c) => ({ status: "delivered", label: c.took, message: "down" })),
-  say: "Every channel has it, once.",
+  say: "All four channels have received the alert.",
 };
 const acknowledged: Moment = {
   ...delivered,
   incident: { status: "acknowledged", text: SUMMARY },
   ackFrom: "slack",
-  say: "Someone pressed Acknowledge in the Slack message. The incident shows it.",
+  say: "Someone acknowledged the incident from the Slack message.",
 };
 const recovered: Moment = {
   ...acknowledged,
   ackFrom: undefined,
   rounds: rounds("good", ["03:15:30", "03:16:00"]),
   incident: { status: "resolved", text: "Recovered after 3 min 30 s. It was failing with HTTP_5XX." },
-  channels: channels(() => ({ status: "delivered", label: "told it's back up", message: "up", recovered: true })),
-  say: "Two good rounds, and the same channels hear that it's back.",
+  channels: channels(() => ({ status: "delivered", label: "recovery sent", message: "up", recovered: true })),
+  say: "Two good rounds in a row. The incident is resolved and the same channels get a recovery message.",
 };
 
 /** When each moment starts. The path itself plays what lies between two of them. */
@@ -80,7 +80,7 @@ const SCRIPT: [number, Moment][] = [
   [0, quiet],
   [700, once],
   [2500, opened],
-  [4500, { ...refused, say: "Each channel is told once, not once per failed check." }],
+  [4500, { ...refused, say: "More failed rounds don't send more alerts." }],
   [6400, refused],
   [9000, { ...delivered, say: "5 seconds later, the webhook is tried again." }],
   [10_100, delivered],
@@ -114,8 +114,8 @@ export function AlertPathExhibit() {
   return (
     <div className={ex.ex} ref={ref}>
       <div className={ex.head}>
-        <span className={ex.title}>An alert on its way</span>
-        <span className={ex.meta}>Shop checkout, example</span>
+        <span className={ex.title}>Example alert</span>
+        <span className={ex.meta}>Shop checkout</span>
       </div>
       <div className={s.path} aria-hidden="true">
         <AlertPath {...path} />
@@ -123,7 +123,7 @@ export function AlertPathExhibit() {
       </div>
       <p className={ex.vh}>
         Example: Shop checkout fails two rounds in a row, at 03:12:00 and 03:12:30. One incident opens, and Discord, Slack,
-        email and a webhook are each told once. The webhook answers 503 the first time, so its message is sent again.
+        email and a webhook each get one message. The webhook answers 503 the first time, so its message is sent again.
       </p>
     </div>
   );

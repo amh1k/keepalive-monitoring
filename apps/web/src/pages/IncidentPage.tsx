@@ -50,11 +50,11 @@ function Timeline({ incident, rounds }: { incident: IncidentDetail; rounds: Roun
 
 /** Why the path ends at the incident: nobody to tell, or the channels are gone. */
 function NoChannels({ incident }: { incident: IncidentDetail }) {
-  if (incident.timeline.some((e) => e.kind === "ALERT_QUEUED")) return "The channels it told have been deleted since.";
+  if (incident.timeline.some((e) => e.kind === "ALERT_QUEUED")) return "The channels that were alerted have since been deleted.";
   return (
     <>
-      No channel was set up to tell, so no message went out.{" "}
-      <Link to={`/app/monitors/${incident.monitorId}`}>Choose who gets told</Link>
+      This monitor had no alert channels, so no alert was sent.{" "}
+      <Link to={`/app/monitors/${incident.monitorId}`}>Choose alert channels</Link>
     </>
   );
 }
@@ -62,9 +62,9 @@ function NoChannels({ incident }: { incident: IncidentDetail }) {
 function Path({ incident, rounds, pressedAt }: { incident: IncidentDetail; rounds: Rounds; pressedAt: { x: number; y: number } | null }) {
   const path = useMemo(() => incidentPath(incident, rounds.data), [incident, rounds.data]);
   return (
-    <section className={ex.ex} aria-label="How the message got out">
+    <section className={ex.ex} aria-label="Alert delivery">
       <div className={ex.head}>
-        <span className={ex.title}>How the message got out</span>
+        <span className={ex.title}>Alert delivery</span>
         <span className={ex.meta}>Times are in UTC</span>
       </div>
       {/* A new key once the rounds are in: learning which rounds they were is not news to play. */}
@@ -150,7 +150,7 @@ function Incident({ inc }: { inc: IncidentDetail }) {
               Acknowledge
             </button>
             <span className={s.muted} style={{ fontSize: 14 }}>
-              Anyone who opens the alert sees that someone is on it.
+              This shows everyone who opens the alert that it is being handled.
             </span>
           </div>
         )}
@@ -168,9 +168,9 @@ function Incident({ inc }: { inc: IncidentDetail }) {
       </div>
       <Path incident={inc} rounds={rounds} pressedAt={pressedAt} />
       <Timeline incident={inc} rounds={rounds} />
-      <section className={ex.ex} aria-label="Event ledger">
+      <section className={ex.ex} aria-label="Event log">
         <div className={s.exHead}>
-          <span className={s.t}>Ledger</span>
+          <span className={s.t}>Events</span>
           <span className={s.m}>UTC, oldest first</span>
         </div>
         <EventLedger events={inc.timeline} alerts={inc.alerts} />

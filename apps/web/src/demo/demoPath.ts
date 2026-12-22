@@ -11,7 +11,7 @@ const SLACK_MS = 1000;
 /** The rounds that opened or closed each incident, kept because the API sends only the newest eight. */
 export type SeenRounds = Record<string, PathRound[]>;
 
-const BAD = ["First bad round", "Second in a row"];
+const BAD = ["First failed round", "Second in a row"];
 const GOOD = ["First good round", "Second in a row"];
 const LOOK: Record<string, PathRound["look"]> = { DOWN: "fail", DEGRADED: "deg", UP: "ok" };
 
@@ -53,13 +53,13 @@ function channel(row: DemoFeedRow | undefined, open: boolean): PathChannel {
 
 /** Why there is no incident, by the newest round since the switch was pressed. */
 function quiet(rounds: DemoRound[], since: number, streak: number): string {
-  if (streak > 0) return "One bad round. It could be a hiccup, so Keepalive waits for the next one.";
+  if (streak > 0) return "One failed round. An incident opens if the next one fails too.";
   const last = rounds.filter((r) => ms(r.scheduledAt) >= since).at(-1);
   if (last?.verdict === "DEGRADED") {
     const failed = Object.entries(last.regions).filter(([, c]) => !c.ok).map(([code]) => CITY[code] ?? code);
-    return `${failed.length > 0 ? `Only ${joinCities(failed)} failed` : "One city failed"}. That is Degraded, not Down, so no incident opens and no message goes out.`;
+    return `${failed.length > 0 ? `Only ${joinCities(failed)} failed` : "One city failed"}. The round is Degraded, so no incident opens.`;
   }
-  return "An incident opens after two bad rounds in a row.";
+  return "An incident opens after two failed rounds in a row.";
 }
 
 /** The demo as the alert path shows it. */
@@ -87,7 +87,7 @@ export function demoPath(demo: DemoState, seen: SeenRounds = {}): PathModel {
   const row = demo.feed.find((f) => f.event === (recovered ? "RECOVERED" : "DOWN") && ms(f.createdAt) >= ms(at) - SLACK_MS);
   const incident: PathIncident = recovered
     ? { status: "resolved", text: `Recovered after ${formatDuration(ms(inc.resolvedAt!) - ms(inc.openedAt))}.` }
-    : { status: inc.status === "ACKNOWLEDGED" ? "acknowledged" : "open", text: inc.summary ?? "Every city that answers says it is down." };
+    : { status: inc.status === "ACKNOWLEDGED" ? "acknowledged" : "open", text: inc.summary ?? "The check failed in every city that reported." };
   return {
     id: inc.id,
     rounds: recovered

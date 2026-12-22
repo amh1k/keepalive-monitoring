@@ -24,7 +24,7 @@ const fails = (i: number) => {
   return Number(c.FRA) + Number(c.IAD) + Number(c.SIN);
 };
 const down = (i: number) => fails(i) >= 2;
-/** A monitor in Singapore alone alerts after two failed rounds in a row; Keepalive after two rounds the majority called down. */
+/** Singapore alone alerts after two failed rounds in a row; Keepalive after two rounds the majority called down. */
 const sinAlert = (i: number) => at(i).SIN && at(i - 1).SIN && !at(i - 2).SIN;
 const kaAlert = (i: number) => down(i) && down(i - 1) && !down(i - 2);
 
@@ -44,7 +44,7 @@ const ROWS: Row[] = [
       return cx(ex.cell, f === 0 ? OK : f === 1 ? ex.deg : ex.fail);
     },
   },
-  { label: "Singapore alone alerts", gap: true, tick: true, cls: (i) => cx(s.tick, sinAlert(i) && s.on, sinAlert(i) && s.alone) },
+  { label: "Singapore only", gap: true, tick: true, cls: (i) => cx(s.tick, sinAlert(i) && s.on, sinAlert(i) && s.alone) },
   { label: "Keepalive alerts", strong: true, tick: true, cls: (i) => cx(s.tick, kaAlert(i) && s.on) },
 ];
 
@@ -55,7 +55,7 @@ export function VoteTape() {
   return (
     <div className={cx(ex.ex, s.tape)} ref={ref}>
       <div className={ex.head}>
-        <span className={ex.title}>One night at shop.example.com, sped up</span>
+        <span className={ex.title}>Example: one night of checks on shop.example.com</span>
         <span className={cx(ex.meta, ex.hideSm)}>One column is one round</span>
       </div>
       <p className={ex.vh}>
@@ -84,8 +84,8 @@ export function VoteTape() {
             0
           </span>
           <p>
-            <strong>alerts from a monitor in Singapore alone</strong>
-            <span>It can't tell a hiccup from an outage.</span>
+            <strong>alerts if only Singapore were checking</strong>
+            <span>Sent each time Singapore failed twice in a row.</span>
           </p>
         </div>
         <div className={s.count}>
@@ -94,7 +94,7 @@ export function VoteTape() {
           </span>
           <p>
             <strong data-h="ka">alerts from Keepalive</strong>
-            <span data-t="ka">It speaks only when most cities agree.</span>
+            <span data-t="ka">Sent only when at least two cities fail.</span>
           </p>
         </div>
       </div>
@@ -142,8 +142,8 @@ function createTapeMotion(root: HTMLElement): ExhibitMotion {
     q('[data-n="ka"]').textContent = String(b);
     q('[data-h="ka"]').textContent = b === 1 ? "alert from Keepalive" : "alerts from Keepalive";
     q('[data-t="ka"]').textContent = b
-      ? "For the real outage, when all three cities failed."
-      : "It speaks only when most cities agree.";
+      ? "Sent when all three cities failed."
+      : "Sent only when at least two cities fail.";
   }
 
   // Each tick shifts the data by one column and slides the strip one step left, so the motion is continuous.

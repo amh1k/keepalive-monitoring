@@ -186,7 +186,7 @@ export function explain(r: Round, open: boolean, city: City, failureThreshold: n
 
   if (open) {
     const waiting = names("wait");
-    if (waiting.length === 0) return "Every answer is in. The verdict is on its way.";
+    if (waiting.length === 0) return "All cities have answered. Waiting for the verdict.";
     return `${failed.length > 0 ? `${joinCities(failed)} failed. ` : ""}Waiting for ${joinCities(waiting)}.`;
   }
   const verdict = r.row?.verdict;
@@ -205,7 +205,7 @@ export function explain(r: Round, open: boolean, city: City, failureThreshold: n
   }
   if (silent.length > 0) out.push(`${joinCities(silent)} sent no answer, so ${silent.length === 1 ? "it has no vote" : "they have no vote"}.`);
   const uncounted = failed.length + passed.length - r.row.reporting;
-  if (uncounted > 0) out.push(`${uncounted === 1 ? "One answer" : `${uncounted} answers`} did not count, because of a late arrival or trouble at our end.`);
+  if (uncounted > 0) out.push(`${uncounted === 1 ? "One answer" : `${uncounted} answers`} did not count, because it was late or our check failed to run.`);
   return out.filter(Boolean).join(" ");
 }
 

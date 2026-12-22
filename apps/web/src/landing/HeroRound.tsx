@@ -58,7 +58,7 @@ function HeroRound({ view, onPress }: { view: HeroView; onPress(plug: Plug): voi
     <section className={cx(ex.ex, s.console)} aria-label="Example check round you can break" data-console>
       <div className={cx(ex.head, s.headRow)}>
         <span className={cx(s.host, ex.mono)}>shop.example.com</span>
-        <span className={s.invite}>Unplug a city and see who gets woken.</span>
+        <span className={s.invite}>Switch a city off to see what happens.</span>
       </div>
       <p className={ex.vh}>
         An example round. Frankfurt, Virginia and Singapore check the same site at once, each records how long every
@@ -133,7 +133,7 @@ function HeroRound({ view, onPress }: { view: HeroView; onPress(plug: Plug): voi
         </div>
       </div>
       <div className={s.bar}>
-        <span>A simulation in your browser. No real site is checked.</span>
+        <span>This is a simulation. No real site is checked.</span>
         <MotionToggle className={ex.linkbtn} />
       </div>
       <p className={ex.vh} role="status">

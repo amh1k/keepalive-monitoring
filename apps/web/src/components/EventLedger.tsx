@@ -70,7 +70,7 @@ export function EventLedger({ events, alerts = [] }: { events: TimelineEvent[]; 
   const city = useCityName();
   const sorted = [...events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || Number(a.id) - Number(b.id));
   return (
-    <table className={s.evl} aria-label="Ledger">
+    <table className={s.evl} aria-label="Events">
       <tbody>
         {sorted.map((e) => (
           <tr key={e.id} data-kind={e.kind}>

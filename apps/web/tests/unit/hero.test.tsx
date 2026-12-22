@@ -9,12 +9,12 @@ const off = (...ids: (keyof Off)[]): Off => ({ ...ALL_ON, ...Object.fromEntries(
 describe("the simulated round follows the product's rules", () => {
   it.each([
     [[], "UP", "All three cities reached it, in 96 to 243 ms."],
-    [["SIN"], "DEGRADED", "Singapore can't reach it. Frankfurt and Virginia can, so no one is woken."],
-    [["FRA"], "DEGRADED", "Frankfurt can't reach it. Virginia and Singapore can, so no one is woken."],
-    [["FRA", "SIN"], "DOWN", "Frankfurt and Singapore can't reach it. Two of three is a majority, so the site counts as down."],
+    [["SIN"], "DEGRADED", "Singapore can't reach it. Frankfurt and Virginia can, so the round is Degraded."],
+    [["FRA"], "DEGRADED", "Frankfurt can't reach it. Virginia and Singapore can, so the round is Degraded."],
+    [["FRA", "SIN"], "DOWN", "Frankfurt and Singapore can't reach it. Two of three failed, so the round is Down."],
     [["FRA", "IAD", "SIN"], "DOWN", "None of the three cities can reach it."],
-    [["SRV"], "DOWN", "All three cities got HTTP 503. That's a real outage."],
-    [["SRV", "SIN"], "DOWN", "None of the three cities got a good answer."],
+    [["SRV"], "DOWN", "All three cities got HTTP 503."],
+    [["SRV", "SIN"], "DOWN", "The check failed in all three cities."],
   ] as [(keyof Off)[], string, string][])("%j is %s", (ids, verdict, text) => {
     expect(makeRound(off(...ids))).toMatchObject({ verdict, text });
   });
@@ -26,16 +26,16 @@ describe("the simulated round follows the product's rules", () => {
       streak = r.streak;
       return r.note;
     };
-    expect(say("DOWN")).toBe("One failed round. A second in a row would send an alert.");
-    expect(say("DEGRADED")).toBe("No alert goes out.");
-    expect(say("DOWN")).toBe("One failed round. A second in a row would send an alert.");
-    expect(say("DOWN")).toBe("Two failed rounds in a row. An alert would go out now.");
-    expect(say("DOWN")).toBe("Still down. The first alert was enough, so no second one.");
-    expect(say("DEGRADED")).toBe("This round isn't down. A second in a row counts as recovered.");
-    expect(say("DOWN")).toBe("Still down. The first alert was enough, so no second one.");
-    expect(say("UP")).toBe("This round isn't down. A second in a row counts as recovered.");
-    expect(say("UP")).toBe("Two in a row. A recovery message would go out.");
-    expect(say("UP")).toBe("No alert goes out.");
+    expect(say("DOWN")).toBe("One failed round. A second in a row sends an alert.");
+    expect(say("DEGRADED")).toBe("No alert is sent.");
+    expect(say("DOWN")).toBe("One failed round. A second in a row sends an alert.");
+    expect(say("DOWN")).toBe("Two failed rounds in a row. An alert is sent.");
+    expect(say("DOWN")).toBe("Still down. The alert has already been sent.");
+    expect(say("DEGRADED")).toBe("One round without a Down result. A second in a row resolves the incident.");
+    expect(say("DOWN")).toBe("Still down. The alert has already been sent.");
+    expect(say("UP")).toBe("One round without a Down result. A second in a row resolves the incident.");
+    expect(say("UP")).toBe("Two in a row. A recovery message is sent.");
+    expect(say("UP")).toBe("No alert is sent.");
   });
 });
 
@@ -62,7 +62,7 @@ describe("unplugging a city with motion paused shows the finished round at once"
   it("says it is a simulation and starts with Singapore unplugged", () => {
     const { container } = show();
     expect(screen.getByRole("region", { name: /^Example check round/ })).toBeInTheDocument();
-    expect(screen.getByText("A simulation in your browser. No real site is checked.")).toBeInTheDocument();
+    expect(screen.getByText("This is a simulation. No real site is checked.")).toBeInTheDocument();
     expect(plug("Singapore")).not.toBeChecked();
     expect(plug("Frankfurt")).toBeChecked();
     expect(verdict(container)).toBe("Degraded");
@@ -77,8 +77,8 @@ describe("unplugging a city with motion paused shows the finished round at once"
     expect(pin(container, "FRA")).toHaveClass("bad");
     expect(container.querySelector('[data-slot="FRA"]')).toHaveClass("fail");
     expect(verdict(container)).toBe("Down");
-    expect(screen.getByText("Two failed rounds in a row like this one would send an alert.")).toBeInTheDocument();
-    expect(said()).toMatch(/^Down\. Frankfurt and Singapore can't reach it\..* would send an alert\.$/);
+    expect(screen.getByText("Two rounds like this in a row send an alert.")).toBeInTheDocument();
+    expect(said()).toMatch(/^Down\. Frankfurt and Singapore can't reach it\..* in a row send an alert\.$/);
 
     fireEvent.click(plug("Virginia"));
     expect(verdict(container)).toBe("Down");
@@ -91,7 +91,7 @@ describe("unplugging a city with motion paused shows the finished round at once"
 
     fireEvent.click(plug("Virginia"));
     expect(verdict(container)).toBe("Degraded");
-    expect(said()).toMatch(/^Degraded\. Virginia can't reach it\..*no one is woken/);
+    expect(said()).toMatch(/^Degraded\. Virginia can't reach it\..*the round is Degraded/);
   });
 
   it("a failing server is Down from every city", () => {
@@ -143,10 +143,10 @@ describe("the running round", () => {
     pass(2600);
     expect(verdict(container)).toBe("Down");
     const first = said();
-    expect(first).toMatch(/^Down\. .* A second in a row would send an alert\.$/);
+    expect(first).toMatch(/^Down\. .* A second in a row sends an alert\.$/);
 
     pass(6000);
-    expect(screen.getByText("Two failed rounds in a row. An alert would go out now.")).toBeInTheDocument();
+    expect(screen.getByText("Two failed rounds in a row. An alert is sent.")).toBeInTheDocument();
     expect(said()).toBe(first);
     pass(20_000);
     expect(verdict(container)).toBe("Down");

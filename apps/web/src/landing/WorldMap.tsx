@@ -84,7 +84,7 @@ export function WorldMap() {
         </div>
       </div>
       <div className={s.cap}>
-        <div className={s.wrap}>Lit by the real time of day. Each square is one city's check, out to the server and back.</div>
+        <div className={s.wrap}>The lit area is where it is daytime now. Each moving square is one check.</div>
       </div>
     </div>
   );

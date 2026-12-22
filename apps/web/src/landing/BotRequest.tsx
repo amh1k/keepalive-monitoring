@@ -26,7 +26,7 @@ export function BotRequest() {
   return (
     <div className={ex.ex} ref={ref}>
       <div className={ex.head}>
-        <span className={ex.title}>What your server sees</span>
+        <span className={ex.title}>The request your server receives</span>
         <span className={ex.meta}>One request per city, per round</span>
       </div>
       <div className={s.term} aria-hidden="true" data-term />

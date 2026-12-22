@@ -217,7 +217,7 @@ export function RoundTimeline({ rounds, slots, index, following, missed, paused,
       </div>
       <div className={s.status}>
         {following ? (
-          <span>{paused ? "Checks are paused. This is the last round." : "Live. The marker follows each new round."}</span>
+          <span>{paused ? "Checks are paused. This is the last round." : "Live. The marker moves to each new round."}</span>
         ) : (
           <>
             <button
