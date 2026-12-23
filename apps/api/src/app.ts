@@ -120,6 +120,12 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
   app.disable("x-powered-by");
   app.set("trust proxy", config.trustProxy);
 
+  // Answers are data, not pages. The status pages replace this policy with their own.
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    next();
+  });
   app.use((req, res, next) => {
     req.id = randomUUID();
     res.setHeader("X-Request-Id", req.id);

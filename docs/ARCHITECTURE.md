@@ -252,6 +252,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 | Boundary | Protection |
 |---|---|
 | Internet → core VM | Cloudflare in front; VM firewall allows only 80/443 and SSH by key; TLS everywhere on the public path |
+| Browser → web app and API | A strict Content-Security-Policy on both, and HSTS per host (product spec, section 12) |
 | Services ↔ Postgres / Redis | Private Docker network on one host; no published ports; passwords set. TLS would be enabled if they ever move to other machines |
 | Scheduler → probes | HMAC-signed batches with timestamps (30 s replay window); Lambda concurrency capped so a leaked URL can't run up a bill |
 | Probes → monitored sites | SSRF protection enforced at connection time (private, loopback, link-local, metadata and reserved ranges blocked after DNS resolution); redirects not followed by default; per-host rate caps |
