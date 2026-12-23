@@ -23,9 +23,15 @@
 	}
 }
 
+# HTTPS only, for 30 days. Never includeSubDomains: expired.target.<domain> must stay reachable with its expired certificate.
+(hsts) {
+	header Strict-Transport-Security "max-age=2592000"
+}
+
 api-v2.{$KA_DOMAIN} {
 	# Cloudflare Origin CA certificate for <domain> and *.<domain> (SSL mode Full (strict)).
 	tls /certs/origin.pem /certs/origin.key
+	import hsts
 	reverse_proxy 127.0.0.1:3000 {
 		header_up X-Forwarded-For {client_ip}
 	}
@@ -34,6 +40,7 @@ api-v2.{$KA_DOMAIN} {
 # Public status pages (M5 D90). Every path becomes /s/..., so the rest of the API can't be reached through this host.
 status.{$KA_DOMAIN} {
 	tls /certs/origin.pem /certs/origin.key
+	import hsts
 	rewrite * /s{uri}
 	reverse_proxy 127.0.0.1:3000 {
 		header_up X-Forwarded-For {client_ip}
@@ -44,6 +51,7 @@ status.{$KA_DOMAIN} {
 # and served by the chaos target itself on :8443 with an expired certificate (D57).
 target.{$KA_DOMAIN} {
 	tls /certs/origin.pem /certs/origin.key
+	import hsts
 	reverse_proxy 127.0.0.1:3100 {
 		header_up X-Forwarded-For {client_ip}
 	}

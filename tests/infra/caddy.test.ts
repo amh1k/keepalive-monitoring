@@ -97,6 +97,57 @@ http://:3000 {
     }
   });
 
+  it("asks browsers for https on every host, for that host only", async () => {
+    // The real Caddyfile with its own certificates. The API stands in on 3000; nothing answers on 3100.
+    const dir = mkdtempSync(join(tmpdir(), "ka-caddy-"));
+    const file = join(dir, "Caddyfile");
+    const real = readFileSync(`${ROOT}/infra/compose/Caddyfile`, "utf8");
+    writeFileSync(
+      file,
+      `${real.replaceAll("tls /certs/origin.pem /certs/origin.key", "tls internal")}
+http://:3000 {
+	@down path /down /s/down
+	handle @down {
+		abort
+	}
+	respond "ok"
+}
+`,
+    );
+    const name = `ka-caddy-${randomUUID().slice(0, 8)}`;
+    await exec("docker", [
+      "run", "-d", "--rm", "--name", name, "-e", "KA_DOMAIN=example.org", "-p", "127.0.0.1::443",
+      "-v", `${file}:/etc/caddy/Caddyfile:ro`, CADDY_IMAGE,
+    ]);
+    try {
+      const port = Number((await exec("docker", ["port", name, "443/tcp"])).stdout.trim().split(":").pop());
+      const get = (host: string, path: string) =>
+        new Promise<[number | undefined, string | undefined]>((resolve, reject) => {
+          const req = request(
+            { host: "127.0.0.1", port, path, servername: host, rejectUnauthorized: false, agent: false, headers: { Host: host } },
+            (res) => {
+              res.on("end", () => resolve([res.statusCode, res.headers["strict-transport-security"]])).resume();
+            },
+          );
+          req.setTimeout(5000, () => req.destroy(new Error("no answer")));
+          req.on("error", reject).end();
+        });
+      // Exactly this: with includeSubDomains, target.<domain> would cover expired.target.<domain>.
+      const hsts = "max-age=2592000";
+      for (const [host, path, status] of [
+        ["api-v2.example.org", "/", 200], ["status.example.org", "/", 200],
+        // Caddy's own answer when the server behind it doesn't give one.
+        ["api-v2.example.org", "/down", 502], ["status.example.org", "/down", 502], ["target.example.org", "/", 502],
+      ] as const) {
+        // Its first certificates take a moment.
+        await expect.poll(() => get(host, path).catch(() => null), { timeout: 60_000, interval: 500, message: host + path })
+          .toEqual([status, hsts]);
+      }
+    } finally {
+      await exec("docker", ["rm", "-f", name]).catch(() => {});
+    }
+  });
+
   it("has one logger, and it leaves out addresses and headers", async () => {
     const { stdout } = await exec("docker", [
       "run", "--rm", "-e", "KA_DOMAIN=example.org",
