@@ -7,6 +7,8 @@ import type { User } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import { formMessage } from "../auth/messages";
 import { startSession, useMe } from "../auth/session";
+import { features } from "../features";
+import { AccuracyNumbers } from "../landing/AccuracyNumbers";
 import { readAddress } from "../landing/address";
 import { AlertPathExhibit } from "../landing/AlertPathExhibit";
 import { BotRequest } from "../landing/BotRequest";
@@ -326,6 +328,8 @@ export function Landing() {
           </div>
         </div>
       </section>
+
+      {features.accuracy && <AccuracyNumbers />}
 
       <section className={styles.cta} id="try">
         <div className={`${styles.wrap} ${styles.ctaGrid}`}>

@@ -1206,7 +1206,7 @@ CREATE TABLE chaos_truth (
 );
 
 -- Written by the accuracy job (evaluator leader, every minute). No foreign keys: the numbers on the
--- public page cover 30 days, much longer than a guest and its incidents live.
+-- public page cover 90 days, much longer than a guest and its incidents live.
 CREATE TABLE accuracy_measurements (
   id          bigint        GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   kind        accuracy_kind NOT NULL,

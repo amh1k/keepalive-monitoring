@@ -793,11 +793,13 @@ Goal: an alert is sent **once** even if processes crash at any point.
 
 ### 8.7 Accuracy meter (ground truth)
 The chaos target knows the true state at every moment (from its mode change log). A background job compares it with what Keepalive concluded for the demo monitors:
-- **Detection time:** mode → `down_all` at T0; incident opened at T1; record T1 − T0. Show p50/p95 over 30 days.
+- **Detection time:** mode → `down_all` at T0; incident opened at T1; record T1 − T0. Show the median and the slowest over 90 days.
 - **False alerts:** incidents opened while the truth was `healthy`, `flaky` or `down_region` (single region). **Target: 0.**
 - **Missed outages:** outages (`down_all`, `tls_expired`) of at least 5 minutes with no incident by 60 s after their end. Shorter ones without an incident, and ones that began while an earlier incident was open, are excluded and counted.
 - **Held back:** `down_region` or `flaky` periods with a failing city and no incident.
 - **Recovery time:** restore → resolved.
+
+`GET /api/v2/accuracy` (public, cached for 60 s) returns the totals of the last 90 days. The landing page shows them from 20 judged outages in 5 sessions on, with missed outages and false alerts in the same size. Outages without a result are counted for the last 30 days, because older clicks are deleted.
 
 This turns "never cries wolf" from a slogan into a **measured number on a public page**.
 
