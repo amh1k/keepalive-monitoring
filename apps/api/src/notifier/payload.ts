@@ -56,9 +56,16 @@ type NoticeBase = {
 export type CertNoticeData = {
   notAfter: string; daysLeft: number; warningStepDays: number; issuer: string | null; [added: string]: unknown;
 };
+/** A slowdown for programs: each city's usual and new speed. Fields may be added, as above. */
+export type RegressionNoticeData = {
+  changepointAt: string;
+  cities: { region: string; city: string; beforeMs: number; afterMs: number; [added: string]: unknown }[];
+  deploy: { service: string; version: string; deployedAt: string; [added: string]: unknown } | null;
+  [added: string]: unknown;
+};
 /** A message about a monitor that belongs to no incident (D79). */
 export type NoticePayload = NoticeBase &
-  ({ event: "CERT_EXPIRY"; data: CertNoticeData } | { event: "REGRESSION"; data: Record<string, unknown> });
+  ({ event: "CERT_EXPIRY"; data: CertNoticeData } | { event: "REGRESSION"; data: RegressionNoticeData });
 
 // Loose: a field added later must not stop the notice, and reaches webhooks unchanged.
 const noticeBase = {
@@ -74,7 +81,15 @@ export const noticePayloadSchema: z.ZodType<NoticePayload> = z.discriminatedUnio
     event: z.literal("CERT_EXPIRY"),
     data: z.looseObject({ notAfter: iso, daysLeft: z.number(), warningStepDays: z.number(), issuer: z.string().nullable() }),
   }),
-  z.looseObject({ ...noticeBase, event: z.literal("REGRESSION"), data: z.record(z.string(), z.unknown()) }),
+  z.looseObject({
+    ...noticeBase,
+    event: z.literal("REGRESSION"),
+    data: z.looseObject({
+      changepointAt: iso,
+      cities: z.array(z.looseObject({ region: z.string(), city: z.string(), beforeMs: z.number(), afterMs: z.number() })).min(1),
+      deploy: z.looseObject({ service: z.string(), version: z.string(), deployedAt: iso }).nullable(),
+    }),
+  }),
 ]);
 
 export type Payload = AlertPayload | NoticePayload | TestPayload;

@@ -19,14 +19,14 @@ export const updateChannelSchema = z.strictObject({
 });
 export type UpdateChannel = z.infer<typeof updateChannelSchema>;
 
-export const policyEvent = z.enum(["DOWN", "RECOVERED", "CERT_EXPIRY"]);
+export const policyEvent = z.enum(["DOWN", "RECOVERED", "CERT_EXPIRY", "REGRESSION"]);
 
 export const putPoliciesSchema = z.strictObject({
   policies: z
     .array(
       z.strictObject({
         channelId: z.uuid(),
-        events: z.array(policyEvent).min(1).max(3).refine((e) => new Set(e).size === e.length, "Duplicate events"),
+        events: z.array(policyEvent).min(1).max(4).refine((e) => new Set(e).size === e.length, "Duplicate events"),
       }),
     )
     .max(10)

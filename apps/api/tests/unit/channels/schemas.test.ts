@@ -27,6 +27,11 @@ describe("schemas", () => {
     expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: [] }] }).success).toBe(false);
     expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: ["DEGRADED"] }] }).success).toBe(false);
     expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: ["DOWN", "RECOVERED", "CERT_EXPIRY"] }] }).success).toBe(true);
+    expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: ["REGRESSION"] }] }).success).toBe(true);
+    const all = ["DOWN", "RECOVERED", "CERT_EXPIRY", "REGRESSION"];
+    expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: all }] }).success).toBe(true);
+    expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: [...all, "DOWN"] }] }).success).toBe(false);
+    expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: ["REGRESSION", "REGRESSION"] }] }).success).toBe(false);
     expect(putPoliciesSchema.safeParse({ policies: [{ channelId: ID, events: ["DOWN"] }, { channelId: ID, events: ["RECOVERED"] }] }).success).toBe(false);
   });
 });

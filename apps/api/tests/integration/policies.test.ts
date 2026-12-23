@@ -68,6 +68,16 @@ describeDb("policies", () => {
     expect(rows).toEqual([{ events: ["DOWN", "RECOVERED", "CERT_EXPIRY"] }]);
   });
 
+  it("policies accept REGRESSION next to the other events", async () => {
+    const s = await signUp(t.app, "polr");
+    const [a, m] = [await channel(s, "A"), await monitor(s.id)];
+    const url = `/api/v2/monitors/${m}/policies`;
+    const policies = [{ channelId: a, events: ["DOWN", "RECOVERED", "CERT_EXPIRY", "REGRESSION"] }];
+    const saved = await s.c.put(url).set("Cookie", s.cookie).send({ policies });
+    expect(saved.status).toBe(200);
+    expect((await s.c.get(url).set("Cookie", s.cookie)).body.policies).toEqual(policies);
+  });
+
   it("policies accept CERT_EXPIRY", async () => {
     const s = await signUp(t.app, "polc");
     const [a, m] = [await channel(s, "A"), await monitor(s.id)];

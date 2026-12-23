@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { alertPayloadSchema, noticePayloadSchema, testPayloadSchema } from "../../../src/notifier/payload.js";
 import { noticeText, parsePayload } from "../../../src/notifier/senders/common.js";
-import { certNotice, row } from "./receivers.js";
+import { renderDiscordNotice, renderEmailNotice, renderSlackNotice } from "../../../src/notifier/senders/index.js";
+import { certNotice, MONITOR_URL, row, slowNotice } from "./receivers.js";
 
 const fixture = (name: string) =>
   JSON.parse(readFileSync(new URL(`../../../../../proto/testdata/${name}`, import.meta.url), "utf8"));
@@ -61,6 +62,37 @@ describe("payload fixtures parse", () => {
       expect(parsePayload(row("CERT_EXPIRY", bad as object)), JSON.stringify(bad)?.slice(0, 80)).toBeNull();
     }
     expect(parsePayload(row("DOWN", cert))).toBeNull();
+  });
+
+  it("parses a slowdown and refuses one of the wrong shape", () => {
+    const slow = slowNotice();
+    expect(parsePayload(row("REGRESSION", slow))).toEqual(slow);
+    const data = slow.data as Record<string, unknown>;
+    const city = { region: "fra", city: "Frankfurt", beforeMs: 180, afterMs: 420 };
+    for (const good of [{ deploy: null }, { addedLater: 1 }, { cities: [{ ...city, addedLater: 1 }] }]) {
+      const p = { ...slow, data: { ...data, ...good } };
+      expect(parsePayload(row("REGRESSION", p))).toEqual(p);
+    }
+    for (const bad of [
+      { cities: [] }, { cities: [{ ...city, beforeMs: "180" }] }, { changepointAt: "14:05" }, { deploy: undefined }, { deploy: { service: "api" } },
+    ]) {
+      expect(parsePayload(row("REGRESSION", { ...slow, data: { ...data, ...bad } })), JSON.stringify(bad)).toBeNull();
+    }
+    expect(noticeText(slow).title).toBe("Slower than usual · Shop");
+  });
+
+  it("every sender escapes the names in a slowdown", () => {
+    const evil = slowNotice({ name: "<!channel> @everyone", version: "<img src=x>\r\n**1**" });
+    const slack = JSON.stringify(renderSlackNotice(evil, MONITOR_URL));
+    expect(slack).toContain("&lt;img src=x&gt; **1** was deployed"); // plain_text, so the asterisks stay
+    expect(slack).not.toMatch(/<|>|mrkdwn/);
+    const discord = renderDiscordNotice(evil, MONITOR_URL);
+    expect(discord.embeds[0]!.description).toContain("<img src=x\\> \\*\\*1\\*\\* was deployed");
+    expect(JSON.stringify(discord)).not.toContain("@everyone");
+    const mail = renderEmailNotice(evil, MONITOR_URL);
+    expect(mail.html).toContain("api &lt;img src=x&gt; **1** was deployed");
+    expect(mail.html).not.toContain("<img");
+    expect(mail.subject).toBe("Slower than usual · <!channel> @everyone");
   });
 
   it("titles say how long is left", () => {

@@ -63,6 +63,7 @@ type detTx struct {
 	medians []float64
 	findErr error
 	execErr map[string]error // by the first word
+	lookup  error            // of the deploy lookup
 }
 
 type noRows struct{ pgx.Rows }
@@ -82,6 +83,15 @@ func (f *detTx) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error)
 }
 
 func (f *detTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	if strings.Contains(sql, "min(c.started_at)") || strings.Contains(sql, "JOIN deploys") {
+		f.sql = append(f.sql, "deploy lookup")
+		return fakeRow(func(...any) error {
+			if f.lookup == nil && strings.Contains(sql, "JOIN deploys") {
+				return pgx.ErrNoRows
+			}
+			return f.lookup
+		})
+	}
 	f.sql = append(f.sql, "medians")
 	return fakeRow(func(dest ...any) error {
 		if f.findErr != nil {
@@ -137,7 +147,8 @@ func (s *detSim) try(stored []string, entries ...*kapb.ResultEntry) (*detection,
 		}
 		seen[k] = true
 	}
-	if _, err := d.commit(context.Background(), s.tx, fresh, slog.New(slog.NewJSONHandler(&s.log, nil))); err != nil {
+	log := slog.New(slog.NewJSONHandler(&s.log, nil))
+	if _, err := d.commit(context.Background(), s.tx, fresh, newDeployLookup(log), log); err != nil {
 		s.t.Fatal(err)
 	}
 	return d, fresh
@@ -185,6 +196,28 @@ func TestDetectionFindsADemoSlowdown(t *testing.T) {
 	}
 	if n := s.tx.writes("medians"); n != 0 {
 		t.Errorf("%d same-hour queries for a demo monitor", n)
+	}
+	if n := s.tx.writes("deploy lookup"); n != 2 { // the first slow check, then the deploy
+		t.Errorf("%d deploy queries, want 2: only the batch that confirmed asks", n)
+	}
+}
+
+func TestFailedDeployLookupKeepsTheSlowdown(t *testing.T) {
+	s := newDetSim(t, DetectionOn, demoConfig)
+	s.tx.lookup = &pgconn.PgError{Code: "57014", Message: "secret"}
+	s.rounds(0, 5, 120)
+	if got := s.rounds(5, 7, 1620); len(got) != 3 || got[0].Deploy != nil {
+		t.Fatalf("confirmed %+v", got)
+	}
+	if n := s.tx.writes("INSERT INTO regressions"); n != 1 {
+		t.Errorf("%d inserts, want 1", n)
+	}
+	if s.tx.writes("SAVEPOINT find_deploy") != 1 || s.tx.writes("ROLLBACK TO SAVEPOINT find_deploy") != 1 {
+		t.Errorf("statements %q", s.tx.sql)
+	}
+	logged := s.log.lines(t, "deploy lookup failed, slowdown is stored without it")
+	if len(logged) != 1 || logged[0]["reason"] != "SQLSTATE 57014" || strings.Contains(string(s.log.b), "secret") {
+		t.Errorf("log %s", s.log.b)
 	}
 }
 
@@ -556,7 +589,7 @@ func BenchmarkDetectionBatch500(b *testing.B) {
 	log := slog.New(slog.DiscardHandler)
 	for b.Loop() {
 		d := newDetection(DetectionOn, rs, live, cfg)
-		if _, err := d.commit(context.Background(), &detTx{}, rs, log); err != nil {
+		if _, err := d.commit(context.Background(), &detTx{}, rs, newDeployLookup(log), log); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -567,18 +600,19 @@ func BenchmarkDetectionBatch500(b *testing.B) {
 // detEnv drives a Service synchronously: no Lead, so nothing else touches its models.
 type detEnv struct {
 	*testEnv
-	s   *Service
-	mon string
-	n   int // stream ID of the next message
+	s    *Service
+	mon  string
+	user string
+	n    int // stream ID of the next message
 }
 
 // newDet returns a service with detection and one demo monitor, which needs only 5 normal checks.
 func newDet(t *testing.T, mode DetectionMode) *detEnv {
 	t.Helper()
 	e := newEnv(t)
-	mon, _ := e.newMonitor(t, 2)
+	mon, user := e.newMonitor(t, 2)
 	e.exec(t, `UPDATE monitors SET is_demo = true WHERE id = $1`, mon)
-	d := &detEnv{testEnv: e, mon: mon}
+	d := &detEnv{testEnv: e, mon: mon, user: user}
 	d.restart(t, mode)
 	return d
 }

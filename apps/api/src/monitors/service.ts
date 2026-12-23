@@ -561,6 +561,52 @@ export async function latency(deps: Deps, userId: string, id: string, hours: num
   return rows.map((r) => ({ bucket: r.bucket, region: r.region, p50: r.p50, p95: r.p95 }));
 }
 
+/** At most this many slowdowns in one answer, the newest. */
+const REGRESSION_LIMIT = 100;
+/** Two cities belong to one slowdown when they noticed it at most this many checks apart (evaluator, agreeIntervals). */
+const AGREE_INTERVALS = 15;
+
+export type RegressionView = {
+  id: string; group: string; region: string; changepointAt: Date; detectedAt: Date; beforeMs: number; afterMs: number;
+  deploy: { service: string; version: string; deployedAt: Date } | null;
+};
+
+/**
+ * Lasting slowdowns found in the last `hours`, newest first, one row per city. Rows with the same `group` are one
+ * slowdown seen by several cities; it is the id of that slowdown's first row here, not a stored value.
+ */
+export async function regressions(deps: Deps, userId: string, id: string, hours: number): Promise<RegressionView[]> {
+  await assertOwned(deps, userId, id);
+  const rows = await deps.prisma.$queryRaw<{
+    id: string; region: string; changepoint_at: Date; detected_at: Date; before_ms: number; after_ms: number; interval_s: number;
+    service: string | null; version: string | null; deployed_at: Date | null;
+  }[]>`
+    SELECT r.id::text AS id, r.region, r.changepoint_at, r.detected_at, r.before_ms, r.after_ms, m.interval_s,
+           d.service, d.version, d.deployed_at
+    FROM regressions r
+    JOIN monitors m ON m.id = r.monitor_id AND m.user_id = r.user_id
+    LEFT JOIN deploys d ON d.id = r.deploy_id AND d.user_id = r.user_id
+    WHERE r.monitor_id = ${id}::uuid AND r.user_id = ${userId}::uuid
+      AND r.detected_at > now() - make_interval(hours => ${hours}::int)
+    ORDER BY r.detected_at DESC, r.region DESC
+    LIMIT ${REGRESSION_LIMIT}`;
+  let group = { id: "", last: 0, regions: new Set<string>() };
+  return rows.reverse().map((r) => {
+    const at = r.detected_at.getTime();
+    if (group.id === "" || group.regions.has(r.region) || at - group.last > AGREE_INTERVALS * r.interval_s * 1000) {
+      group = { id: r.id, last: at, regions: new Set() };
+    }
+    group.last = at;
+    group.regions.add(r.region);
+    return {
+      id: r.id, group: group.id, region: r.region, changepointAt: r.changepoint_at, detectedAt: r.detected_at,
+      beforeMs: r.before_ms, afterMs: r.after_ms,
+      deploy: r.service !== null && r.version !== null && r.deployed_at !== null
+        ? { service: r.service, version: r.version, deployedAt: r.deployed_at } : null,
+    };
+  }).reverse();
+}
+
 /** DATABASE 5.6, raw checks; the window is `minutes` instead of a fixed hour. */
 export async function checks(deps: Deps, userId: string, id: string, minutes: number) {
   await assertOwned(deps, userId, id);

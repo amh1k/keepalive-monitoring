@@ -55,8 +55,13 @@ func (s *latencyState) clone() *latencyState {
 // slowdown is a candidate that its other cities confirmed.
 type slowdown struct {
 	MonitorID string
-	Cities    int // how many check the monitor; no message for a single one
+	Cities    int // how many check the monitor
+	Config    MonitorConfig
 	Candidate
+
+	Deploy    *Deploy   // set by nameDeploys: may be related, the same for all rows of a monitor
+	FirstSlow time.Time // set by nameDeploys; zero when unknown
+	UserID    string    // set by insertRegressions: the owner it read
 }
 
 // foundCandidate is a candidate with the monitor it belongs to. Kept is false when the same hour of
@@ -192,7 +197,7 @@ func (m *monitorChecks) run() {
 // commit finishes the detection inside the batch's transaction: fresh are the results it inserted.
 // It returns the slowdowns written to regressions, none in shadow. A same-hour query that fails only
 // drops its candidate; any other error means that the batch must fail.
-func (d *detection) commit(ctx context.Context, tx pgx.Tx, fresh []StoredResult, log *slog.Logger) ([]slowdown, error) {
+func (d *detection) commit(ctx context.Context, tx pgx.Tx, fresh []StoredResult, deploys *deployLookup, log *slog.Logger) ([]slowdown, error) {
 	index := make(map[resultKey]int, len(fresh))
 	for i, sr := range fresh {
 		index[keyOfResult(sr.Entry)] = i
@@ -227,6 +232,10 @@ func (d *detection) commit(ctx context.Context, tx pgx.Tx, fresh []StoredResult,
 	if err := markColdStarts(ctx, tx, d.cold); err != nil {
 		return nil, err
 	}
+	// Before the insert: the evaluator may not update these rows.
+	if err := nameDeploys(ctx, tx, d.confirmed, deploys); err != nil {
+		return nil, err
+	}
 	return insertRegressions(ctx, tx, d.confirmed)
 }
 
@@ -253,7 +262,7 @@ func (d *detection) confirm(ctx context.Context, tx pgx.Tx, m *monitorChecks, ho
 		var confirmed []Candidate
 		confirmed, m.next.waiting = Agree(m.next.waiting, interval, last.cities)
 		for _, c := range confirmed {
-			d.confirmed = append(d.confirmed, slowdown{m.id, last.cities, c})
+			d.confirmed = append(d.confirmed, slowdown{MonitorID: m.id, Cities: last.cities, Config: m.cfg, Candidate: c})
 		}
 	}
 	// Agree forgets old candidates only when a new one comes. Twice its window, because another city's
@@ -262,6 +271,31 @@ func (d *detection) confirm(ctx context.Context, tx pgx.Tx, m *monitorChecks, ho
 	m.next.waiting = slices.DeleteFunc(m.next.waiting, func(c Candidate) bool { return c.DetectedMs < oldest })
 	m.next.waiting = m.next.waiting[max(0, len(m.next.waiting)-waitingMax):]
 	return nil
+}
+
+// nameDeploys sets the suspected deploy of confirmed slowdowns, one lookup per monitor.
+func nameDeploys(ctx context.Context, tx pgx.Tx, found []slowdown, deploys *deployLookup) error {
+	for _, rows := range byMonitor(found) {
+		d, firstSlow, err := deploys.findForSlowdown(ctx, tx, rows)
+		if err != nil {
+			return err
+		}
+		for i := range rows {
+			rows[i].Deploy, rows[i].FirstSlow = d, firstSlow
+		}
+	}
+	return nil
+}
+
+// byMonitor splits slowdowns into the parts of each monitor, whose rows are next to each other.
+func byMonitor(rows []slowdown) (out [][]slowdown) {
+	for start, i := 0, 1; i <= len(rows); i++ {
+		if i == len(rows) || rows[i].MonitorID != rows[start].MonitorID {
+			out = append(out, rows[start:i])
+			start = i
+		}
+	}
+	return out
 }
 
 // keep makes the clones the live state. Only after the commit.

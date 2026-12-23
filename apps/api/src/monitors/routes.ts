@@ -74,6 +74,12 @@ export function monitorsRouter(deps: Deps): Router {
     const { hours } = latencyQuery.parse(req.query);
     res.json({ latency: await svc.latency(deps, req.user!.id, monitorId, hours) });
   });
+  // The slowdowns belong on the latency chart, so it is the same range.
+  r.get("/:id/regressions", async (req, res) => {
+    const monitorId = id(req.params);
+    const { hours } = latencyQuery.parse(req.query);
+    res.json({ regressions: await svc.regressions(deps, req.user!.id, monitorId, hours) });
+  });
   r.get("/:id/checks", async (req, res) => {
     const monitorId = id(req.params);
     const { minutes } = checksQuery.parse(req.query);

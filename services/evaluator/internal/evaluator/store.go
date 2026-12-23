@@ -294,7 +294,7 @@ const backfillAge = 20 * time.Hour
 // Committed is what a successful Commit wrote that the caller acts on.
 type Committed struct {
 	Fresh  []StoredResult
-	Alerts int // outbox rows written by this commit, certificate warnings included
+	Alerts int // outbox rows written by this commit, monitor notices included
 	Warned []certWarning
 
 	Regressions []slowdown // inserted by this commit; empty in shadow
@@ -332,7 +332,8 @@ func (s *Store) Commit(ctx context.Context, b *Batch) (Committed, error) {
 	if err := writeStates(ctx, tx, b.Applied, closed, certs); err != nil {
 		return Committed{}, err
 	}
-	alerts, err := writeIncidents(ctx, tx, b.Applied, closed, newDeployLookup(s.Log))
+	deploys := newDeployLookup(s.Log)
+	alerts, err := writeIncidents(ctx, tx, b.Applied, closed, deploys)
 	if err != nil {
 		return Committed{}, err
 	}
@@ -342,10 +343,14 @@ func (s *Store) Commit(ctx context.Context, b *Batch) (Committed, error) {
 	}
 	var regressions []slowdown
 	if b.Detection != nil {
-		if regressions, err = b.Detection.commit(ctx, tx, fresh, s.Log); err != nil {
+		if regressions, err = b.Detection.commit(ctx, tx, fresh, deploys, s.Log); err != nil {
 			return Committed{}, err
 		}
-		// The notice for these rows belongs here, in the same transaction (REGRESSION, M5 Task 24).
+		n, err := queueRegressionNotices(ctx, tx, regressions, fresh, b.Now)
+		if err != nil {
+			return Committed{}, err
+		}
+		notices += n
 	}
 	// Last, so that the API's next ping waits as short as possible for these rows.
 	if err := confirmPings(ctx, tx, b.Results); err != nil {
@@ -875,7 +880,7 @@ func sameHourMedians(ctx context.Context, tx pgx.Tx, monitorID, region string, a
 	return out, nil
 }
 
-// insertRegressions stores confirmed slowdowns and returns the ones that were new. The owner is read
+// insertRegressions stores confirmed slowdowns and returns the ones that were new, in their order. The owner is read
 // here and not from the config: a guest's monitor can move to a member at any time.
 func insertRegressions(ctx context.Context, tx pgx.Tx, found []slowdown) ([]slowdown, error) {
 	if len(found) == 0 {
@@ -885,37 +890,49 @@ func insertRegressions(ctx context.Context, tx pgx.Tx, found []slowdown) ([]slow
 	mon, region := make([]string, n), make([]string, n)
 	changed, detected := make([]time.Time, n), make([]time.Time, n)
 	before, after := make([]int32, n), make([]int32, n)
-	byKey := make(map[resultKey]slowdown, n)
+	deploy := make([]*string, n)
 	for i, f := range found {
 		mon[i], region[i] = f.MonitorID, f.Region
 		changed[i], detected[i] = time.UnixMilli(f.ChangepointMs), time.UnixMilli(f.DetectedMs)
 		before[i], after[i] = f.BeforeMs, f.AfterMs
-		byKey[resultKey{RoundKey{f.MonitorID, f.ChangepointMs}, f.Region}] = f
+		if f.Deploy != nil {
+			deploy[i] = &f.Deploy.ID
+		}
 	}
 	rows, err := tx.Query(ctx, `
-		INSERT INTO regressions (monitor_id, user_id, region, changepoint_at, detected_at, before_ms, after_ms)
-		SELECT m.id, m.user_id, u.region, u.changepoint_at, u.detected_at, u.before_ms, u.after_ms
-		FROM unnest($1::uuid[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::int4[], $6::int4[])
-		  AS u(monitor_id, region, changepoint_at, detected_at, before_ms, after_ms)
+		INSERT INTO regressions (monitor_id, user_id, region, changepoint_at, detected_at, before_ms, after_ms, deploy_id)
+		SELECT m.id, m.user_id, u.region, u.changepoint_at, u.detected_at, u.before_ms, u.after_ms, u.deploy_id::uuid
+		FROM unnest($1::uuid[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::int4[], $6::int4[], $7::text[])
+		  AS u(monitor_id, region, changepoint_at, detected_at, before_ms, after_ms, deploy_id)
 		JOIN monitors m ON m.id = u.monitor_id AND m.deleted_at IS NULL
 		ON CONFLICT (monitor_id, region, changepoint_at) DO NOTHING
-		RETURNING monitor_id, region, changepoint_at`, mon, region, changed, detected, before, after)
+		RETURNING monitor_id, region, changepoint_at, user_id`, mon, region, changed, detected, before, after, deploy)
 	if err != nil {
 		return nil, fmt.Errorf("commit: insert regressions: %w", err)
 	}
 	defer rows.Close()
-	var out []slowdown
+	owner := map[resultKey]string{} // of the new rows
 	for rows.Next() {
 		var k resultKey
+		var user string
 		var at time.Time
-		if err := rows.Scan(&k.MonitorID, &k.Region, &at); err != nil {
+		if err := rows.Scan(&k.MonitorID, &k.Region, &at, &user); err != nil {
 			return nil, fmt.Errorf("commit: insert regressions: %w", err)
 		}
 		k.ScheduledAtMs = at.UnixMilli()
-		out = append(out, byKey[k])
+		owner[k] = user
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("commit: insert regressions: %w", err)
+	}
+	var out []slowdown
+	for _, f := range found {
+		k := resultKey{RoundKey{f.MonitorID, f.ChangepointMs}, f.Region}
+		if user, ok := owner[k]; ok {
+			delete(owner, k)
+			f.UserID = user
+			out = append(out, f)
+		}
 	}
 	return out, nil
 }

@@ -1054,7 +1054,7 @@ CREATE INDEX system_events_at_idx ON system_events (at DESC);
 
 **Notes**
 - **Two writers, separate columns:** the evaluator opens and resolves incidents; the API only acknowledges them. Column grants (section 4.8) enforce that, and both writes are conditional: acknowledging uses `WHERE status = 'OPEN'`, resolving uses `WHERE status IN ('OPEN', 'ACKNOWLEDGED')`. An acknowledgement racing a resolution therefore can't corrupt the state, and an acknowledged incident still resolves.
-- **`regressions`** has one row per city of a confirmed slowdown, written in the batch's transaction and only with `KA_DETECTION=on`. `changepoint_at` and `detected_at` are scheduled times of checks. The owner is read from `monitors` at insert.
+- **`regressions`** has one row per city of a confirmed slowdown, written in the batch's transaction and only with `KA_DETECTION=on`. `changepoint_at` and `detected_at` are scheduled times of checks. The owner is read from `monitors` at insert. `deploy_id` is looked up before the insert, from 15 minutes before the changepoint to the first slow check.
 - **Same-owner links everywhere:** the monitor, the group and the suspected deploy of an incident must all belong to the incident's `user_id`, enforced by composite foreign keys, as for regressions and outbox rows.
 - `incidents.user_id` duplicates `monitors.user_id` on purpose. The composite foreign key keeps it correct, and it makes "my open incidents" a single index lookup.
 - `incident_events.data` holds kind-specific details: the region set for `REGIONS_CHANGED`, the channel and HTTP status for `ALERT_DELIVERED`, `{body}` for a public `STATUS_UPDATE` shown on status pages.
