@@ -45,6 +45,14 @@ describe("renderStatusPage", () => {
     expect([...html.matchAll(/<script[^>]*>/g)].map((m) => m[0])).toEqual([`<script src="_assets/${ASSETS.js}" defer>`]);
   });
 
+  it("reports go to the abuse mailbox and name the page", () => {
+    const html = renderStatusPage(page({ title: `A&B "x"?cc=evil@example.org` }));
+    const link = /<!--email_off--><a href="(mailto:[^"]+)">Report this page<\/a><!--\/email_off-->/.exec(html)![1]!;
+    const url = new URL(link);
+    expect(url.pathname).toBe("abuse@kalive.dev");
+    expect([...url.searchParams]).toEqual([["subject", `Status page report: A&B "x"?cc=evil@example.org`]]);
+  });
+
   it("an update's link stays text", () => {
     const html = renderStatusPage(page({
       incidents: [{ service: "API", startedAt: NOW, endedAt: null, updates: [{ at: NOW, message: "See https://internal.test/x\nMore" }] }],

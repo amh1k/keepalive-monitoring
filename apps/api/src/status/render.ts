@@ -4,7 +4,8 @@ import type { PublicPage } from "./public.js";
 type Service = PublicPage["services"][number];
 type Incident = PublicPage["incidents"][number];
 
-const REPORT_URL = "https://github.com/amh1k/keepalive-monitoring/issues";
+/** By mail, not a public issue: a report can hold private details. */
+const REPORT_MAIL = "abuse@kalive.dev";
 
 const ENTITIES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 /** For text and for quoted attributes. Everything a user wrote goes through it. */
@@ -109,6 +110,13 @@ ${body}
 </html>
 `;
 
+/**
+ * The mail names the page, since the mailbox gets reports about all of them.
+ * email_off: Cloudflare would swap the address for a script that this page's CSP blocks.
+ */
+const reportLink = (title: string): string =>
+  esc(`mailto:${REPORT_MAIL}?subject=${encodeURIComponent(`Status page report: ${title}`)}`);
+
 /** The whole page. PublicPage is all it can show (D92). */
 export function renderStatusPage(p: PublicPage): string {
   const now = headline(p);
@@ -141,7 +149,7 @@ ${incidents}
 <p class="muted">Updated ${time(p.generatedAt, undefined, ` id="updated"`)}<span id="ago"></span></p>
 </header>${services}
 </main>
-<footer><p>This page was made by a Keepalive user. <a href="${REPORT_URL}" rel="noopener noreferrer nofollow">Report this page</a></p></footer>`,
+<footer><p>This page was made by a Keepalive user. <!--email_off--><a href="${reportLink(p.title)}">Report this page</a><!--/email_off--></p></footer>`,
   `\n<script src="_assets/${ASSETS.js}" defer></script>`);
 }
 
