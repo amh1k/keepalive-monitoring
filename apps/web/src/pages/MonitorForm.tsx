@@ -237,8 +237,10 @@ function MonitorFields(props: FieldsProps) {
   const [zones] = useState(() => timeZones(browserZone(), ...(stored?.cronExpr != null ? [stored.timezone] : [])));
   const method = watch("method");
   const address = watch("target");
+  const followRedirects = watch("followRedirects");
   const hasCertificate = (t: MonitorType, target: string) =>
     features.certificates && (t === "TLS" || (t !== "TCP" && /^\s*https:/i.test(target)));
+  const finalCertificateOnly = followRedirects && !port && hasCertificate(type, address);
   // An API that doesn't send a monitor's services can't change them either.
   const hasServices = features.deploys && (editing === null || editing.services !== undefined);
   /** Sent only when the user changed them. Left out, the API keeps what is set. */
@@ -726,8 +728,10 @@ function MonitorFields(props: FieldsProps) {
                       </div>
                     )}
                     <label className={styles.check}>
-                      <input type="checkbox" {...field("followRedirects")} {...register("followRedirects")} /> Follow redirects
+                      <input type="checkbox" {...field("followRedirects", finalCertificateOnly)} {...register("followRedirects")} /> Follow redirects
                     </label>
+                    {finalCertificateOnly &&
+                      help("followRedirects", "After a redirect, only the certificate of the final address is watched.")}
                   </>
                 )}
               </div>

@@ -140,6 +140,24 @@ describe("certificate on the monitor's pages", () => {
     expect(bodies[0]).not.toHaveProperty("tlsWarnDays");
   });
 
+  it("says which certificate is watched when redirects are followed", async () => {
+    const HINT = "After a redirect, only the certificate of the final address is watched.";
+    const { unmount } = renderApp(`/app/monitors/${MID}/edit`);
+    const box = await screen.findByLabelText("Follow redirects");
+    expect(screen.queryByText(HINT)).toBeNull();
+    await userEvent.click(box);
+    expect(screen.getByText(HINT)).toBeInTheDocument();
+    expect(box).toHaveAccessibleDescription(HINT);
+    await retype(screen.getByLabelText("URL"), "http://shop.example.com/");
+    expect(screen.queryByText(HINT)).toBeNull();
+    unmount();
+    off();
+    monitor = { ...monitor, followRedirects: true };
+    renderApp(`/app/monitors/${MID}/edit`);
+    expect(await screen.findByLabelText("Follow redirects")).toBeChecked();
+    expect(screen.queryByText(HINT)).toBeNull();
+  });
+
   it("with the switch off, the form neither shows nor sends the days", async () => {
     off();
     renderApp(`/app/monitors/${MID}/edit`);

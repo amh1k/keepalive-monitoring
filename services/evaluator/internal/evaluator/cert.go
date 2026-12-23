@@ -3,6 +3,8 @@ package evaluator
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +17,7 @@ import (
 type Cert struct {
 	NotAfter, NotBefore time.Time
 	Issuer              string
+	Host                string // checks.CertHost of the address that showed it; "" when unknown
 }
 
 // certOf returns the certificate of a result, or nil. One that is untrusted or for another host
@@ -23,7 +26,8 @@ func certOf(r *kapb.CheckResult) *Cert {
 	if r.GetTlsNotAfterMs() <= 0 || r.GetErrorClass() == checks.TLSUntrusted || r.GetErrorClass() == checks.TLSHostname {
 		return nil
 	}
-	c := &Cert{NotAfter: time.UnixMilli(r.GetTlsNotAfterMs()).UTC(), Issuer: checks.CleanIssuer(r.GetTlsIssuer())}
+	c := &Cert{NotAfter: time.UnixMilli(r.GetTlsNotAfterMs()).UTC(), Issuer: checks.CleanIssuer(r.GetTlsIssuer()),
+		Host: checks.ParseCertHost(r.GetTlsHost())}
 	if ms := r.GetTlsNotBeforeMs(); ms > 0 {
 		c.NotBefore = time.UnixMilli(ms).UTC()
 	}
@@ -160,6 +164,20 @@ func queueCertWarnings(ctx context.Context, tx pgx.Tx, certs []roundCert, now ti
 	return rows, tried, nil
 }
 
+// ownCertHost is the checks.CertHost that an HTTP monitor's own address has when it isn't redirected; ""
+// when that can't be told, as for an international name that isn't stored in its ASCII form.
+func ownCertHost(target string) string {
+	u, err := url.Parse(strings.TrimSpace(target))
+	if err != nil {
+		return ""
+	}
+	port := u.Port()
+	if u.Scheme != "https" { // the certificate can't be from this port
+		port = ""
+	}
+	return checks.CertHost(u.Hostname(), port)
+}
+
 // certNotice words a warning with the time that is really left, which can be less than the step:
 // a monitor added two days before expiry gets step 3.
 func certNotice(monitorID string, cfg MonitorConfig, c Cert, step int, now time.Time) Notice {
@@ -179,19 +197,37 @@ func certNotice(monitorID string, cfg MonitorConfig, c Cert, step int, now time.
 	}
 	on := c.NotAfter.UTC().Format("2 January 2006 at 15:04 UTC")
 	facts := []Fact{{"Expires", on}}
+	redirect := ""
+	final := "" // the certificate's host, when it isn't known to be the monitor's
+	if own := ownCertHost(cfg.Target); cfg.FollowRedirects && cfg.Type != "TLS" && (c.Host == "" || c.Host != own) {
+		if c.Host != "" {
+			facts = append(facts, Fact{"Certificate for", c.Host})
+			final = c.Host
+		}
+		if c.Host != "" && own != "" {
+			redirect = " The monitored address on " + name + " redirects there."
+			name = c.Host
+		} else {
+			name += " or the address it redirects to"
+		}
+	}
 	var issuer any
 	if c.Issuer != "" {
 		facts = append(facts, Fact{"Issued by", c.Issuer})
 		issuer = c.Issuer
 	}
+	data := map[string]any{
+		"notAfter": c.NotAfter.UTC().Format(time.RFC3339), "daysLeft": days, "warningStepDays": step, "issuer": issuer,
+	}
+	if final != "" {
+		data["certificateHost"] = final
+	}
 	return Notice{
 		Event:   "CERT_EXPIRY",
 		Monitor: PayloadMonitor{ID: monitorID, Name: cfg.Name, Host: host},
-		Summary: fmt.Sprintf("The certificate for %s expires %s, on %s.", name, in, on),
+		Summary: fmt.Sprintf("The certificate for %s expires %s, on %s.%s", name, in, on, redirect),
 		At:      now.UTC().Format(time.RFC3339),
 		Facts:   facts,
-		Data: map[string]any{
-			"notAfter": c.NotAfter.UTC().Format(time.RFC3339), "daysLeft": days, "warningStepDays": step, "issuer": issuer,
-		},
+		Data:    data,
 	}
 }

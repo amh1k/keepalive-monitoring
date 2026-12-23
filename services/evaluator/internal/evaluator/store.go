@@ -60,13 +60,13 @@ func (b *Batch) empty() bool {
 }
 
 const monitorColumns = `id, user_id, failure_threshold, recovery_threshold, name, COALESCE(target, ''),
-	tls_warn_days, is_demo, type::text, paused_at IS NOT NULL, interval_s, may_sleep`
+	tls_warn_days, is_demo, type::text, paused_at IS NOT NULL, interval_s, may_sleep, follow_redirects`
 
 func scanConfig(row pgx.Row) (string, MonitorConfig, error) {
 	var id string
 	var c MonitorConfig
 	var fail, rec, warn int16
-	err := row.Scan(&id, &c.UserID, &fail, &rec, &c.Name, &c.Target, &warn, &c.IsDemo, &c.Type, &c.Paused, &c.IntervalS, &c.MaySleep)
+	err := row.Scan(&id, &c.UserID, &fail, &rec, &c.Name, &c.Target, &warn, &c.IsDemo, &c.Type, &c.Paused, &c.IntervalS, &c.MaySleep, &c.FollowRedirects)
 	c.TLSWarnDays = int(warn)
 	c.FailureThreshold, c.RecoveryThreshold = int(fail), int(rec)
 	return id, c, err
@@ -257,6 +257,7 @@ func normalize(r *kapb.CheckResult) {
 	r.ProbeId = checks.Sanitize(r.GetProbeId(), maxShortText)
 	r.ProbeVersion = checks.Sanitize(r.GetProbeVersion(), maxShortText)
 	r.TlsIssuer = checks.CleanIssuer(r.GetTlsIssuer())
+	r.TlsHost = checks.ParseCertHost(r.GetTlsHost())
 	if !r.GetOk() && r.GetErrorClass() == "" {
 		r.ErrorClass = unknownError
 	}

@@ -16,6 +16,7 @@ type MonitorConfig struct {
 	Paused                              bool
 	IntervalS                           int
 	MaySleep                            bool
+	FollowRedirects                     bool
 }
 
 // watchesLatency reports whether the monitor's checks have a speed worth comparing.

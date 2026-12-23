@@ -418,8 +418,12 @@ type CheckResult struct {
 	TlsNotAfterMs  *int64                 `protobuf:"varint,14,opt,name=tls_not_after_ms,json=tlsNotAfterMs,proto3,oneof" json:"tls_not_after_ms,omitempty"`    // the certificate's expiry, when a TLS handshake completed; a TLS check also sets the three fields when verification fails
 	TlsIssuer      string                 `protobuf:"bytes,15,opt,name=tls_issuer,json=tlsIssuer,proto3" json:"tls_issuer,omitempty"`                           // the certificate issuer's common name, when a TLS handshake completed
 	TlsNotBeforeMs *int64                 `protobuf:"varint,16,opt,name=tls_not_before_ms,json=tlsNotBeforeMs,proto3,oneof" json:"tls_not_before_ms,omitempty"` // when the certificate became valid, when a TLS handshake completed
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// HTTP checks: the host that showed the certificate, after any redirects. A lower case ASCII name or
+	// an IP address, as host:port ([address]:port for IPv6) when the port isn't 443. Empty = unknown (an
+	// older probe). The name can come from a server's redirect: consumers validate it before they show it.
+	TlsHost       string `protobuf:"bytes,17,opt,name=tls_host,json=tlsHost,proto3" json:"tls_host,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CheckResult) Reset() {
@@ -562,6 +566,13 @@ func (x *CheckResult) GetTlsNotBeforeMs() int64 {
 		return *x.TlsNotBeforeMs
 	}
 	return 0
+}
+
+func (x *CheckResult) GetTlsHost() string {
+	if x != nil {
+		return x.TlsHost
+	}
+	return ""
 }
 
 // Phase timings in milliseconds. A phase that was never reached (e.g. TLS after a refused
@@ -834,7 +845,7 @@ const file_keepalive_v1_checks_proto_rawDesc = "" +
 	"\bTYPE_TLS\x10\x03\"1\n" +
 	"\vStatusRange\x12\x12\n" +
 	"\x04from\x18\x01 \x01(\x05R\x04from\x12\x0e\n" +
-	"\x02to\x18\x02 \x01(\x05R\x02to\"\xda\x04\n" +
+	"\x02to\x18\x02 \x01(\x05R\x02to\"\xf5\x04\n" +
 	"\vCheckResult\x12\x19\n" +
 	"\bround_id\x18\x01 \x01(\tR\aroundId\x12\x1d\n" +
 	"\n" +
@@ -857,7 +868,8 @@ const file_keepalive_v1_checks_proto_rawDesc = "" +
 	"\x10tls_not_after_ms\x18\x0e \x01(\x03H\x00R\rtlsNotAfterMs\x88\x01\x01\x12\x1d\n" +
 	"\n" +
 	"tls_issuer\x18\x0f \x01(\tR\ttlsIssuer\x12.\n" +
-	"\x11tls_not_before_ms\x18\x10 \x01(\x03H\x01R\x0etlsNotBeforeMs\x88\x01\x01B\x13\n" +
+	"\x11tls_not_before_ms\x18\x10 \x01(\x03H\x01R\x0etlsNotBeforeMs\x88\x01\x01\x12\x19\n" +
+	"\btls_host\x18\x11 \x01(\tR\atlsHostB\x13\n" +
 	"\x11_tls_not_after_msB\x14\n" +
 	"\x12_tls_not_before_ms\"\xe1\x01\n" +
 	"\aTimings\x12\x1a\n" +
