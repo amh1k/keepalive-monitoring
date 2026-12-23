@@ -27,7 +27,7 @@ const users: string[] = [];
 let creating: Promise<unknown> = Promise.resolve();
 
 /**
- * A guest whose calls survive the API's per-IP limits (300 per 15 min, 5 guests an hour): every
+ * A guest whose calls survive the API's limits (1,200 per guest in 15 min, 5 new guests per IP an hour): every
  * request of this file comes from one IP, so a 429 RATE_LIMITED resets the counters and retries.
  */
 class Guest extends Session {

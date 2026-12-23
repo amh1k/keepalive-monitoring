@@ -37,6 +37,9 @@ const DEPLOY: Switch = {
 /** With detection running and an API that doesn't count the normal checks yet. */
 const DETECTED = " When at least 5 normal checks ran before the deploy, the slowdown is detected after about 5 slow ones.";
 
+/** The strip explains these itself, from the demo's limits. */
+const OWN_LIMITS = new Set(["CHAOS_TOO_FAST", "CHAOS_HOURLY_LIMIT"]);
+
 /** The demo deploy stands next to the switch it resembles. */
 const switches = (): Switch[] => (features.deploys ? SWITCHES.flatMap((w) => (w.mode === DEPLOY_MODE ? [w, DEPLOY] : [w])) : SWITCHES);
 
@@ -308,7 +311,7 @@ export function BreakIt({ demo }: { demo: DemoState }) {
         ) : (
           <p className={s.cooldown}>Up to 30 changes an hour, one every 5 s.</p>
         )}
-        {error && error.status !== 429 && (
+        {error && !OWN_LIMITS.has(error.code) && (
           <p className={cx(s.limit, app.err)} role="alert">
             {error.message}
           </p>

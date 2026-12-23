@@ -3,13 +3,15 @@ import { randomUUID } from "node:crypto";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express from "express";
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler, Response } from "express";
 import { rateLimit } from "express-rate-limit";
 import { RedisStore, type RedisReply } from "rate-limit-redis";
 import { accuracyRouter } from "./accuracy/routes.js";
 import { alertsRouter } from "./alerts/routes.js";
 import { ackRouter } from "./ack/routes.js";
+import { ACCESS_COOKIE } from "./auth/cookies.js";
 import { authRouter } from "./auth/routes.js";
+import { verifyAccessToken } from "./auth/service.js";
 import { channelsRouter } from "./channels/routes.js";
 import type { Config } from "./config.js";
 import { deploysRouter, deployWebhook, tokensRouter } from "./deploys/routes.js";
@@ -42,7 +44,7 @@ const MIN = 60_000;
 /** A Redis-backed limiter that fails open while Redis is down (Review Focus 4). */
 function limiter(
   deps: Deps, name: string, windowMs: number, limit: number,
-  keyGenerator?: (req: Parameters<RequestHandler>[0]) => string,
+  keyGenerator?: (req: Request, res: Response) => string,
 ): RequestHandler {
   const store = new RedisStore({
     prefix: `ka:rl:${name}:`,
@@ -65,6 +67,24 @@ function limiter(
     handler: (_req, _res, next) =>
       next(new HttpError(429, "RATE_LIMITED", "Too many requests, try again later")),
   });
+}
+
+/**
+ * The general limit. With a valid access token a request counts by user, so people behind one address don't share.
+ * Guests count by address as well: anyone can make several. Everything else counts by address alone.
+ */
+function apiLimiter(deps: Deps): RequestHandler {
+  const address = limiter(deps, "api", 15 * MIN, 300);
+  const user = limiter(deps, "api-user", 15 * MIN, 1200, (_req, res) => res.locals.limitUser as string);
+  const guests = limiter(deps, "api-guests", 15 * MIN, 3000);
+  return (req, res, next) => {
+    const token: unknown = req.cookies?.[ACCESS_COOKIE];
+    const claims = typeof token === "string" ? verifyAccessToken(deps, token) : undefined;
+    if (!claims) return address(req, res, next);
+    res.locals.limitUser = claims.sub;
+    // The own limit first: a guest who is over it takes nothing from the others.
+    return user(req, res, claims.guest ? (err?: unknown) => (err ? next(err) : guests(req, res, next)) : next);
+  };
 }
 
 /** One "request" line per request when it finishes; /healthz is not logged. */
@@ -148,9 +168,9 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
     }
     next();
   });
-  app.use("/api", limiter(deps, "api", 15 * MIN, 300));
-  app.use(express.json({ limit: "64kb" }));
   app.use(cookieParser());
+  app.use("/api", apiLimiter(deps));
+  app.use(express.json({ limit: "64kb" }));
 
   app.use(
     "/api/v2/auth",
