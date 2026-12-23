@@ -712,6 +712,9 @@ CREATE TABLE heartbeats (
   last_run_ms   integer,                                  -- /start → ping, when both arrived
   published_ping_at timestamptz,                          -- the last ping the scheduler put on the stream
   processed_ping_at timestamptz,                          -- the last ping the evaluator committed
+  failed_ping_at    timestamptz,                          -- a /fail ping replaced before the evaluator confirmed it
+  failed_run_ms     integer,
+  unjudged_at       timestamptz,                          -- the last deadline an outage of ours left unjudged, looked at again
   armed_at          timestamptz  NOT NULL DEFAULT now(),  -- misses count from the later of the last ping and this
   next_due_at       timestamptz,                          -- written by the scheduler, for display
   schedule_error    text         CHECK (length(schedule_error) <= 200),  -- written by the scheduler
@@ -1162,7 +1165,7 @@ cascade from, every outbox row now also cascades from its user. The claim query 
 `coalesce(channel_id, id)`, so account mail is never throttled as one "channel".
 
 **Password reset mail** uses the same kind of row. `reset_password` has `linkEnc`, the link sealed with the same key ring
-(AAD `ka:outbox.payload.linkEnc`); `reset_provider_only` has `providers`; `password_changed` has only the address.
+(AAD `ka:outbox.payload.linkEnc`); `reset_provider_only` has `providers`; `password_changed` has the address and, when something still gives access, `providers`, `apiTokens` (a number) and `link` (Settings).
 
 **Idempotency keys** (the `outbox.idempotency_key` and the `X-Keepalive-Idempotency-Key` header on webhooks):
 
@@ -1238,7 +1241,7 @@ Each service connects as its own login role, a member of one of these group role
 |---|---|---|---|---|
 | `users`, `user_identities`, `refresh_tokens`, `api_tokens` | read/write | – | – | – |
 | `monitors` | read/write | read | read | – |
-| `heartbeats` | read/write | read, update `published_ping_at`, `next_due_at`, `schedule_error` | read, update `processed_ping_at` | – |
+| `heartbeats` | read/write | read, update `published_ping_at`, `next_due_at`, `schedule_error`, `unjudged_at` | read, update `processed_ping_at` | – |
 | `regions` | read | read | read | – |
 | `probes` | read | read/write | – | – |
 | `notification_channels` | read/write | – | read | read |
@@ -1288,7 +1291,7 @@ GRANT UPDATE (status, attempts, next_attempt_at, last_error) ON outbox TO ka_api
 
 -- scheduler
 GRANT SELECT ON monitors, heartbeats, regions TO ka_scheduler;
-GRANT UPDATE (published_ping_at, next_due_at, schedule_error) ON heartbeats TO ka_scheduler;
+GRANT UPDATE (published_ping_at, next_due_at, schedule_error, unjudged_at) ON heartbeats TO ka_scheduler;
 GRANT UPDATE (processed_ping_at) ON heartbeats TO ka_evaluator;
 GRANT SELECT, INSERT, UPDATE ON probes TO ka_scheduler;
 GRANT INSERT ON system_events TO ka_scheduler;
@@ -1496,7 +1499,11 @@ GROUP BY day ORDER BY day;
 ```sql
 -- a success or /fail ($2 = false); heartbeats_token_hash_key. A deleted monitor's token is unknown.
 UPDATE heartbeats h SET
-  last_ping_at  = date_trunc('milliseconds', now()), last_ping_ok = $2,
+  -- a failure the evaluator hasn't confirmed is kept beside the ping that replaces it (failed_run_ms likewise)
+  failed_ping_at = CASE WHEN NOT h.last_ping_ok AND h.last_ping_at > coalesce(h.processed_ping_at, '-infinity')
+                        THEN h.last_ping_at ELSE h.failed_ping_at END,
+  -- always later than the one before: two pings with one time would share a round
+  last_ping_at  = greatest(date_trunc('milliseconds', now()), h.last_ping_at + INTERVAL '1 millisecond'), last_ping_ok = $2,
   last_run_ms   = CASE WHEN h.last_start_at > now() - INTERVAL '24 days'        -- fits an integer
                        THEN (extract(epoch FROM now() - h.last_start_at) * 1000)::int END,
   last_start_at = NULL
@@ -1512,7 +1519,7 @@ One indexed write, then a `ka:events:heartbeat` nudge (`/start` sends none). The
 
 ```sql
 -- the scheduler, every 2 s and after a nudge; live monitors only
-SELECT h.monitor_id, h.last_ping_at, h.last_ping_ok, h.last_run_ms
+SELECT h.monitor_id, h.last_ping_at, h.last_ping_ok, h.last_run_ms, h.failed_ping_at, h.failed_run_ms
 FROM heartbeats h JOIN monitors m ON m.id = h.monitor_id
 WHERE m.paused_at IS NULL AND m.deleted_at IS NULL
   AND h.last_ping_at > coalesce(h.published_ping_at, '-infinity')   -- heartbeats_unpublished_idx
@@ -1529,7 +1536,9 @@ WHERE monitor_id = $1;
 UPDATE heartbeats SET published_ping_at = processed_ping_at
 WHERE published_ping_at > coalesce(processed_ping_at, '-infinity') AND published_ping_at < now() - INTERVAL '2 minutes';
 ```
-`published_ping_at` only means that the leader handed the ping to its publisher. If the leader dies first, or Redis loses the entry, the ping stays unconfirmed and the rewind publishes it again. A duplicate hits the `check_results` unique key.
+`published_ping_at` only means that the leader handed the ping to its publisher. If the leader dies first, or Redis loses the entry, the ping stays unconfirmed and the rewind publishes it again. A duplicate hits the `check_results` unique key. When `failed_ping_at > processed_ping_at`, the failure is published first and the last ping after it, so a `/fail` followed by a success before the poll is not lost.
+
+`unjudged_at` is written by the scheduler before it publishes a run as UNKNOWN because of its own outage (PRODUCT_SPEC.md 6.5.1). It equals a deadline only until the next ping, edit or deadline, so nothing clears it.
 
 Resuming a paused monitor or changing its schedule sets `armed_at = now()` and both `published_ping_at` and `processed_ping_at` to `last_ping_at`, so a ping that came during the pause isn't published later.
 

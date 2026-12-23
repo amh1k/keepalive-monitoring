@@ -42,7 +42,7 @@ var documentedPermissions = map[string]map[string][]string{
 	},
 	"ka_scheduler": {
 		"monitors": readOnly, "regions": readOnly,
-		"heartbeats":    {"SELECT", "UPDATE(published_ping_at)", "UPDATE(next_due_at)", "UPDATE(schedule_error)"},
+		"heartbeats":    {"SELECT", "UPDATE(published_ping_at)", "UPDATE(next_due_at)", "UPDATE(schedule_error)", "UPDATE(unjudged_at)"},
 		"probes":        readInsUpd,
 		"system_events": {"INSERT"},
 	},
@@ -285,7 +285,7 @@ func TestSchedulerWritesOnlyItsHeartbeatColumns(t *testing.T) {
 			INSERT INTO heartbeats (monitor_id, token_hash, token_prefix, period_s)
 			SELECT id, sha256(gen_random_uuid()::text::bytea), 'hb_', 3600 FROM m RETURNING monitor_id`, w.A.user)
 		asRole(t, ctx, tx, "ka_scheduler_svc")
-		tag, err := tx.Exec(ctx, `UPDATE heartbeats SET next_due_at = now(), schedule_error = 'bad expression', published_ping_at = now()
+		tag, err := tx.Exec(ctx, `UPDATE heartbeats SET next_due_at = now(), schedule_error = 'bad expression', published_ping_at = now(), unjudged_at = now()
 		                          WHERE monitor_id = $1`, job)
 		if err == nil && tag.RowsAffected() != 1 {
 			t.Errorf("updated %d rows, want 1", tag.RowsAffected())
@@ -295,7 +295,7 @@ func TestSchedulerWritesOnlyItsHeartbeatColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the scheduler can't write its own columns: %v", err)
 	}
-	for _, set := range []string{"armed_at = now()", "period_s = 60", "cron_expr = NULL", "last_ping_at = now()"} {
+	for _, set := range []string{"armed_at = now()", "period_s = 60", "cron_expr = NULL", "last_ping_at = now()", "failed_ping_at = now()"} {
 		t.Run(set, func(t *testing.T) {
 			err := inWorld(t, func(ctx context.Context, tx pgx.Tx, w world) error {
 				asRole(t, ctx, tx, "ka_scheduler_svc")

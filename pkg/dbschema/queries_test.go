@@ -393,16 +393,25 @@ func TestCronJobPingIsNeverLost(t *testing.T) {
 		const publish = `UPDATE heartbeats SET published_ping_at = $2 WHERE monitor_id = $1`
 
 		asRole(t, ctx, tx, "ka_api_svc") // 1. the job pings /hb/<token>
-		var pinged string
-		if err := tx.QueryRow(ctx, `
-			UPDATE heartbeats
-			SET last_ping_at = date_trunc('milliseconds', now()), last_ping_ok = $2,
-			    last_run_ms  = CASE WHEN last_start_at IS NOT NULL
-			                        THEN (extract(epoch FROM now() - last_start_at) * 1000)::integer END
-			WHERE token_hash = sha256($1::bytea)
-			RETURNING monitor_id`, []byte("secret-token"), true).Scan(&pinged); err != nil || pinged != job {
-			t.Fatalf("ping: got %q, %v", pinged, err)
+		ping := func(ok bool) {
+			t.Helper()
+			var pinged string
+			if err := tx.QueryRow(ctx, `
+				UPDATE heartbeats
+				SET failed_ping_at = CASE WHEN NOT last_ping_ok AND last_ping_at > coalesce(processed_ping_at, '-infinity')
+				                          THEN last_ping_at ELSE failed_ping_at END,
+				    failed_run_ms  = CASE WHEN NOT last_ping_ok AND last_ping_at > coalesce(processed_ping_at, '-infinity')
+				                          THEN last_run_ms ELSE failed_run_ms END,
+				    last_ping_at = greatest(date_trunc('milliseconds', now()), last_ping_at + INTERVAL '1 millisecond'),
+				    last_ping_ok = $2,
+				    last_run_ms  = CASE WHEN last_start_at IS NOT NULL
+				                        THEN (extract(epoch FROM now() - last_start_at) * 1000)::integer END
+				WHERE token_hash = sha256($1::bytea)
+				RETURNING monitor_id`, []byte("secret-token"), ok).Scan(&pinged); err != nil || pinged != job {
+				t.Fatalf("ping: got %q, %v", pinged, err)
+			}
 		}
+		ping(true)
 
 		asRole(t, ctx, tx, "ka_scheduler_svc") // 2. the scheduler publishes it to the stream
 		pingAt, waiting := unpublished()
@@ -434,6 +443,20 @@ func TestCronJobPingIsNeverLost(t *testing.T) {
 		mustExec(t, ctx, tx, rewind)
 		if _, waiting := unpublished(); waiting {
 			t.Error("a processed ping was republished")
+		}
+
+		// 6. a failure, then a success before anything was published. now() stands still in a
+		// transaction, so all three pings share one millisecond.
+		asRole(t, ctx, tx, "ka_api_svc")
+		ping(false)
+		ping(true)
+		var failedAt, lastAt time.Time
+		if err := tx.QueryRow(ctx, `SELECT failed_ping_at, last_ping_at FROM heartbeats WHERE monitor_id = $1`, job).
+			Scan(&failedAt, &lastAt); err != nil {
+			t.Fatal(err)
+		}
+		if !failedAt.Equal(pingAt.Add(time.Millisecond)) || !lastAt.Equal(pingAt.Add(2*time.Millisecond)) {
+			t.Errorf("failure at %v, success at %v; the ping before was at %v", failedAt, lastAt, pingAt)
 		}
 		return nil
 	})

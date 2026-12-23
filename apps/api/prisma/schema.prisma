@@ -156,6 +156,9 @@ model heartbeats {
   armed_at          DateTime     @default(now()) @db.Timestamptz(6)
   next_due_at       DateTime?    @db.Timestamptz(6)
   schedule_error    String?
+  failed_ping_at    DateTime?    @db.Timestamptz(6)
+  failed_run_ms     Int?
+  unjudged_at       DateTime?    @db.Timestamptz(6)
   monitors          monitors     @relation(fields: [monitor_id, monitor_type], references: [id, type], onDelete: Cascade, onUpdate: NoAction)
 
   @@index([monitor_id], map: "heartbeats_unpublished_idx", where: raw("(last_ping_at > COALESCE(published_ping_at, '-infinity'::timestamp with time zone))"))
