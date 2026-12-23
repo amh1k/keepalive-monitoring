@@ -82,20 +82,22 @@ export async function requestReset(deps: Deps, email: string): Promise<void> {
 
 /**
  * The link's form was sent: sets the password and ends every session. Linked sign-ins and API tokens stay;
- * the answer and the mail say which.
+ * the answer and the mail say which. The client gets `access`; `email` is for the sign-in limit.
  */
-export async function completeReset(deps: Deps, token: string, password: string): Promise<RemainingAccess> {
+export async function completeReset(deps: Deps, token: string, password: string): Promise<{ access: RemainingAccess; email: string }> {
   const check = verifyLink(deps.config.linkSecret, "reset-password", token);
   if (!check.ok) throw check.reason === "expired" ? linkExpired() : linkInvalid();
   const [userId, tag] = check.subject.split(":");
   if (!userId || !tag || !/^[0-9a-f-]{36}$/.test(userId)) throw linkInvalid();
 
   let access: RemainingAccess;
+  let address: string;
   try {
     const u = (await deps.prisma.$queryRaw<{ email: string | null; password_hash: string | null }[]>`
       SELECT email, password_hash FROM users WHERE id = ${userId}::uuid AND NOT is_guest`)[0];
     if (!u?.email || !u.password_hash) throw linkInvalid();
     const { email, password_hash: oldHash } = u;
+    address = email;
     if (resetTag({ id: userId, passwordHash: oldHash, email }) !== tag) throw linkInvalid();
     const newHash = await bcrypt.hash(password, BCRYPT_COST);
 
@@ -124,5 +126,5 @@ export async function completeReset(deps: Deps, token: string, password: string)
   }
   await revokeSessions(deps, userId);
   await publishOutboxNudge(deps.redis, deps.log);
-  return access;
+  return { access, email: address };
 }

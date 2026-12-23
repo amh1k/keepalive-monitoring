@@ -7,6 +7,7 @@ import { z } from "zod";
 import { confirmAccount, pendingWithPassword, resendFor } from "./confirm.js";
 import { adoptGuest, applyMerge } from "./merge.js";
 import { ACCESS_COOKIE, clearSessionCookies, REFRESH_COOKIE, setSessionCookies } from "./cookies.js";
+import { forgetFailures, guardPassword, rememberBrowser } from "./loginlimit.js";
 import { requireUser } from "./middleware.js";
 import { addOAuthRoutes } from "./oauth/routes.js";
 import { completeReset, requestReset } from "./reset.js";
@@ -52,8 +53,11 @@ export function authRouter(deps: Deps, limit: AuthLimiters): Router {
     let userId: string | undefined;
     if (body.email !== undefined || body.password !== undefined) {
       const { email, password } = loginSchema.parse(body);
-      userId = (await pendingWithPassword(deps, email, password)) ?? undefined;
-      if (!userId) throw new HttpError(401, "INVALID_CREDENTIALS", "Email or password is incorrect");
+      userId = await guardPassword(deps, req, res, email, "give back", async () => {
+        const id = await pendingWithPassword(deps, email, password);
+        if (!id) throw new HttpError(401, "INVALID_CREDENTIALS", "Email or password is incorrect");
+        return id;
+      });
     } else {
       userId = (await current(req))?.sub;
       if (!userId) throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
@@ -64,11 +68,13 @@ export function authRouter(deps: Deps, limit: AuthLimiters): Router {
 
   r.post("/login", limit.auth, async (req, res) => {
     const { email, password } = loginSchema.parse(req.body ?? {});
-    const s = await auth.login(deps, email, password, req.get("user-agent"));
+    const s = await guardPassword(deps, req, res, email, "clear", () =>
+      auth.login(deps, email, password, req.get("user-agent")));
     const userId = auth.verifyAccessToken(deps, s.accessToken)!.sub;
     const guestId = await auth.guestFromCookies(deps, req.cookies);
     if (guestId) await adoptGuest(deps, guestId, userId);
     setSessionCookies(res, deps.config, s.accessToken, s.refreshToken);
+    rememberBrowser(deps, req, res, email);
     res.status(200).json({ user: await auth.me(deps, userId) });
   });
 
@@ -82,7 +88,10 @@ export function authRouter(deps: Deps, limit: AuthLimiters): Router {
 
   r.post("/reset-password", limit.auth, async (req, res) => {
     const { token, password } = resetSchema.parse(req.body ?? {});
-    res.status(200).json(await completeReset(deps, token, password));
+    const { access, email } = await completeReset(deps, token, password);
+    await forgetFailures(deps, email, req.cookies, req.log ?? deps.log);
+    rememberBrowser(deps, req, res, email);
+    res.status(200).json(access);
   });
 
   r.post("/guest", limit.guest, async (req, res) => {

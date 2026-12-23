@@ -259,7 +259,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 | Outgoing webhooks | HMAC-SHA256 signatures so receivers can verify them. The notifier applies the probe's SSRF rules to webhook URLs, on save and at connection time (private, loopback, link-local, metadata and reserved ranges blocked after DNS resolution); HTTPS only, no redirects; Discord and Slack only on their official webhook hosts |
 | CI → AWS | GitHub OIDC, no stored AWS keys. The deploy role `keepalive-deploy` trusts only `repo:amh1k/keepalive-monitoring:environment:production` (a job that uses an environment gets that `sub`, not the ref; the environment is limited to branch `v2`). Least privilege: the `keepalive-probe` functions, their log groups, `iam:PassRole` on the execution role (to Lambda only) and the state bucket. A $1 AWS budget alerts on actual and forecasted cost |
 | Probe secrets | One per region, kept as GitHub secrets. OpenTofu puts each into its Lambda's env, so it is also in the S3 state, which is private, encrypted, versioned and reachable only by the deploy role and the account owner. The VM `.env` holds the same values as `KA_PROBE_SECRETS` |
-| Users | httpOnly SameSite cookies, hashed refresh tokens, rate-limited auth, guest limits. Google and GitHub sign-in use PKCE, a single-use `state` and a cookie that binds the flow to the browser that started it |
+| Users | httpOnly SameSite cookies, hashed refresh tokens, sign-in limits per address and per account (product spec, section 11), guest limits. Google and GitHub sign-in use PKCE, a single-use `state` and a cookie that binds the flow to the browser that started it |
 
 ---
 

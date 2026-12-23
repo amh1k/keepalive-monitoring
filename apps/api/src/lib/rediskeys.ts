@@ -43,6 +43,9 @@ export const resetAddressKey = (tag: string, d: Date) =>
 /** Password reset mails' own share of the day (D78). */
 export const resetEmailDayKey = (d: Date) =>
   `ka:email:reset:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
+/** Failed sign-ins of one account (its key, never the address), or of one known browser for it. */
+export const loginFailuresKey = (account: string, browserId?: string) =>
+  `ka:rl:login:${account}${browserId ? `:${browserId}` : ""}`;
 /** The new host:port pairs a user pointed a monitor at on one UTC day (a set). */
 export const targetDayKey = (userId: string, d: Date) =>
   `ka:rl:target:${userId}:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;

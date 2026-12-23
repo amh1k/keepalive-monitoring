@@ -246,7 +246,8 @@ describeDb("password reset", () => {
     const ok = await reset(first);
     expect(ok.status).toBe(200);
     expect(ok.body).toEqual({ linked: [], apiTokens: 0 });
-    expect(ok.headers["set-cookie"]).toBeUndefined();
+    // No session. The one cookie marks the browser as known to the sign-in limit.
+    expect((ok.headers["set-cookie"] as unknown as string[]).map((c) => c.split("=")[0])).toEqual(["ka_kb"]);
     // Both links carry the same tag, so the other one is dead too.
     for (const token of [first, second]) {
       const again = await reset(token, "another password");
