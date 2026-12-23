@@ -31,10 +31,16 @@ export async function recordPing(deps: Deps, token: string, kind: PingKind): Pro
       RETURNING h.monitor_id`;
     return rows[0]?.monitor_id ?? null;
   }
-  // Whole milliseconds: the stream carries ms, and both must compare equal. 24 days of ms fit int4.
+  // Whole milliseconds: the stream carries ms, and both must compare equal. Each ping is later than the one
+  // before: two with the same time would share a round, and the second would be dropped as a duplicate.
+  // A failure the evaluator hasn't confirmed is kept beside the ping that replaces it. 24 days of ms fit int4.
   const rows = await deps.prisma.$queryRaw<{ monitor_id: string }[]>`
     UPDATE heartbeats h SET
-      last_ping_at  = date_trunc('milliseconds', now()),
+      failed_ping_at = CASE WHEN NOT h.last_ping_ok AND h.last_ping_at > coalesce(h.processed_ping_at, '-infinity')
+                            THEN h.last_ping_at ELSE h.failed_ping_at END,
+      failed_run_ms  = CASE WHEN NOT h.last_ping_ok AND h.last_ping_at > coalesce(h.processed_ping_at, '-infinity')
+                            THEN h.last_run_ms ELSE h.failed_run_ms END,
+      last_ping_at  = greatest(date_trunc('milliseconds', now()), h.last_ping_at + INTERVAL '1 millisecond'),
       last_ping_ok  = ${kind === "ok"}::boolean,
       last_run_ms   = CASE WHEN h.last_start_at > now() - INTERVAL '24 days'
                            THEN (extract(epoch FROM now() - h.last_start_at) * 1000)::int END,

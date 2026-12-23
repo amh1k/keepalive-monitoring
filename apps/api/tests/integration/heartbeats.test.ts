@@ -176,6 +176,65 @@ describeDb("cron job monitors", () => {
     expect((await view(s, id)).heartbeat.lastPingOk).toBe(true);
   });
 
+  it("a failure is kept until the evaluator has confirmed it", async () => {
+    const { id, token } = await cron(await member());
+    const failed = async () => {
+      const r = await row(id);
+      return { at: r.failed_ping_at as Date | null, runMs: r.failed_run_ms as number | null, last: r.last_ping_at as Date };
+    };
+    await ownerDb().query(`UPDATE heartbeats SET last_start_at = now() - interval '90 seconds' WHERE monitor_id = $1`, [id]);
+    await ping(`${token}/fail`);
+    const first = await failed();
+    expect(first.at).toBeNull();
+    await ping(token);
+    const kept = await failed();
+    expect(kept.at).toEqual(first.last);
+    expect(kept.runMs).toBeGreaterThanOrEqual(90_000);
+    await ping(token); // a success replaces a success
+    expect(await failed()).toMatchObject({ at: first.last, runMs: kept.runMs });
+
+    // The newest failure wins.
+    await ping(`${token}/fail`);
+    await ping(`${token}/fail`);
+    const second = (await failed()).last;
+    await ping(token);
+    expect(await failed()).toMatchObject({ at: second, runMs: null });
+
+    // A confirmed one isn't kept.
+    await ping(`${token}/fail`);
+    await ownerDb().query(`UPDATE heartbeats SET published_ping_at = last_ping_at, processed_ping_at = last_ping_at WHERE monitor_id = $1`, [id]);
+    await ping(token);
+    expect((await failed()).at).toEqual(second);
+  });
+
+  it("each ping is later than the one before", async () => {
+    const { id, token } = await cron(await member());
+    // The last ping has a later time than now, as after two pings in one millisecond or a clock that was set back.
+    const { rows } = await ownerDb().query(
+      `UPDATE heartbeats SET last_ping_at = date_trunc('milliseconds', now()) + interval '1 minute', last_ping_ok = false
+       WHERE monitor_id = $1 RETURNING last_ping_at`, [id]);
+    const before = (rows[0].last_ping_at as Date).getTime();
+    await ping(token);
+    const r = await row(id);
+    expect(r.last_ping_at.getTime()).toBe(before + 1);
+    expect(r.failed_ping_at.getTime()).toBe(before);
+    await Promise.all(Array.from({ length: 5 }, () => ping(token)));
+    expect((await row(id)).last_ping_at.getTime()).toBe(before + 6);
+  });
+
+  it("a failure during a pause is not left to publish after resume", async () => {
+    const s = await member();
+    const { id, token } = await cron(s);
+    await s.c.post(url(id, "/pause")).set("Cookie", s.cookie);
+    await ping(`${token}/fail`);
+    await ping(token);
+    expect((await s.c.post(url(id, "/resume")).set("Cookie", s.cookie)).status).toBe(200);
+    const r = await row(id);
+    expect(r.published_ping_at).toEqual(r.last_ping_at);
+    expect(r.failed_ping_at.getTime()).toBeLessThan(r.published_ping_at.getTime());
+    expect(r.processed_ping_at).toEqual(r.last_ping_at);
+  });
+
   it("unknown, malformed and deleted tokens are 404", async () => {
     const s = await member();
     const { id, token } = await cron(s);
