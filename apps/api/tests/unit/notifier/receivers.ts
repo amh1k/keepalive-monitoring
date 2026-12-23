@@ -94,24 +94,15 @@ export function certNotice(over: { name?: string; issuer?: string } = {}): Notic
   return p;
 }
 
-/** A slowdown notice as the evaluator writes it: regressionGolden in services/evaluator notice_test.go is the same JSON. */
-export function slowNotice(over: { name?: string; service?: string; version?: string } = {}): NoticePayload {
-  const { name = "Shop", service = "api", version = "1.4.2" } = over;
-  return {
-    v: 1, event: "REGRESSION",
-    monitor: { id: "7a1d9c3e-2f4b-4e8a-b6c5-0d1e2f3a4b5c", name, host: "example.com" },
-    summary: `Slower since 14:05 UTC: 180 → 420 ms in Frankfurt and Virginia. ${service} ${version} was deployed 1 minute before the first slow check and may be related.`,
-    at: "2026-12-22T14:17:00Z",
-    facts: [
-      { label: "Usual", value: "180 ms" }, { label: "Now", value: "420 ms" }, { label: "Cities", value: "Frankfurt and Virginia" },
-      { label: "Since", value: "22 December 2026 at 14:05 UTC" }, { label: "Deploy", value: `${service} ${version}, 14:05 UTC` },
-    ],
-    data: {
-      changepointAt: "2026-12-22T14:05:00.000Z",
-      cities: [
-        { region: "fra", city: "Frankfurt", beforeMs: 180, afterMs: 420 }, { region: "iad", city: "Virginia", beforeMs: 180, afterMs: 420 },
-      ],
-      deploy: { deployedAt: "2026-12-22T14:05:30.250Z", service, version },
-    },
-  };
+/** The shared slowdown notice, with another monitor name or version. */
+export function slowNotice(over: { name?: string; version?: string } = {}): NoticePayload {
+  const p = fixture("notice_payload_regression.json");
+  if (over.name) p.monitor.name = over.name;
+  if (over.version) {
+    const was = p.data.deploy.version;
+    p.data.deploy.version = over.version;
+    p.summary = p.summary.replace(was, over.version);
+    p.facts[4].value = p.facts[4].value.replace(was, over.version);
+  }
+  return p;
 }

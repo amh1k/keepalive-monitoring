@@ -11,7 +11,7 @@ import ex from "../landing/exhibit.module.css";
 import { cx, useMotion } from "../landing/motion";
 import s from "./BreakIt.module.css";
 import { demoPath, type SeenRounds } from "./demoPath";
-import { CITY, DEPLOY_MODE, observe, PANEL_MODES, type PanelMode } from "./scenarios";
+import { beforeSlowdown, CITY, DEPLOY_MODE, observe, PANEL_MODES, type PanelMode } from "./scenarios";
 import { useSetMode } from "./useDemo";
 
 const REGIONS = ["fra", "iad", "sin"] as const;
@@ -34,7 +34,7 @@ const DEPLOY: Switch = {
   does: "A demo deploy is recorded, and answers take 1.5 s longer.",
   expect: "Expect a line with the version on the charts of Demo target, and slower answers after it. The verdict stays Up.",
 };
-/** With detection running. The evaluator needs 5 normal checks to compare with. */
+/** With detection running and an API that doesn't count the normal checks yet. */
 const DETECTED = " When at least 5 normal checks ran before the deploy, the slowdown is detected after about 5 slow ones.";
 
 /** The demo deploy stands next to the switch it resembles. */
@@ -151,6 +151,8 @@ function Path({ demo }: { demo: DemoState }) {
 }
 
 function Expected({ demo, mode }: { demo: DemoState; mode: PanelMode }) {
+  const { detection, ...rest } = features.deploys ? demo : { ...demo, deploy: null };
+  const seen: DemoState = features.detection && detection ? { ...rest, detection } : rest;
   return (
     <div className={s.expected}>
       <h3 className={s.cap}>
@@ -158,7 +160,7 @@ function Expected({ demo, mode }: { demo: DemoState; mode: PanelMode }) {
         <span>{chosenOf(demo, mode).name}</span>
       </h3>
       <ul className={s.steps} aria-label="Expected">
-        {observe(mode, features.deploys ? demo : { ...demo, deploy: null }, Date.now()).map((st) => (
+        {observe(mode, seen, Date.now()).map((st) => (
           <li key={st.id} data-done={st.done ? "true" : "false"}>
             <span className={s.box} aria-hidden="true" />
             <span>{st.label}</span>
@@ -280,7 +282,8 @@ export function BreakIt({ demo }: { demo: DemoState }) {
         </div>
         <p className={s.expect} id={`${id}-expect`}>
           {chosen.expect}
-          {chosen.deploy && features.detection && DETECTED}
+          {chosen.deploy && features.detection && !demo.detection && DETECTED}
+          {features.detection && beforeSlowdown(demo) && ` ${beforeSlowdown(demo)}`}
           {chosen.deploy && demo.monitors.chaos !== "" && (
             <>
               {" "}

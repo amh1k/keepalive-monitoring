@@ -299,7 +299,7 @@ export type Delivery = {
   at: string;
 };
 
-export type PolicyEvent = "DOWN" | "RECOVERED" | "CERT_EXPIRY";
+export type PolicyEvent = "DOWN" | "RECOVERED" | "CERT_EXPIRY" | "REGRESSION";
 export type Policy = { channelId: string; events: PolicyEvent[] };
 
 /* ---------- M4: the guest demo (apps/api/src/demo/views.ts) ---------- */
@@ -333,6 +333,16 @@ export type DemoState = {
   fastLane: boolean;
   /** The demo deploy that came with the current mode. An older API leaves it out. */
   deploy?: { service: string; version: string; deployedAt: string } | null;
+  /** What is known about finding a slowdown in this demo. An older API leaves it out. */
+  detection?: {
+    /** Normal checks that ran before the demo's first slow one, at most the 5 that are needed. */
+    normalChecks: number;
+    slowSeen: boolean;
+    /** A slowdown was found before the current mode was set. */
+    foundBefore: boolean;
+    /** The one found since then. */
+    slowdown: { detectedAt: string; deploy: { service: string; version: string } | null } | null;
+  };
 };
 
 /* ---------- M5: status pages (apps/api/src/status) ---------- */
@@ -361,6 +371,18 @@ export type Deploy = {
   url: string | null;
   source: string;
   deployedAt: string;
+};
+
+/** A lasting slowdown in one city. Rows with the same `group` are one slowdown. */
+export type Regression = {
+  id: string;
+  group: string;
+  region: string;
+  changepointAt: string;
+  detectedAt: string;
+  beforeMs: number;
+  afterMs: number;
+  deploy: { service: string; version: string; deployedAt: string } | null;
 };
 
 /** A token as the list shows it. The token itself is only in the answer that creates it. */

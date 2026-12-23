@@ -11,6 +11,7 @@ import {
   useDeleteMonitor,
   useLatency,
   useMonitor,
+  useRegressions,
   usePauseMonitor,
   useResumeMonitor,
   useRounds,
@@ -33,6 +34,7 @@ import { RoundAnswer } from "../components/RoundAnswer";
 import { checkMinutes, MAX_ROUNDS, scaleOf } from "../components/rounds";
 import { RoundsTable } from "../components/RoundsTable";
 import { RoundTimeline } from "../components/RoundTimeline";
+import { groupSlowdowns, SlowdownList } from "../components/Slowdowns";
 import { useFit, useRoundTimeline } from "../components/useRoundTimeline";
 import { VerdictAnnouncer } from "../components/VerdictAnnouncer";
 import { usePreviousVerdict, VERDICT, VerdictBadge } from "../components/VerdictBadge";
@@ -122,16 +124,24 @@ function loadState(q: { data: unknown; isError: boolean; refetch(): unknown }, w
   );
 }
 
+/** Everything we check ourselves has a response time to compare with what is usual. */
+const measuresLatency = (m: MonitorDetail) => m.type !== "HEARTBEAT";
+
 /** The rounds of the last hour on one line, the one the marker is on in full, and the newest ones as a table. */
 function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; isMember: boolean }) {
   const [view, setView] = useState<"rounds" | "day">("rounds");
   const checks = useChecks(m.id, minutes);
   const rounds = useRounds(m.id, MAX_ROUNDS);
   const services = m.services ?? [];
-  const pace = features.deploys && services.length > 0 && (!isMember && services.includes(DEMO_SERVICE) ? "demo" : "usual");
+  const often = !isMember && services.includes(DEMO_SERVICE) ? "demo" : "usual";
+  const pace = features.deploys && services.length > 0 && often;
   const deploys = useDeploys(m.id, pace).data;
   const shown = pace ? deploys : undefined;
-  const latency = useLatency(m.id, 24, view === "day", shown !== undefined && shown.length > 0 && pace);
+  const watched = features.detection && measuresLatency(m);
+  const regressions = useRegressions(m.id, watched && often).data;
+  const slowdowns = useMemo(() => (watched && regressions ? groupSlowdowns(regressions) : []), [watched, regressions]);
+  const marked = (shown !== undefined && shown.length > 0) || slowdowns.length > 0;
+  const latency = useLatency(m.id, 24, view === "day", marked && often);
   const city = useCityName();
   const still = useMotion().paused;
   const line = useRef<HTMLDivElement>(null);
@@ -183,7 +193,7 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
           }
         >
           {view === "day" ? (
-            <LatencyChart latency={latency.data ?? []} deploys={shown} />
+            <LatencyChart latency={latency.data ?? []} deploys={shown} slowdowns={slowdowns} checks={watched ? checks.data : undefined} />
           ) : t.view.length === 0 ? (
             <p className={parts.empty}>{empty}</p>
           ) : (
@@ -204,6 +214,7 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
               intervalS={m.intervalS}
             />
           )}
+          {view === "rounds" && t.view[0] && <SlowdownList slowdowns={slowdowns.filter((d) => d.foundAt >= t.view[0]!.t)} />}
         </Panel>
       </div>
 
@@ -227,7 +238,7 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
             top={scaleOf(t.view).top}
           />
         </Panel>
-        {isMember && <PolicyPicker monitorId={m.id} monitorName={m.name} certificate={m.type !== "TCP"} />}
+        {isMember && <PolicyPicker monitorId={m.id} monitorName={m.name} certificate={m.type !== "TCP"} latencyCities={measuresLatency(m) ? m.regions.length : 0} />}
       </div>
 
       <Panel

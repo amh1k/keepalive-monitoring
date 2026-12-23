@@ -113,6 +113,11 @@ describe("merge", () => {
     expect(out[0]!.totalMs).toBe(150);
   });
 
+  it("a live result keeps the cold start that a read found", () => {
+    const read = { ...point("fra", T), isColdStart: true };
+    expect(mergeChecks([read], [{ ...point("fra", T), isAnomaly: true }], 60 * 60_000, T + 1000)).toEqual([read]);
+  });
+
   it("verdictName and checkFromLive", () => {
     expect(verdictName(Verdict.DEGRADED)).toBe("DEGRADED");
     expect(verdictName(Verdict.UNSPECIFIED)).toBe("UNKNOWN");

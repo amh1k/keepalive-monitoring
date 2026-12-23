@@ -419,6 +419,40 @@ describeDb("demo", () => {
     expect(listed.body.deploys).toHaveLength(1);
   });
 
+  it("says how many normal checks ran, and which slowdown was found since the click", async () => {
+    const { g, sid } = await guestWithDemo();
+    const chaos = (await demoMonitors(g.id)).find((m) => m.target.includes("/t/"))!;
+    await ownerDb().query("UPDATE chaos_sessions SET created_at = now() - interval '1 hour' WHERE id = $1", [sid]);
+    const check = (region: string, minutesAgo: number, ms: number, late = false) =>
+      ownerDb().query(
+        `INSERT INTO check_results (scheduled_at, monitor_id, region, source, probe_id, started_at, received_at, ok, total_ms, late)
+         SELECT at, $1, $2, 'PROBE', 'p', at, at, true, $4, $5 FROM (SELECT now() - make_interval(mins => $3::int) AS at) t`,
+        [chaos.id, region, minutesAgo, ms, late]);
+    const detection = async () => (await g.c.get("/api/v2/demo").set("Cookie", g.cookie)).body.demo.detection;
+    const none = { normalChecks: 0, slowSeen: false, foundBefore: false, slowdown: null };
+    expect(await detection()).toEqual(none);
+    for (const m of [50, 49, 48]) for (const r of ["fra", "iad"]) await check(r, m, 90);
+    await check("iad", 47, 90, true); // late: the evaluator doesn't learn from it
+    expect(await detection()).toEqual({ ...none, normalChecks: 3 });
+    for (const m of [46, 45, 44]) for (const r of ["fra", "iad"]) await check(r, m, 90);
+    for (const r of ["fra", "iad"]) await check(r, 43, 1590);
+    expect(await detection()).toEqual({ ...none, normalChecks: 5, slowSeen: true });
+
+    const click1 = (await deployClick(g)).body.demo;
+    const [{ id: deploy }] = (await ownerDb().query("SELECT id FROM deploys WHERE user_id = $1", [g.id])).rows;
+    const found = (region: string, at: Date) =>
+      ownerDb().query(
+        `INSERT INTO regressions (monitor_id, user_id, region, changepoint_at, detected_at, before_ms, after_ms, deploy_id)
+         VALUES ($1, $2, $3, $4, $5, 90, 1590, $6)`, [chaos.id, g.id, region, new Date(at.getTime() - 60_000), at, deploy]);
+    const at = new Date(Date.parse(click1.modeSince) + 1);
+    await found("fra", at);
+    expect(await detection()).toMatchObject({
+      foundBefore: false, slowdown: { detectedAt: at.toISOString(), deploy: { service: "demo-shop", version: "1.1.0" } },
+    });
+    await redis.del(chaosGapKey(sid));
+    expect((await click(g, "healthy")).body.demo.detection).toMatchObject({ foundBefore: true, slowdown: null });
+  });
+
   it("a mode that could not be recorded leaves no deploy", async () => {
     const { g, sid } = await guestWithDemo();
     // The deploy is already inserted when the transaction fails.

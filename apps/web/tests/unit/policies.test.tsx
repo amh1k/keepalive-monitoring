@@ -4,7 +4,7 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { features } from "../../src/features";
 import { FakeEventSource } from "../fakeEventSource";
-import { channel, CID, CID2, detail, isoAt, MID, regions, summary, T } from "../fixtures";
+import { channel, CID, CID2, cronDetail, detail, isoAt, MID, regions, summary, T } from "../fixtures";
 import { renderApp } from "../render";
 import { apiError, guest, member, server, url } from "../server";
 
@@ -65,10 +65,13 @@ describe("policies", () => {
     await waitFor(() => expect(puts).toEqual([{ policies: [{ channelId: CID2, events: ["DOWN", "CERT_EXPIRY"] }] }]));
   });
 
-  it("a new policy starts with every event on", async () => {
+  it("a new policy starts with every event on but the slowdown", async () => {
     const { row, click, save } = await open([]);
     await click(CID, "When it goes down");
-    for (const box of row(CID).getAllByRole("checkbox")) expect(box).toBeChecked();
+    for (const box of row(CID).getAllByRole("checkbox")) {
+      if (box === row(CID).getByRole("checkbox", { name: "Slower than usual" })) expect(box).not.toBeChecked();
+      else expect(box).toBeChecked();
+    }
     await click(CID, "When it is back");
     await save();
     await waitFor(() => expect(puts).toEqual([{ policies: [{ channelId: CID, events: ["DOWN", "CERT_EXPIRY"] }] }]));
@@ -86,6 +89,42 @@ describe("policies", () => {
     await click(CID2, "When it goes down");
     await save();
     await waitFor(() => expect(puts[1]).toEqual({ policies: [] }));
+  });
+
+  it("the slowdown switch is off by default", async () => {
+    const { row, click, save } = await open(["DOWN"]);
+    await waitFor(() => expect(row(CID2).getByRole("checkbox", { name: "When it goes down" })).toBeChecked());
+    expect(row(CID2).getByRole("checkbox", { name: "Slower than usual" })).not.toBeChecked();
+    expect(screen.getByText(/at most once in 6 hours, when two cities agree\. Nothing is sent in the first two days/)).toBeInTheDocument();
+    await click(CID2, "Slower than usual");
+    await save();
+    await waitFor(() => expect(puts).toEqual([{ policies: [{ channelId: CID2, events: ["DOWN", "REGRESSION"] }] }]));
+    // Asking for it on a channel without a policy turns it on too.
+    await click(CID, "Slower than usual");
+    expect(row(CID).getByRole("checkbox", { name: "Slower than usual" })).toBeChecked();
+  });
+
+  it("a hidden slowdown setting survives a change", async () => {
+    vi.spyOn(features, "detection", "get").mockReturnValue(false);
+    const { row, click, save } = await open(["DOWN", "RECOVERED", "REGRESSION"]);
+    await waitFor(() => expect(row(CID2).getByRole("checkbox", { name: "When it is back" })).toBeChecked());
+    expect(screen.queryByText(/Slower than usual/)).toBeNull();
+    await click(CID2, "When it is back");
+    await save();
+    await waitFor(() => expect(puts).toEqual([{ policies: [{ channelId: CID2, events: ["DOWN", "REGRESSION"] }] }]));
+  });
+
+  it("the slowdown switch says that one city is not enough, and isn't there for a cron job", async () => {
+    stub(member);
+    let monitor = detail({ regions: ["fra"] });
+    server.use(http.get(url(`/api/v2/monitors/${MID}`), () => HttpResponse.json({ monitor })));
+    const { unmount } = renderApp(`/app/monitors/${MID}`);
+    expect(await screen.findByText(/not sent while one city checks this monitor/)).toBeInTheDocument();
+    unmount();
+    monitor = cronDetail();
+    renderApp(`/app/monitors/${MID}`);
+    await screen.findByTestId(`policy-${CID}`);
+    expect(screen.queryByText(/Slower than usual/)).toBeNull();
   });
 
   it("policy picker saves the set", async () => {

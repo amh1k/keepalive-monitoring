@@ -1,0 +1,36 @@
+/* A slowdown on the latency chart: a hatched band until it was found, then a line at the new level. */
+.quiet {
+  pointer-events: none;
+}
+
+.band {
+  height: 100%;
+  background: var(--hatch);
+  opacity: 0.4;
+}
+
+.slow {
+  fill: var(--alert);
+  stroke: var(--panel);
+  stroke-width: 1.5;
+}
+
+.cold {
+  fill: var(--panel);
+  stroke: var(--text);
+  stroke-width: 1.5;
+}
+
+/* The outline keeps a label readable where a line runs behind it. */
+.label {
+  fill: var(--text);
+  stroke: var(--panel);
+  stroke-width: 4px;
+  paint-order: stroke;
+  font: 12px var(--mono);
+}
+
+/* The note under the alert switches, below a line of rows. */
+.below {
+  margin-top: 12px;
+}

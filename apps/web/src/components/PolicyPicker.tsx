@@ -8,9 +8,12 @@ import { cx } from "../landing/motion";
 import s from "./app.module.css";
 import styles from "./components.module.css";
 import { Loading, LoadError } from "./LoadState";
+import slow from "./Slowdowns.module.css";
 
-const EVENTS: PolicyEvent[] = ["DOWN", "RECOVERED", "CERT_EXPIRY"];
-const WHEN: Record<PolicyEvent, string> = { DOWN: "When it goes down", RECOVERED: "When it is back", CERT_EXPIRY: "Certificate expiring" };
+const EVENTS: PolicyEvent[] = ["DOWN", "RECOVERED", "CERT_EXPIRY", "REGRESSION"];
+const WHEN: Record<PolicyEvent, string> = {
+  DOWN: "When it goes down", RECOVERED: "When it is back", CERT_EXPIRY: "Certificate expiring", REGRESSION: "Slower than usual",
+};
 const WHEN_CRON: Record<PolicyEvent, string> = { ...WHEN, DOWN: "When a run is missed or fails", RECOVERED: "When it succeeds again" };
 const TYPE: Record<string, string> = { WEBHOOK: "Webhook", DISCORD: "Discord", SLACK: "Slack", EMAIL: "Email" };
 
@@ -20,17 +23,20 @@ type Props = {
   cron?: boolean;
   /** False when no check of this monitor ever sees a certificate. */
   certificate?: boolean;
+  /** How many cities measure its response time; 0 when none does. */
+  latencyCities?: number;
 };
 
 /** The monitor page's "Alerts" section: one row per channel, a switch per event, saved as one set. */
-export function PolicyPicker({ monitorId, monitorName, cron = false, certificate = !cron }: Props) {
+export function PolicyPicker({ monitorId, monitorName, cron = false, certificate = !cron, latencyCities = 0 }: Props) {
   const channels = useChannels();
   const policies = usePolicies(monitorId);
   const save = useSavePolicies(monitorId);
   const [picked, setPicked] = useState<Record<string, PolicyEvent[]>>({});
   const [saved, setSaved] = useState(false);
 
-  const shown = EVENTS.filter((e) => e !== "CERT_EXPIRY" || (features.certificates && certificate));
+  const slowdown = features.detection && latencyCities > 0;
+  const shown = EVENTS.filter((e) => (e === "CERT_EXPIRY" ? features.certificates && certificate : e !== "REGRESSION" || slowdown));
   const list = useMemo(() => (channels.data ?? []).filter((c) => !c.isDemoFeed), [channels.data]);
 
   useEffect(() => {
@@ -40,8 +46,8 @@ export function PolicyPicker({ monitorId, monitorName, cron = false, certificate
   const toggle = (channelId: string, ev: PolicyEvent) => {
     setSaved(false);
     setPicked((cur) => {
-      // The first tick on a channel without a policy turns everything on.
-      if (!cur[channelId] && features.certificates) return { ...cur, [channelId]: shown };
+      // The first tick on a channel without a policy turns everything on. Slowdowns are only sent when asked for.
+      if (!cur[channelId] && features.certificates) return { ...cur, [channelId]: shown.filter((e) => e !== "REGRESSION" || e === ev) };
       const has = cur[channelId] ?? [];
       const next = has.includes(ev) ? has.filter((e) => e !== ev) : [...has, ev];
       // A hidden event is kept, but it can't be all that is left: nobody could see or remove it.
@@ -100,6 +106,13 @@ export function PolicyPicker({ monitorId, monitorName, cron = false, certificate
             </div>
           </div>
         ))}
+      {ready && list.length > 0 && slowdown && (
+        <p className={cx(styles.note, slow.below)}>
+          {latencyCities > 1
+            ? "Slower than usual is sent at most once in 6 hours, when two cities agree. Nothing is sent in the first two days, and slowdowns under about 1.5 times are often missed."
+            : "Slower than usual is not sent while one city checks this monitor, because two cities have to agree."}
+        </p>
+      )}
       {ready && list.length > 0 && (
         <div className={styles.foot}>
           <button type="button" className={cx(s.btn, s.primary, s.sm)} disabled={save.isPending} onClick={onSave}>

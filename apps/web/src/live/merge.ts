@@ -136,7 +136,9 @@ export function mergeChecks(old: CheckPoint[], add: CheckPoint[], windowMs: numb
   const byKey = new Map<string, CheckPoint>();
   for (const c of [...old, ...add]) {
     if (timeOf(c.scheduledAt) <= cutoff) continue;
-    byKey.set(`${c.region}|${timeOf(c.scheduledAt)}`, c);
+    const key = `${c.region}|${timeOf(c.scheduledAt)}`;
+    // A live result doesn't say that it was a cold start: only a read does.
+    byKey.set(key, byKey.get(key)?.isColdStart ? { ...c, isColdStart: true, isAnomaly: false } : c);
   }
   return [...byKey.values()].sort(
     (a, b) => timeOf(a.scheduledAt) - timeOf(b.scheduledAt) || a.region.localeCompare(b.region),

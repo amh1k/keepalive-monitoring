@@ -22,6 +22,12 @@ func TestNoticeGolden(t *testing.T) {
 	c := Cert{NotAfter: time.Date(2027, 1, 5, 10, 12, 0, 0, time.UTC), Issuer: "R11"}
 	cfg := MonitorConfig{Name: "Shop", Target: "https://example.com:8443/x?token=s"}
 	n := certNotice("7a1d9c3e-2f4b-4e8a-b6c5-0d1e2f3a4b5c", cfg, c, 14, time.Date(2026, 12, 22, 10, 13, 0, 0, time.UTC))
+	matchFixture(t, n, "notice_payload_cert.json")
+}
+
+// matchFixture compares the stored form of a notice with a shared file, byte for byte.
+func matchFixture(t *testing.T, n Notice, file string) {
+	t.Helper()
 	b, err := noticeJSON(n)
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +37,7 @@ func TestNoticeGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	got.WriteByte('\n')
-	want, err := os.ReadFile(fixtureDir + "notice_payload_cert.json")
+	want, err := os.ReadFile(fixtureDir + file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,30 +77,13 @@ func slowNotice(rows ...slowdown) Notice {
 	return regressionNotice(rows[0], cities, time.UnixMilli(since), slowNow)
 }
 
-// The same JSON is slowNotice in apps/api/tests/unit/notifier/receivers.ts.
-const regressionGolden = `{"v":1,"event":"REGRESSION",` +
-	`"monitor":{"id":"7a1d9c3e-2f4b-4e8a-b6c5-0d1e2f3a4b5c","name":"Shop","host":"example.com"},` +
-	`"summary":"Slower since 14:05 UTC: 180 → 420 ms in Frankfurt and Virginia. api 1.4.2 was deployed 1 minute before the first slow check and may be related.",` +
-	`"at":"2026-12-22T14:17:00Z",` +
-	`"facts":[{"label":"Usual","value":"180 ms"},{"label":"Now","value":"420 ms"},{"label":"Cities","value":"Frankfurt and Virginia"},` +
-	`{"label":"Since","value":"22 December 2026 at 14:05 UTC"},{"label":"Deploy","value":"api 1.4.2, 14:05 UTC"}],` +
-	`"data":{"changepointAt":"2026-12-22T14:05:00.000Z",` +
-	`"cities":[{"region":"fra","city":"Frankfurt","beforeMs":180,"afterMs":420},{"region":"iad","city":"Virginia","beforeMs":180,"afterMs":420}],` +
-	`"deploy":{"deployedAt":"2026-12-22T14:05:30.250Z","service":"api","version":"1.4.2"}}}`
-
 func TestRegressionNoticeGolden(t *testing.T) {
 	a, b := slowRow("iad", slowSince.Add(time.Minute), 180, 420), slowRow("fra", slowSince, 180, 420)
 	for _, r := range []*slowdown{&a, &b} {
 		r.Deploy = &Deploy{ID: "never in the message", Service: "api", Version: "1.4.2", At: slowSince.Add(30*time.Second + 250*time.Millisecond)}
 		r.FirstSlow = slowSince.Add(time.Minute)
 	}
-	got, err := noticeJSON(slowNotice(a, b))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != regressionGolden {
-		t.Errorf("got  %s\nwant %s", got, regressionGolden)
-	}
+	matchFixture(t, slowNotice(a, b), "notice_payload_regression.json")
 }
 
 func TestRegressionNoticeText(t *testing.T) {

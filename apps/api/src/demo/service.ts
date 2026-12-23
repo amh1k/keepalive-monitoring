@@ -5,13 +5,25 @@ import { HttpError } from "../lib/errors.js";
 import { chaosGapKey, chaosHourKey, chaosKey, demoIpKey, fastLaneKey } from "../lib/rediskeys.js";
 import { AAD_CHANNEL_CONFIG, encrypt } from "../lib/secrets.js";
 import { publishMonitorEvent } from "../monitors/events.js";
-import { CHAOS_TTL_S, CLICK_GAP_MS, CLICKS_PER_HOUR, DEMO_SERVICE, followUpsFor, type PanelMode, SESSION_TTL_H } from "./modes.js";
+import { CHAOS_TTL_S, CLICK_GAP_MS, CLICKS_PER_HOUR, DEMO_SERVICE, followUpsFor, normalChecks, type PanelMode, SESSION_TTL_H } from "./modes.js";
 import type { DemoRegionCell, DemoState } from "./views.js";
 
 type User = { id: string; isGuest: boolean };
 
 /** `deploy` is the demo deploy that came with the current mode, null when the mode was set without one. */
-export type DemoStateWithDeploy = DemoState & { deploy: { service: string; version: string; deployedAt: string } | null };
+export type DemoStateWithDeploy = DemoState & {
+  deploy: { service: string; version: string; deployedAt: string } | null;
+  detection: {
+    /** Normal checks that ran before the demo's first slow one, at most the 5 that are needed. */
+    normalChecks: number;
+    /** A slow check ran, whatever the mode is now. */
+    slowSeen: boolean;
+    /** A slowdown was found before the current mode was set. The slow answers are then what the next check is compared with. */
+    foundBefore: boolean;
+    /** The slowdown found since the current mode was set, with the deploy it names. */
+    slowdown: { detectedAt: string; deploy: { service: string; version: string } | null } | null;
+  };
+};
 
 /** Serialises demo creation, so the session cap holds under parallel sign-ins. */
 const DEMO_LOCK = 7201010;
@@ -228,7 +240,7 @@ export async function getDemo(deps: Deps, userId: string, ip?: string): Promise<
   const since = truth?.at ?? new Date();
   const chaosId = monitors.chaos || "00000000-0000-0000-0000-000000000000";
 
-  const [rounds, checks, incidents, feed] = await Promise.all([
+  const [rounds, checks, incidents, feed, first, found] = await Promise.all([
     deps.prisma.$queryRaw<{ scheduled_at: Date; verdict: string | null }[]>`
       SELECT scheduled_at, verdict::text AS verdict FROM rounds
       WHERE monitor_id = ${chaosId}::uuid AND scheduled_at >= ${since}::timestamptz - interval '60 seconds'
@@ -246,7 +258,21 @@ export async function getDemo(deps: Deps, userId: string, ip?: string): Promise<
       FROM outbox o JOIN notification_channels c ON c.id = o.channel_id
       WHERE o.user_id = ${userId}::uuid AND c.is_demo_feed AND o.event_type IN ('DOWN', 'RECOVERED')
       ORDER BY o.created_at DESC, o.id DESC LIMIT 20`,
+    // The checks the evaluator learns from, with the same conditions as its detection.go. The first 30 settle the question.
+    deps.prisma.$queryRaw<{ region: string; total_ms: number }[]>`
+      SELECT c.region, c.total_ms FROM check_results c
+      WHERE c.monitor_id = ${chaosId}::uuid
+        AND c.scheduled_at >= (SELECT created_at FROM chaos_sessions WHERE id = ${s.id}::uuid)
+        AND c.source = 'PROBE' AND c.ok AND NOT c.late AND NOT c.probe_unhealthy AND NOT c.is_cold_start AND c.total_ms IS NOT NULL
+      ORDER BY c.scheduled_at, c.region LIMIT 30`,
+    deps.prisma.$queryRaw<{ detected_at: Date; service: string | null; version: string | null }[]>`
+      SELECT r.detected_at, d.service, d.version FROM regressions r
+      LEFT JOIN deploys d ON d.id = r.deploy_id AND d.user_id = r.user_id
+      WHERE r.monitor_id = ${chaosId}::uuid AND r.user_id = ${userId}::uuid
+      ORDER BY r.detected_at`,
   ]);
+  const { normal, slowSeen } = normalChecks(first);
+  const now = found.find((r) => r.detected_at >= since);
   const cells = new Map<number, Record<string, DemoRegionCell>>();
   for (const c of checks) {
     const k = c.scheduled_at.getTime();
@@ -274,6 +300,14 @@ export async function getDemo(deps: Deps, userId: string, ip?: string): Promise<
       deliveredAt: f.delivered_at?.toISOString() ?? null, summary: f.summary ?? "",
     })),
     deploy: truth?.service && truth.version ? { service: truth.service, version: truth.version, deployedAt: since.toISOString() } : null,
+    detection: {
+      normalChecks: normal,
+      slowSeen,
+      foundBefore: found.some((r) => r.detected_at < since),
+      slowdown: now
+        ? { detectedAt: now.detected_at.toISOString(), deploy: now.service && now.version ? { service: now.service, version: now.version } : null }
+        : null,
+    },
     ...(await limitsAndBudget(deps, s.id, new Date())),
   };
 }

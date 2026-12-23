@@ -20,6 +20,7 @@ export const defaults = [
   http.get(url("/api/v2/demo"), () => apiError(404, "NOT_FOUND")),
   http.get(url("/api/v2/tokens"), () => HttpResponse.json({ tokens: [] })),
   http.get(url("/api/v2/deploys"), () => HttpResponse.json({ deploys: [] })),
+  http.get(url("/api/v2/monitors/:id/regressions"), () => HttpResponse.json({ regressions: [] })),
   http.get(url("/api/v2/auth/providers"), () => HttpResponse.json({ providers: [] })),
 ];
 

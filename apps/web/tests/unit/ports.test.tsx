@@ -337,7 +337,7 @@ describe("a port or certificate monitor's page", () => {
   it("the certificate event and line exist for TLS, not for TCP", async () => {
     const { unmount } = await openPage("Orders db");
     let row = within(await screen.findByTestId(`policy-${CID}`));
-    expect(row.getAllByRole("checkbox").map((c) => c.closest("label")!.textContent)).toEqual(["When it goes down", "When it is back"]);
+    expect(row.getAllByRole("checkbox").map((c) => c.closest("label")!.textContent)).toEqual(["When it goes down", "When it is back", "Slower than usual"]);
     let saved: unknown;
     server.use(
       http.put(url(`/api/v2/monitors/${MID}/policies`), async ({ request }) => {

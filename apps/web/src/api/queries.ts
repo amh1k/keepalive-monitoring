@@ -32,6 +32,7 @@ import type {
   MonitorDetail,
   MonitorSummary,
   Region,
+  Regression,
   RoundRow,
   StatusPage,
   StatusPageMonitor,
@@ -52,6 +53,7 @@ export const keys = {
   rounds: (id: string) => ["monitors", id, "rounds"] as const,
   latency: (id: string) => ["monitors", id, "latency"] as const,
   deploys: (id: string) => ["monitors", id, "deploys"] as const,
+  regressions: (id: string) => ["monitors", id, "regressions"] as const,
   tokens: ["tokens"] as const,
   /** Every incident query starts with this, so one invalidation reaches lists, counts and pages. */
   incidentsAll: ["incidents"] as const,
@@ -72,7 +74,7 @@ const SAFETY_NET = {
   refetchOnWindowFocus: true,
 } as const;
 
-/** How often a page with deploys reads again: every 10 s in the demo, where a click should show soon, else as everything. */
+/** How often a page with deploys or slowdowns reads again: every 10 s in the demo, where a click should show soon, else as everything. */
 export type DeployPace = false | "demo" | "usual";
 const paced = (pace: "demo" | "usual") => ({ ...SAFETY_NET, ...(pace === "demo" && { refetchInterval: 10_000 }) });
 
@@ -508,6 +510,16 @@ export function useDeploys(id: string, pace: DeployPace): UseQueryResult<Deploy[
   return useQuery({
     queryKey: keys.deploys(id),
     queryFn: async () => (await api<{ deploys: Deploy[] }>(`/api/v2/deploys?hours=24&monitorId=${encodeURIComponent(id)}`)).deploys,
+    enabled: pace !== false,
+    ...(pace && paced(pace)),
+  });
+}
+
+/** The last day's slowdowns, newest first: a row per city. */
+export function useRegressions(id: string, pace: DeployPace): UseQueryResult<Regression[]> {
+  return useQuery({
+    queryKey: keys.regressions(id),
+    queryFn: async () => (await api<{ regressions: Regression[] }>(`${base(id)}/regressions?hours=24`)).regressions,
     enabled: pace !== false,
     ...(pace && paced(pace)),
   });
