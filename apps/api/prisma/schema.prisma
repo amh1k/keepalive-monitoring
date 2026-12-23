@@ -27,19 +27,19 @@ model accuracy_measurements {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model alert_deliveries {
-  id                    BigInt                @id @default(autoincrement())
-  outbox_id             String?               @db.Uuid
-  idempotency_key       String                @unique(map: "alert_deliveries_one_success", where: raw("delivered"))
-  user_id               String                @db.Uuid
-  channel_id            String?               @db.Uuid
-  attempt               Int                   @db.SmallInt
+  id                    BigInt                 @id @default(autoincrement())
+  outbox_id             String?                @db.Uuid
+  idempotency_key       String                 @unique(map: "alert_deliveries_one_success", where: raw("delivered"))
+  user_id               String                 @db.Uuid
+  channel_id            String?                @db.Uuid
+  attempt               Int                    @db.SmallInt
   delivered             Boolean
-  http_status           Int?                  @db.SmallInt
+  http_status           Int?                   @db.SmallInt
   latency_ms            Int?
   error                 String?
-  at                    DateTime              @default(now()) @db.Timestamptz(6)
+  at                    DateTime               @default(now()) @db.Timestamptz(6)
   notification_channels notification_channels? @relation(fields: [channel_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
-  users                 users                 @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users                 users                  @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@index([at])
   @@index([channel_id, at(sort: Desc)], map: "alert_deliveries_channel_idx")
@@ -207,7 +207,7 @@ model incidents {
   incident_events     incident_events[]
   users               users?            @relation(fields: [acknowledged_by], references: [id], onUpdate: NoAction)
   incident_groups     incident_groups?  @relation(fields: [group_id, user_id], references: [id, user_id], onDelete: SetNull, onUpdate: NoAction)
-  monitors            monitors          @relation(fields: [monitor_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+  monitors            monitors          @relation(fields: [monitor_id, user_id], references: [id, user_id], onDelete: Cascade)
   deploys             deploys?          @relation(fields: [suspected_deploy_id, user_id], references: [id, user_id], onDelete: SetNull, onUpdate: NoAction)
   outbox              outbox[]
 
@@ -334,23 +334,24 @@ model notification_policies {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model outbox {
-  id                    String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  idempotency_key       String                @unique
-  user_id               String                @db.Uuid
-  channel_id            String?               @db.Uuid
-  incident_id           String?               @db.Uuid
+  id                    String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  idempotency_key       String                 @unique
+  user_id               String                 @db.Uuid
+  channel_id            String?                @db.Uuid
+  incident_id           String?                @db.Uuid
   event_type            notify_event
   payload               Json
   traceparent           String?
-  status                outbox_status         @default(PENDING)
-  attempts              Int                   @default(0) @db.SmallInt
-  next_attempt_at       DateTime              @default(now()) @db.Timestamptz(6)
+  status                outbox_status          @default(PENDING)
+  attempts              Int                    @default(0) @db.SmallInt
+  next_attempt_at       DateTime               @default(now()) @db.Timestamptz(6)
   claimed_by            String?
   last_error            String?
-  created_at            DateTime              @default(now()) @db.Timestamptz(6)
-  delivered_at          DateTime?             @db.Timestamptz(6)
+  created_at            DateTime               @default(now()) @db.Timestamptz(6)
+  delivered_at          DateTime?              @db.Timestamptz(6)
   notification_channels notification_channels? @relation(fields: [channel_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
-  incidents             incidents?            @relation(fields: [incident_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+  incidents             incidents?             @relation(fields: [incident_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+  users                 users                  @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
 
   @@index([delivered_at], map: "outbox_delivered_idx", where: raw("(status = 'DELIVERED'::outbox_status)"))
   @@index([next_attempt_at], map: "outbox_due_idx", where: raw("(status = ANY (ARRAY['PENDING'::outbox_status, 'SENDING'::outbox_status]))"))
@@ -411,7 +412,7 @@ model regressions {
   after_ms       Int
   deploy_id      String?  @db.Uuid
   deploys        deploys? @relation(fields: [deploy_id, user_id], references: [id, user_id], onDelete: SetNull, onUpdate: NoAction)
-  monitors       monitors @relation(fields: [monitor_id, user_id], references: [id, user_id], onDelete: Cascade, onUpdate: NoAction)
+  monitors       monitors @relation(fields: [monitor_id, user_id], references: [id, user_id], onDelete: Cascade)
 
   @@unique([monitor_id, region, changepoint_at], map: "regressions_key")
   @@index([detected_at], map: "regressions_detected_idx")
@@ -508,11 +509,11 @@ model users {
   email                 String?
   email_verified_at     DateTime?               @db.Timestamptz(6)
   password_hash         String?
-  pending_email         String?
   is_guest              Boolean                 @default(false)
   guest_expires_at      DateTime?               @db.Timestamptz(6)
   created_at            DateTime                @default(now()) @db.Timestamptz(6)
   updated_at            DateTime                @default(now()) @db.Timestamptz(6)
+  pending_email         String?
   alert_deliveries      alert_deliveries[]
   api_tokens            api_tokens[]
   chaos_sessions        chaos_sessions[]
@@ -522,6 +523,7 @@ model users {
   incidents             incidents[]
   monitors              monitors[]
   notification_channels notification_channels[]
+  outbox                outbox[]
   refresh_tokens        refresh_tokens[]
   status_pages          status_pages[]
   user_identities       user_identities[]
@@ -623,3 +625,5 @@ enum verdict {
   DOWN
   UNKNOWN
 }
+
+
