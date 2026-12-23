@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import bcrypt from "bcrypt";
 import { publishOutboxNudge } from "../alerts/nudge.js";
 import type { Deps } from "../app.js";
-import { type AccountMail, accountMailPayload } from "../lib/accountmail.js";
+import { type AccountMail, accountMailPayload, type RemainingAccess } from "../lib/accountmail.js";
 import { HttpError, isDbConnectionError, someErrorInChain } from "../lib/errors.js";
 import { addressTag, RESET_LINK_TTL_S, signLink, verifyLink } from "../lib/links.js";
 import { resetAddressKey } from "../lib/rediskeys.js";
@@ -80,13 +80,17 @@ export async function requestReset(deps: Deps, email: string): Promise<void> {
   await publishOutboxNudge(deps.redis, deps.log);
 }
 
-/** The link's form was sent: sets the password and ends every session. */
-export async function completeReset(deps: Deps, token: string, password: string): Promise<void> {
+/**
+ * The link's form was sent: sets the password and ends every session. Linked sign-ins and API tokens stay;
+ * the answer and the mail say which.
+ */
+export async function completeReset(deps: Deps, token: string, password: string): Promise<RemainingAccess> {
   const check = verifyLink(deps.config.linkSecret, "reset-password", token);
   if (!check.ok) throw check.reason === "expired" ? linkExpired() : linkInvalid();
   const [userId, tag] = check.subject.split(":");
   if (!userId || !tag || !/^[0-9a-f-]{36}$/.test(userId)) throw linkInvalid();
 
+  let access: RemainingAccess;
   try {
     const u = (await deps.prisma.$queryRaw<{ email: string | null; password_hash: string | null }[]>`
       SELECT email, password_hash FROM users WHERE id = ${userId}::uuid AND NOT is_guest`)[0];
@@ -95,7 +99,7 @@ export async function completeReset(deps: Deps, token: string, password: string)
     if (resetTag({ id: userId, passwordHash: oldHash, email }) !== tag) throw linkInvalid();
     const newHash = await bcrypt.hash(password, BCRYPT_COST);
 
-    await deps.prisma.$transaction(async (tx) => {
+    access = await deps.prisma.$transaction(async (tx) => {
       // The old hash and email in the WHERE make the link single use, also for two requests at once.
       // users before refresh_tokens, as in refresh() and login().
       const n = await tx.$executeRaw`
@@ -104,11 +108,21 @@ export async function completeReset(deps: Deps, token: string, password: string)
       if (n !== 1) throw linkInvalid();
       await tx.$executeRaw`
         UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = ${userId}::uuid AND revoked_at IS NULL`;
-      await tx.outbox.create({ data: mailRow(deps, userId, email, { kind: "password_changed" }) });
+      // Read under the lock on the users row, which linking a provider and making a token take too.
+      const ids = await tx.$queryRaw<{ provider: "github" | "google" }[]>`
+        SELECT provider FROM user_identities WHERE user_id = ${userId}::uuid ORDER BY provider`;
+      const left: RemainingAccess = {
+        linked: ids.map((i) => i.provider),
+        apiTokens: await tx.api_tokens.count({ where: { user_id: userId, revoked_at: null } }),
+      };
+      const settings = `${deps.config.webUrl}/app/settings`;
+      await tx.outbox.create({ data: mailRow(deps, userId, email, { kind: "password_changed", access: left, settings }) });
+      return left;
     });
   } catch (e) {
     throw withoutValues(e);
   }
   await revokeSessions(deps, userId);
   await publishOutboxNudge(deps.redis, deps.log);
+  return access;
 }

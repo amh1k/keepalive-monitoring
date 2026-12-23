@@ -6,10 +6,12 @@ import { Link, useParams } from "react-router";
 import type { z } from "zod";
 import { api, ApiError } from "../api/client";
 import { keys } from "../api/queries";
+import type { Provider } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import { credentialsSchema } from "../auth/credentials";
 import f from "../auth/Form.module.css";
 import { formMessage } from "../auth/messages";
+import { PROVIDER_NAME } from "../auth/oauth";
 import s from "../components/app.module.css";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
@@ -23,7 +25,20 @@ const FAILED = {
   LINK_INVALID: "This link isn't valid any more. It may have been used already.",
 };
 
-type Result = { kind: "done" } | { kind: "link"; text: string } | { kind: "error"; text: string };
+/** What the reset left in place. An older API answers 204, without it. */
+type Access = { linked: Provider[]; apiTokens: number };
+
+type Result = { kind: "done"; still: string } | { kind: "link"; text: string } | { kind: "error"; text: string };
+
+/** What still gives access, in sentences; empty when nothing does. */
+function stillWorks(access: Access | undefined): string {
+  const names = (access?.linked ?? []).map((p) => PROVIDER_NAME[p]);
+  const n = access?.apiTokens ?? 0;
+  return [
+    names.length && `${names.join(" and ")} ${names.length > 1 ? "are" : "is"} still linked and can sign in to this account.`,
+    n && (n === 1 ? "1 API token still works; it can only record deploys." : `${n} API tokens still work; they can only record deploys.`),
+  ].filter(Boolean).join(" ");
+}
 
 function failure(e: unknown): Result {
   if (e instanceof ApiError) {
@@ -61,8 +76,9 @@ export function ResetPassword() {
 
   const submit = handleSubmit(async ({ password }) => {
     setResult(null);
+    let access: Access | undefined;
     try {
-      await api("/api/v2/auth/reset-password", { method: "POST", json: { token, password } });
+      access = await api<Access | undefined>("/api/v2/auth/reset-password", { method: "POST", json: { token, password } });
     } catch (e) {
       setResult(failure(e));
       return;
@@ -73,7 +89,7 @@ export function ResetPassword() {
     qc.removeQueries({ predicate: (q) => q.queryKey[0] !== keys.me[0] });
     qc.setQueryData(keys.me, null);
     void qc.invalidateQueries({ queryKey: keys.me });
-    setResult({ kind: "done" });
+    setResult({ kind: "done", still: stillWorks(access) });
   });
 
   const askAgain = <Link to="/forgot-password">Ask for a new link</Link>;
@@ -110,9 +126,17 @@ export function ResetPassword() {
             </button>
           </form>
         ) : result?.kind === "done" ? (
-          <p ref={message} tabIndex={-1}>
-            Your password is changed and every device is signed out. <Link to="/login">Sign in</Link>
-          </p>
+          <>
+            <p ref={message} tabIndex={-1}>
+              Your password is changed and every device is signed out. <Link to="/login">Sign in</Link>
+            </p>
+            {result.still && (
+              <p>
+                {result.still} If you don&apos;t recognise one of these,{" "}
+                <Link to="/login?next=%2Fapp%2Fsettings">sign in and remove it in Settings</Link>.
+              </p>
+            )}
+          </>
         ) : result?.kind === "link" ? (
           <p ref={message} tabIndex={-1} role="alert" className={s.err}>
             {result.text} {askAgain}

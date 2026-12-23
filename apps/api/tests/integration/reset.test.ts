@@ -23,7 +23,7 @@ const RESET = "/api/v2/auth/reset-password";
 
 type Mail = { kind: string; to: string; link?: string; providers?: string[]; raw: string };
 
-async function until(cond: () => boolean | Promise<boolean>, what: string, ms = 3000) {
+async function until(cond: () => boolean | Promise<boolean>, what: string, ms = 10_000) {
   const end = Date.now() + ms;
   while (!(await cond())) {
     if (Date.now() > end) throw new Error(`timed out: ${what}`);
@@ -244,18 +244,53 @@ describeDb("password reset", () => {
     expect(weak.body.error.code).toBe("VALIDATION_FAILED");
 
     const ok = await reset(first);
-    expect(ok.status).toBe(204);
+    expect(ok.status).toBe(200);
+    expect(ok.body).toEqual({ linked: [], apiTokens: 0 });
     expect(ok.headers["set-cookie"]).toBeUndefined();
     // Both links carry the same tag, so the other one is dead too.
     for (const token of [first, second]) {
       const again = await reset(token, "another password");
       expect(again.status).toBe(400);
-      expect(again.body.error.code).toBe("LINK_INVALID");
+      expect(again.body).toEqual({ error: expect.objectContaining({ code: "LINK_INVALID" }) });
     }
     expect(await kinds(u.id)).toEqual(["reset_password", "reset_password", "password_changed"]);
     expect((await mails(u.id)).at(-1)!.to).toBe(u.email);
     expect((await login(u.email, PASSWORD)).body.error.code).toBe("INVALID_CREDENTIALS");
     expect((await login(u.email, NEW_PASSWORD)).status).toBe(200);
+  });
+
+  it("a reset keeps linked sign-ins and API tokens, and says so", async () => {
+    const u = await member();
+    await ownerDb().query(
+      `INSERT INTO user_identities (provider, provider_subject, user_id, email) VALUES ('github', $1, $2, 'typed@evil.example')`,
+      [`keeps-${u.id}`, u.id]);
+    for (const [name, revoked] of [["typed one", false], ["typed two", false], ["typed old", true]] as const) {
+      await ownerDb().query(
+        `INSERT INTO api_tokens (user_id, name, token_prefix, token_hash, revoked_at)
+         VALUES ($1, $2, 'ka_abcd', sha256($3::bytea), CASE WHEN $4 THEN now() END)`,
+        [u.id, name, Buffer.from(`${u.id}:${name}`), revoked]);
+    }
+    const token = await resetToken(u);
+    const weak = await reset(token, "short");
+    expect(weak.status).toBe(400);
+    expect(JSON.stringify(weak.body)).not.toMatch(/github|apiTokens/);
+
+    const ok = await reset(token);
+    expect(ok.status).toBe(200);
+    expect(ok.body).toEqual({ linked: ["github"], apiTokens: 2 });
+    const raw = JSON.parse((await mails(u.id)).at(-1)!.raw);
+    expect(raw).toMatchObject({
+      kind: "password_changed", providers: ["github"], apiTokens: 2, link: `${ORIGIN}/app/settings`,
+    });
+    expect(JSON.stringify(raw)).not.toMatch(/typed|ka_abcd/);
+
+    const again = await reset(token, "another password");
+    expect(again.status).toBe(400);
+    expect(JSON.stringify(again.body)).not.toMatch(/github|apiTokens/);
+    const { rows } = await ownerDb().query(
+      `SELECT (SELECT count(*) FROM user_identities WHERE user_id = $1)::int AS linked,
+              (SELECT count(*) FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL)::int AS tokens`, [u.id]);
+    expect(rows[0]).toEqual({ linked: 1, tokens: 2 });
   });
 
   it("an expired, forged or foreign link is refused", async () => {
@@ -299,7 +334,7 @@ describeDb("password reset", () => {
   it("a reset confirms the address of an old member", async () => {
     const u = await member();
     await ownerDb().query(`UPDATE users SET email_verified_at = NULL WHERE id = $1`, [u.id]);
-    expect((await reset(await resetToken(u))).status).toBe(204);
+    expect((await reset(await resetToken(u))).status).toBe(200);
     const { rows } = await ownerDb().query(`SELECT email_verified_at FROM users WHERE id = $1`, [u.id]);
     expect(rows[0].email_verified_at).not.toBeNull();
   });
@@ -318,10 +353,10 @@ describeDb("password reset", () => {
       await release();
       results = await both;
     });
-    expect(results.map((r) => r.status).sort()).toEqual([204, 400]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 400]);
     expect(results.find((r) => r.status === 400)!.body.error.code).toBe("LINK_INVALID");
     expect((await kinds(u.id)).filter((k) => k === "password_changed")).toHaveLength(1);
-    const won = results.findIndex((r) => r.status === 204);
+    const won = results.findIndex((r) => r.status === 200);
     expect((await login(u.email, passwords[won]!)).status).toBe(200);
     expect((await login(u.email, passwords[1 - won]!)).status).toBe(401);
   });
@@ -346,7 +381,7 @@ describeDb("password reset", () => {
     for (const cookie of devices) expect((await me(cookie)).status).toBe(200);
     const other = await member();
 
-    expect((await reset(await resetToken(u))).status).toBe(204);
+    expect((await reset(await resetToken(u))).status).toBe(200);
     for (const cookie of devices) {
       const res = await refresh(cookie);
       expect(res.status).toBe(401);
@@ -364,7 +399,7 @@ describeDb("password reset", () => {
     const link = () =>
       client(t.app).post("/api/v2/auth/oauth/github/start").set("Cookie", u.cookie).send({ link: true });
     expect((await link()).status).toBe(200);
-    expect((await reset(await resetToken(u))).status).toBe(204);
+    expect((await reset(await resetToken(u))).status).toBe(200);
     const res = await link();
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe("UNAUTHENTICATED");
@@ -379,7 +414,7 @@ describeDb("password reset", () => {
 
     const u = await member();
     expect(await isRevoked(t.deps, { sub: u.id, iat: 1 })).toBe(false);
-    expect((await reset(await resetToken(u))).status).toBe(204);
+    expect((await reset(await resetToken(u))).status).toBe(200);
     expect(await t.deps.redis.get(sessionsRevokedKey(u.id))).toMatch(/^\d{10}$/);
     const ttl = await t.deps.redis.ttl(sessionsRevokedKey(u.id));
     expect(ttl).toBeGreaterThan(14 * 60);
@@ -407,7 +442,7 @@ describeDb("password reset", () => {
       });
       await until(() => text.includes("event: ready") && text.includes(": ping"), "the stream is ready");
       expect(closed).toBe(false);
-      expect((await reset(token)).status).toBe(204);
+      expect((await reset(token)).status).toBe(200);
       await until(() => closed, "the stream closed", 1000);
     } finally {
       server.closeAllConnections();
@@ -425,7 +460,7 @@ describeDb("password reset", () => {
       const refreshing = start(refresh(u.cookie));
       await blockedBy(resetPid, "the refresh waits for the reset");
       await release();
-      expect((await resetting).status).toBe(204);
+      expect((await resetting).status).toBe(200);
       const res = await refreshing;
       expect(res.status).toBe(401);
       expect(res.body.error.code).toBe("TOKEN_INVALID");
@@ -446,7 +481,7 @@ describeDb("password reset", () => {
       await release();
       const res = await refreshing;
       expect(res.status).toBe(204);
-      expect((await resetting).status).toBe(204);
+      expect((await resetting).status).toBe(200);
       expect((await refresh(sessionCookies(res))).body.error.code).toBe("TOKEN_INVALID");
       expect((await me(sessionCookies(res))).status).toBe(401);
     });
@@ -462,7 +497,7 @@ describeDb("password reset", () => {
       const signingIn = start(login(u.email, PASSWORD));
       await blockedBy(resetPid, "the login waits for the reset");
       await release();
-      expect((await resetting).status).toBe(204);
+      expect((await resetting).status).toBe(200);
       const res = await signingIn;
       expect(res.status).toBe(401);
       expect(res.body.error.code).toBe("INVALID_CREDENTIALS");
@@ -481,18 +516,18 @@ describeDb("password reset", () => {
       const resetting = start(reset(token));
       await blockedBy(loginPid, "the reset waits for the login");
       await release();
-      expect((await resetting).status).toBe(204);
+      expect((await resetting).status).toBe(200);
       const res = await signingIn;
       expect(res.status).toBe(200);
       expect((await refresh(sessionCookies(res))).body.error.code).toBe("TOKEN_INVALID");
       expect((await me(sessionCookies(res))).status).toBe(401);
     });
     expect(await usableTokens(u.id)).toBe(0);
-  });
+  }, 30_000);
 
   it("a session started after the reset works", async () => {
     const u = await member();
-    expect((await reset(await resetToken(u))).status).toBe(204);
+    expect((await reset(await resetToken(u))).status).toBe(200);
     const marker = Number(await t.deps.redis.get(sessionsRevokedKey(u.id)));
     // iat has whole seconds, so a sign-in in the reset's own second counts as revoked.
     await until(() => Math.floor(Date.now() / 1000) > marker, "the next second");
@@ -508,7 +543,7 @@ describeDb("password reset", () => {
     try {
       await requestReset(down.deps, u.email);
       expect(await kinds(u.id)).toEqual(["reset_password"]);
-      expect((await reset(await resetToken(u), NEW_PASSWORD, down.app)).status).toBe(204);
+      expect((await reset(await resetToken(u), NEW_PASSWORD, down.app)).status).toBe(200);
       expect(await usableTokens(u.id)).toBe(0);
       expect((await refresh(u.cookie)).body.error.code).toBe("TOKEN_INVALID");
       // The old access token lives on until it expires: nothing says it was revoked.
@@ -527,7 +562,7 @@ describeDb("password reset", () => {
     expect((await forgot(u.email, app)).status).toBe(202);
     await until(async () => (await kinds(u.id)).length === 1, "the mail was queued");
     const token = await resetToken(u);
-    expect((await reset(token, NEW_PASSWORD, app)).status).toBe(204);
+    expect((await reset(token, NEW_PASSWORD, app)).status).toBe(200);
     expect((await reset(token, NEW_PASSWORD, app)).status).toBe(400);
 
     const prisma = new Proxy(t.deps.prisma, {

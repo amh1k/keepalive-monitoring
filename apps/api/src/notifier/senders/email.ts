@@ -24,6 +24,20 @@ type Message = { subject: string; text: string; html: string };
 
 const PROVIDER_NAMES = { github: "GitHub", google: "Google" } as const;
 
+const providerNames = (p: TestPayload) =>
+  (["github", "google"] as const).filter((n) => p.providers?.includes(n)).map((n) => PROVIDER_NAMES[n]);
+
+/** What a password reset left in place, as one paragraph or none. Names and a number only: see "Fixed texts". */
+function stillWorks(p: TestPayload): string[] {
+  const names = providerNames(p);
+  const n = p.apiTokens ?? 0;
+  const parts = [
+    ...(names.length ? [`${names.join(" and ")} ${names.length > 1 ? "are" : "is"} still linked and can sign in to this account.`] : []),
+    ...(n ? [n === 1 ? "1 API token still works; it can only record deploys." : `${n} API tokens still work; they can only record deploys.`] : []),
+  ];
+  return parts.length ? [parts.join(" ")] : [];
+}
+
 /** False when a mail lacks the link or provider names its text needs: it must not be sent. */
 const isComplete = (p: TestPayload): boolean => {
   if (p.kind === "verify_email" || p.kind === "confirm_account" || p.kind === "reset_password") return !!p.link;
@@ -54,18 +68,27 @@ function renderAccountMail(p: TestPayload): Message {
       return { subject: "Reset your Keepalive password", text, html };
     }
     case "reset_provider_only": {
-      const names = (["github", "google"] as const).filter((n) => p.providers!.includes(n)).map((n) => PROVIDER_NAMES[n]).join(" or ");
+      const names = providerNames(p).join(" or ");
       return plain("Sign in to Keepalive with " + names, [
         `Someone asked to reset the password of your Keepalive account. This account has no password: it signs in with ${names}.`,
         `To sign in, choose ${names} on the sign-in page.`,
         "If you didn't ask for this, ignore this email.",
       ]);
     }
-    case "password_changed":
-      return plain("Your Keepalive password was changed", [
-        "The password of your Keepalive account was changed and every device was signed out.",
-        "If this wasn't you, request a new link with \"Forgot your password?\" on the sign-in page and set a new password.",
-      ]);
+    case "password_changed": {
+      const changed = ["The password of your Keepalive account was changed and every device was signed out."];
+      const wrong = ["If this wasn't you, request a new link with \"Forgot your password?\" on the sign-in page and set a new password."];
+      const left = stillWorks(p);
+      const subject = "Your Keepalive password was changed";
+      if (!left.length || !link) return plain(subject, [...changed, ...left, ...wrong]);
+      const [before, after] = [plain(subject, [...changed, ...left]), plain(subject, wrong)];
+      const remove = "If you don't recognise one of these, sign in and remove it in ";
+      return {
+        subject,
+        text: `${before.text}\n\n${remove}Settings: ${link}\n\n${after.text}`,
+        html: `${before.html}<p>${escapeHtml(remove)}${a(link, "Settings")}.</p>${after.html}`,
+      };
+    }
     case "test":
       return plain("[TEST] Keepalive", ["Test from Keepalive: this channel works."]);
   }

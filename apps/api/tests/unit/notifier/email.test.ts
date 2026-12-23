@@ -161,6 +161,27 @@ describe("email", () => {
     }
   });
 
+  it("the changed-password mail lists what still gives access", () => {
+    const link = "http://localhost:5173/app/settings";
+    const mail = (more: object) =>
+      renderEmail({ v: 1, event: "TEST", kind: "password_changed", channelName: "evil.example", ...more }, null);
+    const all = mail({ providers: ["google", "github"], apiTokens: 2, link });
+    for (const part of [all.text, all.html]) {
+      expect(part).toContain("GitHub and Google are still linked and can sign in to this account. 2 API tokens still work; they can only record deploys.");
+      expect(part).not.toContain("evil.example");
+    }
+    expect(all.text).toContain(`If you don't recognise one of these, sign in and remove it in Settings: ${link}`);
+    expect(all.html).toContain(`<a href="${link}">Settings</a>`);
+    const one = mail({ providers: ["github"], link }).text;
+    expect(one).toContain("GitHub is still linked and can sign in to this account.");
+    expect(one).not.toContain("API token");
+    const token = mail({ apiTokens: 1, link }).text;
+    expect(token).toContain("1 API token still works; it can only record deploys.");
+    expect(token).not.toContain("linked");
+    // Queued by an API that didn't list anything, or nothing to list.
+    expect(mail({}).text).not.toMatch(/still|Settings/);
+  });
+
   it("an account mail without its link or providers is not sent and takes nothing from the caps", async () => {
     const r = await receiver();
     open.push(r);

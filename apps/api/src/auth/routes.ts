@@ -38,7 +38,7 @@ export function authRouter(deps: Deps, limit: AuthLimiters): Router {
 
   r.post("/confirm-email", limit.auth, async (req, res) => {
     const { token } = tokenSchema.parse(req.body ?? {});
-    const { userId } = await confirmAccount(deps, token);
+    const userId = await confirmAccount(deps, token);
     const guestId = await auth.guestFromCookies(deps, req.cookies);
     if (guestId && guestId !== userId) await adoptGuest(deps, guestId, userId);
     const s = await auth.startSession(deps, userId, false, req.get("user-agent"));
@@ -82,8 +82,7 @@ export function authRouter(deps: Deps, limit: AuthLimiters): Router {
 
   r.post("/reset-password", limit.auth, async (req, res) => {
     const { token, password } = resetSchema.parse(req.body ?? {});
-    await completeReset(deps, token, password);
-    res.status(204).end();
+    res.status(200).json(await completeReset(deps, token, password));
   });
 
   r.post("/guest", limit.guest, async (req, res) => {

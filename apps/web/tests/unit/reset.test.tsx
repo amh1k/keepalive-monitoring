@@ -149,6 +149,35 @@ describe("reset password", () => {
     expect(JSON.stringify(logs.flatMap((l) => l.mock.calls.map((c) => c.map(String))))).not.toContain(TOKEN);
   });
 
+  it("lists what still gives access", async () => {
+    for (const [answer, says] of [
+      [{ linked: ["github"], apiTokens: 2 },
+        "GitHub is still linked and can sign in to this account. 2 API tokens still work; they can only record deploys."],
+      [{ linked: ["github", "google"], apiTokens: 0 }, "GitHub and Google are still linked and can sign in to this account."],
+      [{ linked: [], apiTokens: 1 }, "1 API token still works; it can only record deploys."],
+    ] as const) {
+      stubReset(() => HttpResponse.json(answer));
+      const { unmount } = openInBrowser(`/reset-password/${TOKEN}`);
+      await submitPassword();
+      const more = await screen.findByText(/still/);
+      expect(more).toHaveTextContent(`${says} If you don't recognise one of these, sign in and remove it in Settings.`);
+      expect(within(more).getByRole("link")).toHaveAttribute("href", "/login?next=%2Fapp%2Fsettings");
+      expect(screen.getByText(/every device is signed out/)).toHaveFocus();
+      unmount();
+    }
+  });
+
+  it("lists nothing when nothing is left, or when an older API doesn't say", async () => {
+    for (const answer of [() => HttpResponse.json({ linked: [], apiTokens: 0 }), () => new HttpResponse(null, { status: 204 })]) {
+      stubReset(answer);
+      const { unmount } = openInBrowser(`/reset-password/${TOKEN}`);
+      await submitPassword();
+      await screen.findByText(/Your password is changed/);
+      expect(screen.getByRole("main")).not.toHaveTextContent(/still|Settings/);
+      unmount();
+    }
+  });
+
   it("an old link offers a new one", async () => {
     for (const [status, code, says] of [
       [410, "LINK_EXPIRED", "This link has expired."],

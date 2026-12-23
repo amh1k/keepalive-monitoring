@@ -8,19 +8,24 @@ export type AccountMailKind = (typeof ACCOUNT_MAIL_KINDS)[number];
 
 export type AccountMailPayload = {
   v: 1; event: "TEST"; kind: AccountMailKind; channelName: "account"; toEnc: string; keyId: number;
-  /** confirm_account only. */
+  /** confirm_account; password_changed: the Settings page, when something is listed. */
   link?: string;
   /** reset_password only, sealed with the same key as toEnc. */
   linkEnc?: string;
-  /** reset_provider_only only. */
+  /** reset_provider_only; password_changed: the ones still linked. Never empty. */
   providers?: ("github" | "google")[];
+  /** password_changed only: how many still work. Never 0. */
+  apiTokens?: number;
 };
+
+/** What still opens an account after a password reset. */
+export type RemainingAccess = { linked: ("github" | "google")[]; apiTokens: number };
 
 export type AccountMail =
   | { kind: "confirm_account"; link: string }
   | { kind: "reset_password"; link: string }
   | { kind: "reset_provider_only"; providers: ("github" | "google")[] }
-  | { kind: "password_changed" };
+  | { kind: "password_changed"; access: RemainingAccess; settings: string };
 
 export function accountMailPayload(ring: KeyRing, to: string, mail: AccountMail): AccountMailPayload {
   const { keyId, data } = encrypt(ring, Buffer.from(to, "utf8"), AAD_ACCOUNT_EMAIL);
@@ -32,8 +37,11 @@ export function accountMailPayload(ring: KeyRing, to: string, mail: AccountMail)
       return { ...base, linkEnc: encrypt(ring, Buffer.from(mail.link, "utf8"), AAD_ACCOUNT_LINK).data.toString("base64") };
     case "reset_provider_only":
       return { ...base, providers: mail.providers };
-    case "password_changed":
-      return base;
+    case "password_changed": {
+      const { linked, apiTokens } = mail.access;
+      if (!linked.length && !apiTokens) return base;
+      return { ...base, link: mail.settings, ...(linked.length && { providers: linked }), ...(apiTokens && { apiTokens }) };
+    }
   }
 }
 

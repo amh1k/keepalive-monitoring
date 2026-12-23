@@ -13,6 +13,8 @@ function flip(b64: string): string {
   return b.toString("base64");
 }
 
+const changed = { kind: "password_changed", access: { linked: [] as ("github" | "google")[], apiTokens: 0 }, settings: "http://x/app/settings" } as const;
+
 describe("account mail payloads", () => {
   it("a reset payload holds no readable link or address", () => {
     const p = accountMailPayload(ring, TO, { kind: "reset_password", link: LINK });
@@ -37,13 +39,25 @@ describe("account mail payloads", () => {
   });
 
   it("the other kinds open to the address only", () => {
-    const changed = accountMailPayload(ring, TO, { kind: "password_changed" });
+    const changedMail = accountMailPayload(ring, TO, changed);
     const provider = accountMailPayload(ring, TO, { kind: "reset_provider_only", providers: ["github"] });
     expect(provider.providers).toEqual(["github"]);
-    for (const p of [changed, provider]) {
+    for (const p of [changedMail, provider]) {
       expect(openAccountMail(ring, p)).toEqual({ to: TO });
       expect(JSON.stringify(p)).not.toContain(TO);
     }
+  });
+
+  it("a changed-password payload names what still gives access, only when there is something", () => {
+    const settings = "http://localhost:5173/app/settings";
+    const mail = (linked: ("github" | "google")[], apiTokens: number) =>
+      accountMailPayload(ring, TO, { kind: "password_changed", access: { linked, apiTokens }, settings });
+    expect(mail(["github"], 2)).toMatchObject({ providers: ["github"], apiTokens: 2, link: settings });
+    expect(mail([], 1)).toMatchObject({ apiTokens: 1, link: settings });
+    expect(mail([], 1)).not.toHaveProperty("providers");
+    expect(mail(["google"], 0)).not.toHaveProperty("apiTokens");
+    expect(Object.keys(mail([], 0)).sort()).toEqual(["channelName", "event", "keyId", "kind", "toEnc", "v"]);
+    expect(openAccountMail(ring, mail(["github"], 2))).toEqual({ to: TO });
   });
 
   it("opens confirmation rows queued before the reset mails existed", () => {
@@ -56,7 +70,7 @@ describe("account mail payloads", () => {
   });
 
   it("returns null for anything else", () => {
-    const p = accountMailPayload(ring, TO, { kind: "password_changed" });
+    const p = accountMailPayload(ring, TO, changed);
     for (const bad of [null, {}, { ...p, kind: "verify_email" }, { ...p, keyId: 9 }, { ...p, toEnc: undefined }]) {
       expect(openAccountMail(ring, bad)).toBeNull();
     }

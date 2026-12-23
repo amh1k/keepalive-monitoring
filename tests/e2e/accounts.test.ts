@@ -67,7 +67,7 @@ describe.sequential("accounts", () => {
     const token = await resetToken(address);
 
     const next = "e2e-new-password-456";
-    expect((await post("/api/v2/auth/reset-password", { token, password: next })).status).toBe(204);
+    expect((await post("/api/v2/auth/reset-password", { token, password: next })).status).toBe(200);
     expect((await m.call("/api/v2/auth/me")).status).toBe(401);
     expect((await m.call("/api/v2/auth/refresh", { method: "POST" })).status).toBe(401);
     expect((await post("/api/v2/auth/login", { email: address, password: PASSWORD })).status).toBe(401);
