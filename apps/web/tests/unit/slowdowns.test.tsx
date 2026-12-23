@@ -37,14 +37,14 @@ describe("a slowdown in words", () => {
     const [d, ...more] = groupSlowdowns([row("iad", { changepointAt: isoAt(T + 2 * HOUR + 6 * MIN), deploy: named }), row("fra")]);
     expect(more).toEqual([]);
     expect(slowSentence(d!, city)).toBe(
-      "Slower since 14:05 UTC: 180 → 420 ms in Frankfurt and Virginia. api 1.4.2 was deployed at 14:04 UTC and may be related.",
+      "Became slower at 14:05 UTC: 180 → 420 ms in Frankfurt and Virginia. api 1.4.2 was deployed at 14:04 UTC and may be related.",
     );
   });
 
   it("each city has its own level, and another day has its date", () => {
     const at = { changepointAt: isoAt(T - 24 * HOUR), detectedAt: isoAt(T - 23 * HOUR) };
     const [d] = groupSlowdowns([row("sin", { ...at, beforeMs: 400, afterMs: 1900 }), row("fra", at)]);
-    expect(slowSentence(d!, city)).toBe("Slower since 14 December, 12:00 UTC: 180 → 420 ms in Frankfurt, 400 → 1,900 ms in Singapore.");
+    expect(slowSentence(d!, city)).toBe("Became slower on 14 December, 12:00 UTC: 180 → 420 ms in Frankfurt, 400 → 1,900 ms in Singapore.");
   });
 
   it("the usual value is the middle one of the city's normal checks, once there are enough", () => {
@@ -122,7 +122,7 @@ describe("the latency chart", () => {
     expect(Number(band.getAttribute("x"))).toBeCloseTo(x1 + ((x2 - x1) * 155) / 300, 0);
     expect(Number(band.getAttribute("width"))).toBeCloseTo(((x2 - x1) * 12) / 300, 0);
     expect(container.querySelectorAll(".slow-level line")).toHaveLength(2);
-    expect(screen.getByRole("list", { name: "Slowdown in this view" })).toHaveTextContent("Slower since 14:05 UTC: 180 → 420 ms in Frankfurt and Virginia.");
+    expect(screen.getByRole("list", { name: "Slowdown in this view" })).toHaveTextContent("Became slower at 14:05 UTC: 180 → 420 ms in Frankfurt and Virginia.");
   });
 
   it("labels a cold start", async () => {
@@ -177,7 +177,7 @@ describe("the monitor page", () => {
 
   it("says it under the rounds", async () => {
     renderApp(`/app/monitors/${MID}`);
-    expect(await screen.findByRole("list", { name: "Slowdown in this view" })).toHaveTextContent("Slower since 11:57 UTC: 180 → 420 ms in Frankfurt.");
+    expect(await screen.findByRole("list", { name: "Slowdown in this view" })).toHaveTextContent("Became slower at 11:57 UTC: 180 → 420 ms in Frankfurt.");
     expect(asked).toEqual(["?hours=24"]);
   });
 

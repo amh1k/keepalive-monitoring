@@ -23,10 +23,13 @@ export function groupSlowdowns(rows: Regression[]): Slowdown[] {
   })).sort((a, b) => b.foundAt - a.foundAt);
 }
 
-/** "14:05" today, "13 December, 14:05" on another day. */
-const minuteOf = (at: string | number) => utcWhen(new Date(at).toISOString()).replace(/:\d\d$/, "");
+/** "at 14:05" today, "on 13 December, 14:05" on another day. */
+const atMinute = (at: string | number) => {
+  const when = utcWhen(new Date(at).toISOString()).replace(/:\d\d$/, "");
+  return `${when.includes(",") ? "on" : "at"} ${when}`;
+};
 
-/** The same words as the message: "Slower since 14:05 UTC: 180 → 420 ms in Frankfurt and Virginia." */
+/** "Became slower at 14:05 UTC: 180 → 420 ms in Frankfurt and Virginia." Not "since": it may be over by now. */
 export function slowSentence(d: Slowdown, city: (code: string) => string): string {
   const levels = new Map<string, string[]>();
   for (const c of d.cities) {
@@ -34,8 +37,8 @@ export function slowSentence(d: Slowdown, city: (code: string) => string): strin
     levels.set(level, [...(levels.get(level) ?? []), city(c.region)]);
   }
   const what = [...levels].map(([level, cities]) => `${level} in ${joinCities(cities)}`).join(", ");
-  const deploy = d.deploy ? ` ${d.deploy.service} ${d.deploy.version} was deployed at ${minuteOf(d.deploy.deployedAt)} UTC and may be related.` : "";
-  return `Slower since ${minuteOf(d.since)} UTC: ${what}.${deploy}`;
+  const deploy = d.deploy ? ` ${d.deploy.service} ${d.deploy.version} was deployed ${atMinute(d.deploy.deployedAt)} UTC and may be related.` : "";
+  return `Became slower ${atMinute(d.since)} UTC: ${what}.${deploy}`;
 }
 
 /* ---------- single checks ---------- */
