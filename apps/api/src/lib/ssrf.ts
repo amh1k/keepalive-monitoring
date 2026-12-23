@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from "node:dns";
 import { lookup as lookupAll } from "node:dns/promises";
 import net from "node:net";
 import type { LookupFunction } from "node:net";
+import { domainToUnicode } from "node:url";
 
 /** Port 25 is the spam port; AWS blocks it too (D88). */
 export const REFUSED_PORTS = new Set([25]);
@@ -188,6 +189,8 @@ export function parseHostPort(raw: string, defaultPort?: number): HostPort {
   // The URL parser also reads 2130706433, 0177.0.0.1 and 127.1 as IPv4 addresses. Other tools read them differently.
   if (net.isIPv4(host) && host !== plain) throw bad("Write an IPv4 address as four decimal numbers, such as 192.0.2.10");
   if (host.length > 253 || !/^[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*$/.test(host)) throw bad("The host name is invalid");
+  // Newer Node versions accept an "xn--" name that stands for nothing. It then stays as it is, or becomes empty.
+  if (/(^|\.)xn--/.test(host) && !/^(?!xn--)[^.]+(\.(?!xn--)[^.]+)*$/.test(domainToUnicode(host))) throw bad("The host name is invalid");
   return { host, port };
 }
 

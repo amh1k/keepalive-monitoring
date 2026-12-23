@@ -144,7 +144,7 @@ describe("host:port", () => {
     "example.com\\x:80", "ex%61mple.com:80",
     " example.com:80", "example.com:80 ", "exa mple.com:80", "exam\tple.com:80", "example.com:80\n", "example.com\r\n:80", "example.com\0:80",
     "exam\u00a0ple.com:80", "exam\u200bple.com:80", "exam\u00adple.com:80",
-    "a..b:80", ".example.com:80", "example.com..:80", "*.example.com:80", "a,b.com:80", "xn--a:80", `${"a".repeat(64)}.com:80`,
+    "a..b:80", ".example.com:80", "example.com..:80", "*.example.com:80", "a,b.com:80", "xn--a:80", "a.xn--a.com:80", "xn--:80", `${"a".repeat(64)}.com:80`,
     `${"a.".repeat(127)}com:80`,
     // An IPv6 address needs brackets, and only an IPv6 address may have them. Zones are local.
     "2001:db8::1:443", "::1", "::1:80", "[::1", "[]:80", "[example.com]:80", "[8.8.8.8]:80", "[fe80::1%eth0]:80", "[fe80::1%25eth0]:80",
