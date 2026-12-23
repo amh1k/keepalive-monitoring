@@ -955,6 +955,8 @@ Plus operator alerts (to you). They live in `infra/observability/alerts.yaml` as
 | `BackupFailed` | No successful backup for 26 h, or none recorded in 3 days |
 | `OutboxBacklog` (M4, D65) | `sum(outbox_pending{status=~"PENDING\|SENDING"}) > 50` for 10 min |
 | `NotifierMissing` (M4, D65) | `absent(outbox_pending)` for 5 min: the notifier is down or not exporting |
+| `PingAddressDown` (M5) | `max(heartbeat_ingest_up) < 1`, or absent, for 5 min: missed cron job runs aren't reported meanwhile |
+| `CronRunsUnjudged` (M5) | `heartbeat_misses_total{result="ingest_gap"}` rises in every 65 min window for 90 min: a steady rise, not the one batch of a deployment |
 
 `FAILED` rows are not alerted (the user sees them and can retry); a growing backlog is.
 
@@ -1062,6 +1064,7 @@ The Oracle free tier is the biggest risk in this plan. Known issues from the res
 - **Deploy trigger and releases (M3 D39):** the deploy runs after CI succeeds for a push to `v2`; images are built natively on amd64 and arm64 runners and tagged `sha-<12 hex>` (production never uses `latest`). Each release lives in `/opt/keepalive/releases/<sha>`, laid out like the repo, with a `current` symlink; the 5 newest are kept.
 - **`deploy.sh <release-dir> <image-tag>`** writes `KA_IMAGE_TAG` to `/opt/keepalive/release.env`, then: `pull` → `up -d --wait db redis` → `run --rm migrate` → `run --rm db-roles` → `up -d --wait --remove-orphans` → `image prune`. A failed migration stops the deploy before the API restarts. Rollback is `deploy.sh` with an older release and its tag.
 - **Migrations:** a one-off container run before the new API version starts.
+- **Caddy's log** leaves out request addresses and headers. Its error log would otherwise hold ping and acknowledge tokens whenever the API doesn't answer, and the collector ships it.
 - **Status pages:** Caddy serves `status.<domain>` and rewrites every path to `/s/...`, so the rest of the API can't be reached there. Pages send `Cache-Control: public, max-age=30, stale-while-revalidate=30, stale-if-error=86400` (no `s-maxage`: it would switch off both stale rules), a 404 sends `max-age=10`, and a database failure is 503 with `no-store`. The API keeps a rendered page for 30 seconds and clears it when the owner changes something. Cloudflare needs a Cache Rule for this host (eligible for cache, use the origin's header, bypass without one), and Always Online must be off.
 
 ### 12.6 Upgrade path (only if budget appears later)

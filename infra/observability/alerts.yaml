@@ -76,3 +76,22 @@ groups:
           severity: page
         annotations:
           summary: "The notifier reports no outbox metrics"
+      # M5: cron jobs. While the ping address check fails, a missed run is stored as unknown and nobody is told.
+      # Only the scheduler leader exports the gauge. max() ignores the last value of an earlier leader that saw 0.
+      - alert: PingAddressDown
+        expr: max(heartbeat_ingest_up) < 1 or absent(heartbeat_ingest_up)
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "The ping address check has failed or reported nothing for 5 min: missed cron job runs aren't reported to users"
+      # Every 65 min window has a new unjudged run, for 90 min: hourly jobs count as steady, and the batch after
+      # one deployment has left the window before then. increase() doesn't see the value a counter starts with,
+      # so the second part counts series that didn't exist 65 min ago.
+      - alert: CronRunsUnjudged
+        expr: sum(increase(heartbeat_misses_total{result="ingest_gap"}[65m])) > 0 or sum(heartbeat_misses_total{result="ingest_gap"} unless heartbeat_misses_total{result="ingest_gap"} offset 65m) > 0
+        for: 90m
+        labels:
+          severity: page
+        annotations:
+          summary: "Cron job runs have been left unjudged for 90 min: missed runs aren't reported to users"
