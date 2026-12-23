@@ -42,8 +42,10 @@ const (
 	backoffMin     = 100 * time.Millisecond
 	backoffMax     = 5 * time.Second
 
-	saveTimeout = 5 * time.Second // also for loading the models
+	loadTimeout = 5 * time.Second // for loading the models
+	saveTimeout = time.Second     // the save every minute: verdicts wait for it
 	stopTimeout = 2 * time.Second // the last save; the next leader waits for it
+	saveBatch   = 200             // monitors saved by one statement
 )
 
 // Service is the evaluator leader's work: read the stream strictly in order, commit each batch,
@@ -680,7 +682,7 @@ func (s *Service) tickModels(ctx context.Context) {
 }
 
 func (s *Service) loadModels(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, saveTimeout)
+	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
 	defer cancel()
 	saved, err := s.store.LoadModels(ctx)
 	if err != nil {
@@ -703,6 +705,8 @@ func (s *Service) dropModels() {
 	}
 }
 
+// saveModels writes the changed models. What doesn't fit in the timeout stays marked as changed and goes
+// first the next time.
 func (s *Service) saveModels(ctx context.Context, timeout time.Duration) {
 	rows, err := encodeChanged(s.latency)
 	if err != nil {
@@ -713,22 +717,45 @@ func (s *Service) saveModels(ctx context.Context, timeout time.Duration) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if err := s.store.SaveModels(ctx, rows); err != nil {
-		s.log.Warn("save latency models, trying again later", "err", err, "monitors", len(rows.ids))
-		return
+	saved, err := saveInBatches(ctx, rows, s.store.SaveModels)
+	now := time.Now()
+	for _, id := range saved {
+		s.latency[id].changed, s.latency[id].savedAt = false, now
 	}
-	for _, id := range rows.ids {
-		s.latency[id].changed = false
+	if err != nil {
+		s.log.Warn("save latency models, trying again later", "err", err, "monitors", len(rows.ids)-len(saved))
 	}
 }
 
-// encodeChanged returns the changed models as rows. One that can't be encoded is left out and named
-// in the error.
-func encodeChanged(states map[string]*latencyState) (rows modelRows, err error) {
-	for id, st := range states {
-		if !st.changed {
+// saveInBatches saves rows in several statements, so that a slow database still makes progress, and
+// returns the monitors that were saved. A failed batch doesn't stop the ones after it; the end of ctx does.
+func saveInBatches(ctx context.Context, rows modelRows, save func(context.Context, modelRows) error) (saved []string, err error) {
+	for from := 0; from < len(rows.ids) && ctx.Err() == nil; from += saveBatch {
+		to := min(from+saveBatch, len(rows.ids))
+		if e := save(ctx, modelRows{rows.ids[from:to], rows.ewma[from:to], rows.cusum[from:to]}); e != nil {
+			err = errors.Join(err, e)
 			continue
 		}
+		saved = append(saved, rows.ids[from:to]...)
+	}
+	if err == nil && len(saved) < len(rows.ids) {
+		err = ctx.Err()
+	}
+	return saved, err
+}
+
+// encodeChanged returns the changed models as rows, the ones saved longest ago first. One that can't be
+// encoded is left out and named in the error.
+func encodeChanged(states map[string]*latencyState) (rows modelRows, err error) {
+	var ids []string
+	for id, st := range states {
+		if st.changed {
+			ids = append(ids, id)
+		}
+	}
+	slices.SortFunc(ids, func(x, y string) int { return states[x].savedAt.Compare(states[y].savedAt) })
+	for _, id := range ids {
+		st := states[id]
 		ewma, cusum, encErr := encodeModels(st.models)
 		if encErr != nil {
 			err = errors.Join(err, fmt.Errorf("monitor %s: %w", id, encErr))

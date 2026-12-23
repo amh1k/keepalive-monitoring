@@ -42,8 +42,9 @@ type latencyState struct {
 	models  Models
 	cold    coldWatch
 	waiting []Candidate
-	target  string // targetHash that cold and waiting belong to
-	changed bool   // the models differ from the saved ones
+	target  string    // targetHash that cold and waiting belong to
+	changed bool      // the models differ from the saved ones
+	savedAt time.Time // the last save by this leader; zero: none
 }
 
 func (s *latencyState) clone() *latencyState {
