@@ -24,6 +24,14 @@ function answer(res: Response, status: number, text: string): void {
   res.end(text);
 }
 
+/** Whether a monitor that isn't deleted has this token. One read of a unique index. */
+async function isKnown(deps: Deps, token: string): Promise<boolean> {
+  const rows = await deps.prisma.$queryRaw<unknown[]>`
+    SELECT 1 FROM heartbeats h JOIN monitors m ON m.id = h.monitor_id
+    WHERE h.token_hash = ${sha256(token)} AND m.deleted_at IS NULL`;
+  return rows.length > 0;
+}
+
 /**
  * /hb/<token>[/start|/fail], called by cron jobs. Mounted before CORS, cookies, the Origin check and the body
  * parser. A body is never read: Node answers `Expect: 100-continue` and discards what still arrives.
@@ -45,13 +53,19 @@ export function pingRouter(deps: Deps, limit: { token: RequestHandler; unknown: 
     }
     next();
   });
-  r.use(limit.token);
-  r.use(async (req, res, next) => {
+  // The lookup comes before both limits. An unknown token then gets no Redis key of its own, and a real job is
+  // never blocked by what others send from its address. The price: an address over its limit still costs this read.
+  const known = Router();
+  known.use(limit.token);
+  known.use(async (req, res, next) => {
     const { token, kind } = parsePing(req.path)!;
     if (await recordPing(deps, token, kind)) answer(res, 200, "OK");
+    else next(); // Replaced or deleted since the lookup.
+  });
+  r.use(async (req, res, next) => {
+    if (await isKnown(deps, parsePing(req.path)!.token)) known(req, res, next);
     else next();
   });
-  // Only failed lookups come this far, so many jobs behind one address don't block each other.
   r.use(limit.unknown);
   r.use(notFound);
 

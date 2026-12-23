@@ -57,14 +57,15 @@ describe("the ping route", () => {
   const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
   afterEach(() => void quiet.mockClear());
 
-  it("answers GET, HEAD and POST while Redis is down, with one write each", async () => {
+  it("answers GET, HEAD and POST while Redis is down, with one lookup and one write each", async () => {
     for (const method of ["get", "head", "post"] as const) {
       const { app, $queryRaw } = setup();
       const res = await request(app)[method](`/hb/${TOKEN}`);
       expect(res.status, method).toBe(200);
       if (method !== "head") expect(res.text).toBe("OK");
-      expect($queryRaw).toHaveBeenCalledTimes(1);
-      expect($queryRaw.mock.calls[0]).toContainEqual(sha256(TOKEN));
+      expect($queryRaw).toHaveBeenCalledTimes(2);
+      expect($queryRaw.mock.calls.map(([sql]) => /SELECT|UPDATE/.exec(sql.join())?.[0])).toEqual(["SELECT", "UPDATE"]);
+      for (const c of $queryRaw.mock.calls) expect(c).toContainEqual(sha256(TOKEN));
     }
   });
 
