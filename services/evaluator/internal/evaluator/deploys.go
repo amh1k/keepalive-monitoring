@@ -90,9 +90,15 @@ func newDeployLookup(log *slog.Logger) *deployLookup {
 	return &deployLookup{log: log, left: deployBudget}
 }
 
-// find returns the suspected deploy, or nil, and the first failure as the incident will store it.
-// Its error means that the transaction itself is unusable.
+// find is findUntil without a limit.
 func (l *deployLookup) find(ctx context.Context, tx pgx.Tx, monitorID string, firstFailure time.Time) (*Deploy, time.Time, error) {
+	return l.findUntil(ctx, tx, monitorID, firstFailure, time.Time{})
+}
+
+// findUntil returns the suspected deploy, or nil, and the first failure as the incident will store it.
+// Deploys after until don't count, unless it is zero: a run that is reported late was missed before them.
+// Its error means that the transaction itself is unusable.
+func (l *deployLookup) findUntil(ctx context.Context, tx pgx.Tx, monitorID string, firstFailure, until time.Time) (*Deploy, time.Time, error) {
 	if l.left < time.Millisecond { // a statement_timeout of 0 would mean no limit
 		return nil, firstFailure, nil
 	}
@@ -104,8 +110,11 @@ func (l *deployLookup) find(ctx context.Context, tx pgx.Tx, monitorID string, fi
 	if firstFailure.After(l.now) {
 		firstFailure = l.now
 	}
+	if until.IsZero() || until.After(l.now) {
+		until = l.now
+	}
 	d, err := l.guarded(ctx, tx, monitorID, "deploy lookup failed, incident opens without it", func() (*Deploy, error) {
-		return findDeploy(ctx, tx, monitorID, firstFailure, l.now)
+		return findDeploy(ctx, tx, monitorID, firstFailure, until)
 	})
 	return d, firstFailure, err
 }

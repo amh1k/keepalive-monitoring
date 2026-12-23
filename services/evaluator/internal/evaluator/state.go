@@ -89,6 +89,9 @@ func Apply(s MonitorState, cfg MonitorConfig, r *Round) (next MonitorState, eff 
 	if r.Verdict != s.Verdict {
 		next.Verdict = r.Verdict
 		next.VerdictSince = at
+		if r.UnjudgedAtMs > 0 { // the run failed at its deadline, not at the second look
+			next.VerdictSince = time.UnixMilli(r.UnjudgedAtMs)
+		}
 	}
 
 	switch {

@@ -159,7 +159,7 @@ func (s *Store) LoadStates(ctx context.Context) (map[string]MonitorState, error)
 func (s *Store) LoadOpenRounds(ctx context.Context) ([]*Round, error) {
 	rows, err := s.Pool.Query(ctx, `
 		SELECT r.monitor_id, r.scheduled_at, r.expected_regions, r.quorum, r.dispatched_at, r.deadline_at,
-		       c.region, c.source::text, c.ok, c.late, c.probe_unhealthy, c.total_ms, c.error_class
+		       c.region, c.source::text, c.ok, c.late, c.probe_unhealthy, c.total_ms, c.error_class, c.started_at
 		FROM rounds r
 		LEFT JOIN check_results c ON c.monitor_id = r.monitor_id AND c.scheduled_at = r.scheduled_at
 		WHERE r.closed_at IS NULL`)
@@ -179,9 +179,10 @@ func (s *Store) LoadOpenRounds(ctx context.Context) ([]*Round, error) {
 			region, source, class *string
 			ok, late, unhealthy   *bool
 			total                 *int32
+			started               *time.Time
 		)
 		if err := rows.Scan(&mon, &sched, &expected, &quorum, &dispatched, &deadline,
-			&region, &source, &ok, &late, &unhealthy, &total, &class); err != nil {
+			&region, &source, &ok, &late, &unhealthy, &total, &class, &started); err != nil {
 			return nil, fmt.Errorf("load open rounds: %w", err)
 		}
 		k := RoundKey{mon, sched.UnixMilli()}
@@ -203,6 +204,7 @@ func (s *Store) LoadOpenRounds(ctx context.Context) ([]*Round, error) {
 		}
 		v.Eligible = votes(sourceFromName(*source)) && !*late && !*unhealthy
 		r.Settled[*region] = v
+		r.UnjudgedAtMs = unjudgedDeadline(sourceFromName(*source), started.UnixMilli(), k.ScheduledAtMs)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("load open rounds: %w", err)
@@ -725,8 +727,13 @@ func writeIncidents(ctx context.Context, tx pgx.Tx, applied []Applied, closed ma
 			if a.Round.heartbeat() {
 				summary = DiagnoseHeartbeat(o.ErrorClass, at)
 			}
+			var until time.Time // for the deploy: no limit
+			if d := a.Round.UnjudgedAtMs; d > 0 {
+				deadline := time.UnixMilli(d)
+				summary, until = DiagnoseUnjudged(deadline), deadline.Add(deployAround)
+			}
 			// Before the insert: the incident and its alerts need the finished summary.
-			deploy, since, err := deploys.find(ctx, tx, mon, o.FirstFailureAt)
+			deploy, since, err := deploys.findUntil(ctx, tx, mon, o.FirstFailureAt, until)
 			if err != nil {
 				return 0, err
 			}

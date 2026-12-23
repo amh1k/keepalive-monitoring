@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
 )
@@ -36,6 +37,18 @@ func votes(source kapb.ResultEntry_Source) bool {
 		return true
 	}
 	return false
+}
+
+const maxUnjudged = 40 * 24 * time.Hour
+
+// unjudgedDeadline returns the deadline of a missed run that the scheduler reports at a second look,
+// scheduledMs, because it couldn't judge the run in time (stream.proto). 0 for every other entry.
+func unjudgedDeadline(source kapb.ResultEntry_Source, startedMs, scheduledMs int64) int64 {
+	if source != kapb.ResultEntry_SOURCE_HEARTBEAT_MISSED || startedMs <= 0 || startedMs >= scheduledMs ||
+		scheduledMs-startedMs > maxUnjudged.Milliseconds() {
+		return 0
+	}
+	return startedMs
 }
 
 // The database's result_source has the names of the protobuf enum without this prefix.

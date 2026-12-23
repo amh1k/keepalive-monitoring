@@ -32,12 +32,18 @@ export const file_keepalive_v1_stream: GenFile = /*@__PURE__*/
  *                      last_ping_ok (error_class "HEARTBEAT_FAILED" for a /fail ping),
  *                      timings.total_ms = last_run_ms when known. expected_regions ["hb"],
  *                      quorum 1, deadline_ms = received_at_ms = the ping time,
- *                      dispatched_at_ms = 0 (stored as NULL).
+ *                      dispatched_at_ms = 0 (stored as NULL). A failed ping can be followed
+ *                      directly by a later successful ping of the same job.
  *   HEARTBEAT_MISSED:  no ping before period + grace. As HEARTBEAT_PING, but probe_id
  *                      "scheduler", scheduled_at_ms = the deadline that passed, ok = false,
  *                      error_class "HEARTBEAT_MISSED". When Keepalive itself may have lost the
  *                      ping, the entry is a PROBE_UNAVAILABLE instead: region "hb", probe_id
  *                      "scheduler", error_detail "INGEST_GAP", started_at_ms = the deadline.
+ *                      Such a run can be judged a second time. If no ping has come after a
+ *                      healthy stretch, a HEARTBEAT_MISSED follows with scheduled_at_ms =
+ *                      deadline_ms = received_at_ms = the time of that second look, and
+ *                      started_at_ms = the deadline that passed, which is earlier. In a normal
+ *                      miss started_at_ms = scheduled_at_ms.
  *   WATERMARK:         only source and watermark_ms. Never stored.
  *
  * @generated from message keepalive.v1.ResultEntry

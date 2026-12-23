@@ -28,6 +28,7 @@ type Round struct {
 	Reporting, Failures        int
 	Reason                     string // "ALL_REPORTED" | "DEADLINE"; empty while undecided
 	LastReceivedAtMs           int64  // newest ReceivedAtMs of the entries that settled it; 0 for restored and heartbeat rounds
+	UnjudgedAtMs               int64  // a missed run found by a second look: the deadline that passed; else 0
 	Traceparent                string // the newest settling entry's; "" for restored rounds until they close
 }
 
@@ -139,6 +140,7 @@ func (a *Assembler) Add(e Entry) Added {
 	v.Eligible = votes(e.Source) && !added.Late && !e.Unhealthy
 	v.Cert = certOf(e.Result)
 	r.Settled[region] = v
+	r.UnjudgedAtMs = unjudgedDeadline(e.Source, e.Result.GetStartedAtMs(), key.ScheduledAtMs)
 	if e.ReceivedAtMs >= r.LastReceivedAtMs && e.Traceparent != "" {
 		r.Traceparent = e.Traceparent
 	}

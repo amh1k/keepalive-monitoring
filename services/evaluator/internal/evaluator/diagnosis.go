@@ -109,6 +109,11 @@ func DiagnoseHeartbeat(errorClass string, at time.Time) string {
 	return "The job reported a failure at " + clock(at) + "."
 }
 
+// DiagnoseUnjudged is DiagnoseHeartbeat for a missed run that couldn't be judged at its deadline.
+func DiagnoseUnjudged(deadline time.Time) string {
+	return "No ping by " + clock(deadline) + ". We couldn't receive pings around that time, so one may have been lost. None has come since."
+}
+
 // RecoveredHeartbeat is RecoveredSummary for a cron job. errorClass is the incident's: what opened
 // it, and so what the DOWN message said. since is its first failure, the deadline of a missed run.
 func RecoveredHeartbeat(errorClass string, since, pingAt time.Time) string {
