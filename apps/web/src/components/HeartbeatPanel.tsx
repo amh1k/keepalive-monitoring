@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Link } from "react-router";
 import { dropPingUrl, heldPingUrl } from "../api/pingUrl";
 import { keys, useChecks, useReplacePingUrl, useRounds } from "../api/queries";
 import type { Heartbeat, MonitorDetail, RoundRow } from "../api/types";
@@ -7,7 +8,7 @@ import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import app from "./app.module.css";
 import parts from "./components.module.css";
-import { CRON_REGION, pingCommand, roughly, runOf, scheduleText } from "./cron";
+import { CRON_REGION, pingCommand, roughly, runOf, scheduleText, zonedWhen } from "./cron";
 import s from "./HeartbeatPanel.module.css";
 import { Loading, LoadError } from "./LoadState";
 import { formatDuration } from "./StatusCell";
@@ -22,6 +23,9 @@ export const CRON_CHECK_MINUTES = 180;
 const STALE_MS = 60_000;
 /** The scheduler reads a changed or resumed job within seconds, then writes when its next ping is expected. */
 const SETTLE_MS = 4000;
+/** How often the page asks for the scheduler's answer to an expression: often at first, then every fifth time. */
+const ASK_MS = 2000;
+const LATE_MS = 30_000;
 
 const LOOK = { ok: ex.ok, fail: ex.fail, none: ex.none };
 
@@ -53,6 +57,44 @@ function useFreshRuns(m: MonitorDetail) {
     );
     return () => timers.forEach(clearTimeout);
   }, [qc, m.id, m.updatedAt, newest]);
+}
+
+/**
+ * Waits for the scheduler to read a cron expression: it answers with the next run or an error. "late" after 30 s.
+ * A paused monitor gets no answer until it is resumed.
+ */
+function useScheduleCheck(m: MonitorDetail, h: Heartbeat): "waiting" | "late" | null {
+  const qc = useQueryClient();
+  const unanswered = h.cronExpr !== null && h.nextDueAt === null && h.scheduleError === null;
+  const waiting = unanswered && m.pausedAt === null;
+  const [late, setLate] = useState(false);
+  // A live ping takes the next run away until the page is read again. The schedule itself was read before.
+  const schedule = `${h.cronExpr} ${h.timezone} ${h.graceS} ${m.updatedAt}`;
+  const answered = useRef("");
+  useEffect(() => {
+    if (!unanswered) answered.current = schedule;
+  }, [unanswered, schedule]);
+
+  useEffect(() => {
+    if (!waiting) return;
+    const began = Date.now();
+    let turn = 0;
+    const timer = setInterval(() => {
+      const isLate = Date.now() - began >= LATE_MS;
+      setLate(isLate);
+      if ((isLate && ++turn % 5 !== 0) || document.visibilityState === "hidden") return;
+      // A read that is still on its way is left to finish.
+      void qc.invalidateQueries({ queryKey: keys.monitor(m.id), exact: true }, { cancelRefetch: false });
+    }, ASK_MS);
+    return () => {
+      clearInterval(timer);
+      setLate(false);
+    };
+  }, [qc, m.id, waiting, schedule]);
+
+  if (!waiting) return null;
+  if (late) return "late";
+  return answered.current === schedule ? null : "waiting";
 }
 
 function selectText(el: HTMLElement | null) {
@@ -142,6 +184,48 @@ function NextPing({ m, h }: { m: MonitorDetail; h: Heartbeat }) {
   );
 }
 
+/**
+ * The next run of an expression, in its own zone and in UTC. It is known before the first ping, but it is a
+ * deadline only after it.
+ */
+function NextRun({ m, h }: { m: MonitorDetail; h: Heartbeat }) {
+  const now = useMinute();
+  if (m.pausedAt || h.nextDueAt === null || h.scheduleError !== null) return null;
+  const due = Date.parse(h.nextDueAt);
+  const deadline = due + h.graceS * 1000;
+  if (now > (h.lastPingAt === null ? due : deadline) + STALE_MS) return null;
+  const utc = `${utcWhen(h.nextDueAt, now)} UTC`;
+  const local = h.timezone === "UTC" ? null : zonedWhen(h.nextDueAt, h.timezone, now);
+  const when = local ? `${local} in ${h.timezone}` : utc;
+  return (
+    <Fact name="Next run">
+      {now <= due ? `${when}, in ${roughly(due - now)}` : `was due ${when}, ${roughly(now - due)} ago`}
+      {local && <span className={s.sub}>{utc}</span>}
+      {h.lastPingAt !== null && <span className={s.sub}>Without a ping by {utcWhen(new Date(deadline).toISOString(), now)} UTC, the run counts as missed.</span>}
+    </Fact>
+  );
+}
+
+/** What became of an expression after saving: being read, read later, or refused. */
+function ScheduleAnswer({ m, h }: { m: MonitorDetail; h: Heartbeat }) {
+  const check = useScheduleCheck(m, h);
+  return (
+    <>
+      <span role="status" className={s.sub}>
+        {check === "waiting" && "Checking the schedule"}
+        {check === "late" && "Checking the schedule takes longer than usual. The next run appears here once the schedule was read."}
+        {m.pausedAt && h.nextDueAt === null && h.scheduleError === null && "The schedule is checked after the monitor is resumed."}
+        {h.scheduleError && <span className={s.alert}>{h.scheduleError}</span>}
+      </span>
+      {h.scheduleError && (
+        <span className={s.sub}>
+          No missed-run alerts are sent until this is fixed. Pings are still recorded. <Link to={`/app/monitors/${m.id}/edit`}>Change the schedule</Link>
+        </span>
+      )}
+    </>
+  );
+}
+
 /** A cron job's schedule, its last and next ping, and its ping URL: in full once, afterwards only how it starts. */
 export function HeartbeatPanel({ m, h }: { m: MonitorDetail; h: Heartbeat }) {
   const [url, setUrl] = usePingUrl(m.id);
@@ -161,13 +245,14 @@ export function HeartbeatPanel({ m, h }: { m: MonitorDetail; h: Heartbeat }) {
       {url && <PingUrl url={url} h={h} />}
       {h.lastPingAt === null && (
         <p className={parts.empty}>
-          Waiting for the first ping. {m.pausedAt ? "The monitor is paused." : "Nothing is judged and no alert is sent until the job calls its ping URL."}
+          Waiting for the first ping.{" "}
+          {m.pausedAt ? "The monitor is paused." : h.scheduleError === null && "Nothing is judged and no alert is sent until the job calls its ping URL."}
         </p>
       )}
       <dl className={s.facts} data-testid="cron-facts">
         <Fact name="Schedule">
           {scheduleText(h)}
-          {h.scheduleError && <span className={cx(s.sub, s.alert)}>{h.scheduleError}</span>}
+          {h.cronExpr !== null && <ScheduleAnswer m={m} h={h} />}
         </Fact>
         {h.lastPingAt !== null && (
           <Fact name="Last ping">
@@ -176,7 +261,7 @@ export function HeartbeatPanel({ m, h }: { m: MonitorDetail; h: Heartbeat }) {
         )}
         {h.startedAt !== null && <Fact name="Current run">started {utcWhen(h.startedAt)} UTC, not finished</Fact>}
         {h.lastRunMs !== null && <Fact name="Duration">{formatDuration(h.lastRunMs)}</Fact>}
-        <NextPing m={m} h={h} />
+        {h.cronExpr !== null ? <NextRun m={m} h={h} /> : <NextPing m={m} h={h} />}
         <Fact name="Ping URL">
           <span className={s.replace}>
             <span>
@@ -257,7 +342,7 @@ export function Runs({ m }: { m: MonitorDetail }) {
         rounds.data.length > 0 ? (
           <RunsTable m={m} rounds={rounds.data} />
         ) : (
-          <p className={parts.empty}>No runs yet. Each ping adds one, and so does each time a ping is missing.</p>
+          <p className={parts.empty}>No runs yet. Each ping adds one{m.heartbeat?.scheduleError ? "" : ", and so does each time a ping is missing"}.</p>
         )
       ) : rounds.isError ? (
         <div className={parts.failed}>

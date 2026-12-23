@@ -91,8 +91,12 @@ export type Heartbeat = {
   lastRunMs: number | null;
   /** A run that has called /start and not finished. */
   startedAt: string | null;
-  /** When the next ping is expected, before the grace time. Out of date while the monitor is paused. */
+  /**
+   * When the next ping is expected, before the grace time. Out of date while the monitor is paused. With an
+   * expression it is set before the first ping too; null with no error means the scheduler hasn't read it yet.
+   */
   nextDueAt: string | null;
+  /** Why the expression can't be used. There is no deadline then. */
   scheduleError: string | null;
 };
 
@@ -197,12 +201,15 @@ export type CreatePortInput = Pick<
 };
 
 export type CreateMonitorInput = CreateHttpInput | CreatePortInput;
-export type CreateCronInput = { type: "HEARTBEAT"; name: string; periodS: number; graceS?: number; services?: string[] };
+/** A period, or an expression that always comes with its time zone. */
+export type CronSchedule = { periodS: number } | { cronExpr: string; timezone: string };
+type CronFields = { name: string; graceS?: number; services?: string[] };
+export type CreateCronInput = { type: "HEARTBEAT" } & CronFields & CronSchedule;
 /** The type can't change. */
 export type UpdateMonitorInput =
   | Partial<Omit<CreateHttpInput, "type">>
   | Partial<Omit<CreatePortInput, "type">>
-  | Partial<Omit<CreateCronInput, "type">>;
+  | (Partial<CronFields> & (CronSchedule | { periodS?: never; cronExpr?: never; timezone?: never }));
 
 /* ---------- M4: incidents (apps/api/src/incidents/views.ts) ---------- */
 

@@ -3,11 +3,11 @@ import { useForm, type FieldPath } from "react-hook-form";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../api/client";
 import { useCreateCron, useCreateMonitor, useMonitor, useRegions, useUpdateMonitor } from "../api/queries";
-import type { CreateHttpInput, CreatePortInput, MonitorDetail, MonitorType, StatusRange } from "../api/types";
+import type { CreateHttpInput, CreatePortInput, CronSchedule, MonitorDetail, MonitorType, StatusRange } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import s from "../components/app.module.css";
-import { amount, every, GRACES_S, PERIODS_S, scheduleText } from "../components/cron";
+import { amount, browserZone, cleanCron, cronProblem, every, GRACES_S, PERIODS_S, sundayAs7, timeZones } from "../components/cron";
 import { hostOf, isPortType, PORT_TYPES } from "../components/hostPort";
 import { LoadError, Loading } from "../components/LoadState";
 import { features } from "../features";
@@ -36,14 +36,17 @@ type Values = {
   maxLatencyMs: string;
   tlsWarnDays: string;
   quorum: string;
+  scheduleKind: "PERIOD" | "CRON";
   periodS: string;
+  cronExpr: string;
+  timezone: string;
   graceS: string;
   services: string;
 };
 
 const FIELDS = new Set<string>([
   "name", "target", "type", "keyword", "keywordMode", "intervalS", "regions", "method", "expectStatus",
-  "timeoutMs", "headers", "body", "followRedirects", "maxLatencyMs", "tlsWarnDays", "quorum", "periodS", "graceS", "services",
+  "timeoutMs", "headers", "body", "followRedirects", "maxLatencyMs", "tlsWarnDays", "quorum", "periodS", "cronExpr", "timezone", "graceS", "services",
 ]);
 
 /** The API's refusals that are about the target, and those about the type. */
@@ -67,7 +70,10 @@ const DEFAULTS: Values = {
   maxLatencyMs: "",
   tlsWarnDays: "14",
   quorum: "",
+  scheduleKind: "PERIOD",
   periodS: "86400",
+  cronExpr: "",
+  timezone: "UTC",
   graceS: "300",
   services: "",
 };
@@ -108,7 +114,11 @@ function valuesFrom(m: MonitorDetail): Values {
     maxLatencyMs: m.maxLatencyMs == null ? "" : String(m.maxLatencyMs),
     tlsWarnDays: String(m.tlsWarnDays ?? DEFAULTS.tlsWarnDays),
     quorum: m.quorum == null ? "" : String(m.quorum),
+    scheduleKind: m.heartbeat?.cronExpr != null ? "CRON" : "PERIOD",
     periodS: String(m.heartbeat?.periodS ?? DEFAULTS.periodS),
+    cronExpr: m.heartbeat?.cronExpr ?? "",
+    // The zone of a period means nothing, so an expression starts with the browser's.
+    timezone: m.heartbeat?.cronExpr != null ? m.heartbeat.timezone : browserZone(),
     graceS: String(m.heartbeat?.graceS ?? DEFAULTS.graceS),
     services: (m.services ?? []).join(", "),
   };
@@ -138,6 +148,9 @@ const range = (min: number, max: number) => {
   const message = `Use ${min} to ${max}`;
   return { min: { value: min, message }, max: { value: max, message } };
 };
+
+const scheduleOf = (v: Pick<Values, "scheduleKind" | "periodS" | "cronExpr" | "timezone">): CronSchedule =>
+  v.scheduleKind === "CRON" ? { cronExpr: cleanCron(v.cronExpr), timezone: v.timezone } : { periodS: Number(v.periodS) };
 
 const optInt = (s: string) => (s.trim() === "" ? null : Number(s));
 
@@ -185,7 +198,7 @@ function MonitorFields(props: FieldsProps) {
   const [replaceHeaders, setReplaceHeaders] = useState(editing === null);
 
   const { register, handleSubmit, formState, setError, clearErrors, watch, setValue, getValues } = useForm<Values>({
-    defaultValues: editing ? valuesFrom(editing) : DEFAULTS,
+    defaultValues: editing ? valuesFrom(editing) : { ...DEFAULTS, timezone: browserZone() },
     shouldFocusError: false, // the effect below does it, for the API's errors too
   });
   const { errors, isSubmitting } = formState;
@@ -219,6 +232,9 @@ function MonitorFields(props: FieldsProps) {
   const cron = type === "HEARTBEAT";
   const port = isPortType(type);
   const stored = editing?.heartbeat;
+  const byExpression = watch("scheduleKind") === "CRON";
+  const cronExpr = watch("cronExpr");
+  const [zones] = useState(() => timeZones(browserZone(), ...(stored?.cronExpr != null ? [stored.timezone] : [])));
   const method = watch("method");
   const address = watch("target");
   const hasCertificate = (t: MonitorType, target: string) =>
@@ -305,11 +321,14 @@ function MonitorFields(props: FieldsProps) {
     const graceS = Number(v.graceS);
     try {
       if (editing) {
-        // A cron expression has no period: leaving it out keeps it.
-        await update.mutateAsync({ name, graceS, ...(stored?.cronExpr == null && { periodS: Number(v.periodS) }), ...servicesPatch(v) });
+        // Only what the user changed: a new schedule or waiting time starts the count again.
+        const before = formState.defaultValues as Values;
+        const schedule = scheduleOf(v);
+        const same = JSON.stringify(schedule) === JSON.stringify(scheduleOf(before));
+        await update.mutateAsync({ name, ...(!same && schedule), ...(v.graceS !== before.graceS && { graceS }), ...servicesPatch(v) });
         void navigate(`/app/monitors/${editing.id}`);
       } else {
-        const m = await createCron.mutateAsync({ type: "HEARTBEAT", name, periodS: Number(v.periodS), graceS, ...servicesPatch(v) });
+        const m = await createCron.mutateAsync({ type: "HEARTBEAT", name, ...scheduleOf(v), graceS, ...servicesPatch(v) });
         void navigate(`/app/monitors/${m.id}`);
       }
     } catch (e) {
@@ -476,44 +495,97 @@ function MonitorFields(props: FieldsProps) {
         </div>
 
         {cron && (
-          <div className={styles.row}>
-            {stored?.cronExpr != null ? (
+          <>
+            <div className={styles.row}>
               <div className={s.field}>
-                <span className={styles.label}>Schedule</span>
-                <span className={s.mono}>{scheduleText(stored)}</span>
+                <label htmlFor={`${uid}-scheduleKind`}>Schedule</label>
+                <select
+                  className={s.input}
+                  {...field("scheduleKind")}
+                  {...register("scheduleKind", { onChange: () => clearErrors(["periodS", "cronExpr", "timezone"]) })}
+                >
+                  <option value="PERIOD">Every N minutes, hours or days</option>
+                  <option value="CRON">Cron expression</option>
+                </select>
               </div>
-            ) : (
+              {byExpression ? (
+                <div className={s.field}>
+                  <label htmlFor={`${uid}-cronExpr`}>Cron expression</label>
+                  <input
+                    className={s.input}
+                    placeholder="0 3 * * *"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    {...field("cronExpr", true)}
+                    {...register("cronExpr", { validate: (v) => cronProblem(v) ?? true })}
+                  />
+                  {help(
+                    "cronExpr",
+                    <>
+                      Minute, hour, day of the month, month and day of the week.
+                      <span role="status">{sundayAs7(cronExpr) && " For Sunday, write 0 instead of 7. Friday to Sunday is 5,6,0."}</span>
+                    </>,
+                  )}
+                  {err("cronExpr")}
+                </div>
+              ) : (
+                <div className={s.field}>
+                  <label htmlFor={`${uid}-periodS`}>How often it runs</label>
+                  <select className={s.input} {...field("periodS", true)} {...register("periodS")}>
+                    {withStored(PERIODS_S, stored?.periodS).map((p) => (
+                      <option key={p} value={String(p)}>
+                        {capital(every(p))}
+                      </option>
+                    ))}
+                  </select>
+                  {help("periodS", "The next ping is expected this long after the last one.")}
+                  {err("periodS")}
+                </div>
+              )}
+            </div>
+            <div className={styles.row}>
+              {byExpression && (
+                <div className={s.field}>
+                  <label htmlFor={`${uid}-timezone`}>Time zone</label>
+                  <select className={s.input} {...field("timezone", true)} {...register("timezone")}>
+                    {zones.map((z) => (
+                      <option key={z} value={z}>
+                        {z}
+                      </option>
+                    ))}
+                  </select>
+                  {help(
+                    "timezone",
+                    "The zone the job's own schedule uses. When the clocks change, an hourly job isn't checked during the repeated hour in autumn, and a job in the skipped hour in spring isn't checked that day.",
+                  )}
+                  {err("timezone")}
+                </div>
+              )}
               <div className={s.field}>
-                <label htmlFor={`${uid}-periodS`}>How often it runs</label>
-                <select className={s.input} {...field("periodS", true)} {...register("periodS")}>
-                  {withStored(PERIODS_S, stored?.periodS).map((p) => (
-                    <option key={p} value={String(p)}>
-                      {capital(every(p))}
+                <label htmlFor={`${uid}-graceS`}>How long to wait before alerting</label>
+                <select className={s.input} {...field("graceS", true)} {...register("graceS")}>
+                  {withStored(GRACES_S, stored?.graceS).map((g) => (
+                    <option key={g} value={String(g)}>
+                      {g === 0 ? "Don't wait" : amount(g)}
                     </option>
                   ))}
                 </select>
-                {help("periodS", "The next ping is expected this long after the last one.")}
-                {err("periodS")}
+                {help(
+                  "graceS",
+                  byExpression
+                    ? "Choose longer than the job runs: it pings at its end, and the expression only says when it starts. After this time, the run counts as missed."
+                    : "Room for a late start or a longer run. After it, the run counts as missed.",
+                )}
+                {err("graceS")}
               </div>
-            )}
-            <div className={s.field}>
-              <label htmlFor={`${uid}-graceS`}>How long to wait before alerting</label>
-              <select className={s.input} {...field("graceS", true)} {...register("graceS")}>
-                {withStored(GRACES_S, stored?.graceS).map((g) => (
-                  <option key={g} value={String(g)}>
-                    {g === 0 ? "Don't wait" : amount(g)}
-                  </option>
-                ))}
-              </select>
-              {help("graceS", "Room for a late start or a longer run. After it, the run counts as missed.")}
-              {err("graceS")}
             </div>
             {!editing && (
-              <p className={styles.help} style={{ gridColumn: "1 / -1", margin: 0 }}>
+              <p className={styles.help} style={{ margin: 0 }}>
                 After saving you get a URL that the job calls at the end of every run. No alert is sent before its first call.
               </p>
             )}
-          </div>
+          </>
         )}
 
         {type === "KEYWORD" && (

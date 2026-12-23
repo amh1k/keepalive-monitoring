@@ -223,7 +223,7 @@ describe("the services of a monitor", () => {
     renderApp(`/app/monitors/${MID}/edit`);
     await userEvent.type(await field(), ", api");
     await save();
-    await waitFor(() => expect(patches).toEqual([{ name: "Nightly backup", periodS: 86_400, graceS: 300, services: ["backup", "api"] }]));
+    await waitFor(() => expect(patches).toEqual([{ name: "Nightly backup", services: ["backup", "api"] }]));
   });
 
   it("a new monitor sends them", async () => {

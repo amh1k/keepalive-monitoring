@@ -33,6 +33,48 @@ export function scheduleText(h: Pick<Heartbeat, "periodS" | "cronExpr" | "timezo
   return h.periodS !== null ? every(h.periodS) : "not set";
 }
 
+/** As the API stores an expression. */
+export const cleanCron = (expr: string) => expr.replace(/[ \t]+/g, " ").trim();
+
+/** What is wrong with the form of an expression, as the API checks it; null when nothing is. Its values are the scheduler's to judge. */
+export function cronProblem(expr: string): string | null {
+  const e = cleanCron(expr);
+  if (e.length > 100) return "A cron expression has at most 100 characters";
+  if (e !== "" && !/^[0-9A-Za-z*/, -]+$/.test(e)) return "A cron expression can only have letters, digits, spaces and * / , -";
+  return e.split(" ").length === 5 ? null : "A cron expression has five fields: minute, hour, day of the month, month and day of the week";
+}
+
+/** Sunday written as 7, as many crontabs allow and the scheduler doesn't. */
+export const sundayAs7 = (expr: string) => /(^|[,-])7($|[,-])/.test(cleanCron(expr).split(" ")[4] ?? "");
+
+/** The browser's time zone, or UTC when it gives none that the API would take. */
+export function browserZone(): string {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone as string | undefined;
+  return zone && zone !== "Etc/Unknown" && /^[A-Z][A-Za-z_]+(\/[A-Z][A-Za-z0-9_+-]*){1,2}$/.test(zone) ? zone : "UTC";
+}
+
+/** UTC, then every zone this browser lists, and `also` where the list has them under another name. */
+export function timeZones(...also: string[]): string[] {
+  const names = new Set([...(Intl.supportedValuesOf?.("timeZone") ?? []), ...also]);
+  names.delete("UTC");
+  return ["UTC", ...[...names].sort()];
+}
+
+/** "Wednesday, 16 December, 03:00" in a time zone; null when this browser doesn't know the zone. */
+export function zonedWhen(iso: string, timeZone: string, now: number): string | null {
+  try {
+    const format = new Intl.DateTimeFormat("en-GB", {
+      timeZone, weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    });
+    const read = (t: number) => Object.fromEntries(format.formatToParts(t).map((p) => [p.type, p.value]));
+    const at = read(Date.parse(iso));
+    const year = at.year === read(now).year ? "" : ` ${at.year}`;
+    return `${at.weekday}, ${at.day} ${at.month}${year}, ${at.hour}:${at.minute}`;
+  } catch {
+    return null;
+  }
+}
+
 /** The crontab time for a period, or null when a crontab can't run a job that often, evenly. */
 export function cronTime(periodS: number): string | null {
   const min = periodS / MIN;

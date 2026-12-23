@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IncidentDetail, MonitorDetail, MonitorSummary, RoundRow } from "../../src/api/types";
-import { cronTime } from "../../src/components/cron";
+import { cronProblem, cronTime } from "../../src/components/cron";
 import { features } from "../../src/features";
 import { situation } from "../../src/pages/Dashboard";
 import { FakeEventSource } from "../fakeEventSource";
@@ -42,6 +42,14 @@ function stub(user: object = member) {
 function cronSummary(over: Partial<MonitorSummary> = {}): MonitorSummary {
   return summary(MID, "Nightly backup", {
     type: "HEARTBEAT", target: null, state: { verdict: "UP", verdictSince: isoAt(T), regionStatus: {} }, ...over,
+  });
+}
+
+/** The browser's own zone, whatever this machine's is. */
+function browserZone(timeZone: string | undefined) {
+  const real = Intl.DateTimeFormat.prototype.resolvedOptions;
+  vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
+    return { ...real.call(this), timeZone: timeZone as string };
   });
 }
 
@@ -206,24 +214,261 @@ describe("editing a cron job", () => {
     expect(screen.queryByLabelText("URL")).toBeNull();
     await userEvent.selectOptions(screen.getByLabelText("How long to wait before alerting"), "1 hour");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", periodS: 86_400, graceS: 3600 }));
+    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", graceS: 3600 }));
   });
 
   it("keeps a period that the list doesn't have", async () => {
     monitor = cronDetail({ periodS: 5400, graceS: 45 });
     const body = await edit();
     expect(screen.getByLabelText("How often it runs")).toHaveDisplayValue("Every 90 minutes");
+    expect(screen.getByLabelText("How long to wait before alerting")).toHaveDisplayValue("45 seconds");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", periodS: 5400, graceS: 45 }));
+    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup" }));
   });
 
-  it("leaves a cron expression alone", async () => {
+  it.each([
+    ["a period", {}],
+    ["an expression", { periodS: null, cronExpr: "0 3 * * *", timezone: "Europe/Berlin" }],
+  ])("changing only the name does not send the schedule: %s", async (_, hb) => {
+    monitor = cronDetail(hb);
+    const body = await edit();
+    await userEvent.type(screen.getByLabelText("Name"), " 2");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup 2" }));
+  });
+
+  it("shows a stored expression, and sends the zone with a changed one", async () => {
+    // A valid name that is in no browser's list.
+    monitor = cronDetail({ periodS: null, cronExpr: "0 3 * * *", timezone: "US/Eastern" });
+    const body = await edit();
+    expect(screen.getByLabelText("Schedule")).toHaveDisplayValue("Cron expression");
+    expect(screen.getByLabelText("Cron expression")).toHaveValue("0 3 * * *");
+    expect(screen.getByLabelText("Time zone")).toHaveValue("US/Eastern");
+    expect(screen.queryByLabelText("How often it runs")).toBeNull();
+    await userEvent.clear(screen.getByLabelText("Cron expression"));
+    await userEvent.type(screen.getByLabelText("Cron expression"), "0 4 * * *");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", cronExpr: "0 4 * * *", timezone: "US/Eastern" }));
+  });
+
+  it("a changed zone is sent with its expression", async () => {
     monitor = cronDetail({ periodS: null, cronExpr: "0 3 * * *", timezone: "Europe/Berlin" });
     const body = await edit();
-    expect(screen.queryByLabelText("How often it runs")).toBeNull();
-    expect(screen.getByText("0 3 * * * (Europe/Berlin)")).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Time zone"), "America/New_York");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", graceS: 300 }));
+    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", cronExpr: "0 3 * * *", timezone: "America/New_York" }));
+  });
+
+  it("switches from a period to an expression", async () => {
+    browserZone("Europe/Berlin");
+    const body = await edit();
+    await userEvent.selectOptions(screen.getByLabelText("Schedule"), "Cron expression");
+    expect(screen.getByLabelText("Time zone")).toHaveValue("Europe/Berlin");
+    await userEvent.type(screen.getByLabelText("Cron expression"), "0 3 * * *");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", cronExpr: "0 3 * * *", timezone: "Europe/Berlin" }));
+  });
+
+  it("switches from an expression to a period, whatever is left in the other field", async () => {
+    monitor = cronDetail({ periodS: null, cronExpr: "0 3 * * *", timezone: "Europe/Berlin" });
+    const body = await edit();
+    await userEvent.clear(screen.getByLabelText("Cron expression"));
+    await userEvent.selectOptions(screen.getByLabelText("Schedule"), "Every N minutes, hours or days");
+    await userEvent.selectOptions(screen.getByLabelText("How often it runs"), "Every day");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", periodS: 86_400 }));
+  });
+});
+
+describe("a cron expression in the form", () => {
+  async function open(zone: string | undefined = "Europe/Berlin") {
+    const posts: unknown[] = [];
+    monitor = newCron();
+    rounds = [];
+    browserZone(zone);
+    server.use(
+      http.post(url("/api/v2/monitors"), async ({ request }) => {
+        posts.push(await request.json());
+        return HttpResponse.json({ monitor, pingUrl: PING_URL }, { status: 201 });
+      }),
+    );
+    renderApp("/app/monitors/new");
+    await userEvent.selectOptions(await screen.findByLabelText("Type"), "HEARTBEAT");
+    await userEvent.type(screen.getByLabelText("Name"), "Nightly backup");
+    await userEvent.selectOptions(screen.getByLabelText("Schedule"), "Cron expression");
+    return posts;
+  }
+  const save = () => userEvent.click(screen.getByRole("button", { name: "Create monitor" }));
+
+  it("sends an expression and a zone", async () => {
+    const posts = await open();
+    expect(screen.getByLabelText("Time zone")).toHaveValue("Europe/Berlin");
+    expect(screen.queryByLabelText("How often it runs")).toBeNull();
+    await userEvent.type(screen.getByLabelText("Cron expression"), " 30  2 * * 1-5 ");
+    await save();
+    await screen.findByRole("group", { name: "Ping URL" });
+    expect(posts).toEqual([{ type: "HEARTBEAT", name: "Nightly backup", cronExpr: "30 2 * * 1-5", timezone: "Europe/Berlin", graceS: 300 }]);
+  });
+
+  it.each([
+    ["Asia/Kolkata", "Asia/Kolkata"],
+    ["Asia/Calcutta", "Asia/Calcutta"],
+    ["UTC", "UTC"],
+    ["Etc/Unknown", "UTC"],
+    [undefined, "UTC"],
+  ])("a browser in %s starts with %s", async (zone, value) => {
+    browserZone(zone);
+    renderApp("/app/monitors/new");
+    await userEvent.selectOptions(await screen.findByLabelText("Type"), "HEARTBEAT");
+    await userEvent.selectOptions(screen.getByLabelText("Schedule"), "Cron expression");
+    const select = screen.getByLabelText<HTMLSelectElement>("Time zone");
+    expect(select).toHaveValue(value);
+    const names = [...select.options].map((o) => o.value);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names).toEqual(expect.arrayContaining(["UTC", "Europe/Berlin", "America/New_York"]));
+  });
+
+  it("checks only the form of an expression, as the API does", () => {
+    for (const good of ["0 3 * * *", "*/5 0-6 1,15 JAN-MAR mon", "99 99 99 99 99", " 0\t3  * * * "]) expect(cronProblem(good)).toBeNull();
+    for (const bad of ["", "0 3 * *", "0 0 3 * * *", "@daily", "TZ=UTC 0 3 * * *"]) expect(cronProblem(bad)).not.toBeNull();
+    expect(cronProblem(`${"1,".repeat(46)}1 * * * *`)).toMatch(/at most 100 characters/);
+    expect(cronProblem(`${"1,".repeat(45)}11 * * * *`)).toBeNull();
+  });
+
+  it("a rejected expression keeps the focus and sends nothing", async () => {
+    const posts = await open();
+    await userEvent.type(screen.getByLabelText("Cron expression"), "@daily");
+    await save();
+    expect(await screen.findByTestId("error-cronExpr")).toHaveTextContent("A cron expression can only have letters, digits, spaces and * / , -");
+    expect(screen.getByLabelText("Cron expression")).toHaveFocus();
+    expect(posts).toEqual([]);
+  });
+
+  it("says to write 0 for a Sunday written as 7, and only then", async () => {
+    await open();
+    const field = screen.getByLabelText("Cron expression");
+    await userEvent.type(field, "7 7 7 7 0");
+    expect(screen.queryByText(/For Sunday, write 0 instead of 7/)).toBeNull();
+    await userEvent.clear(field);
+    await userEvent.type(field, "0 3 * * 5-7");
+    expect(screen.getByText(/For Sunday, write 0 instead of 7/)).toBeInTheDocument();
+  });
+
+  it("says what the waiting time and the clock changes mean", async () => {
+    await open();
+    expect(screen.getByLabelText("How long to wait before alerting")).toHaveAccessibleDescription(/longer than the job runs.*pings at its end/);
+    expect(screen.getByLabelText("Time zone")).toHaveAccessibleDescription(/hourly job isn't checked during the repeated hour in autumn.*skipped hour in spring isn't checked that day/);
+  });
+
+  it("puts the API's answer at the field", async () => {
+    await open();
+    server.use(
+      http.post(url("/api/v2/monitors"), () =>
+        HttpResponse.json(
+          { error: { code: "VALIDATION_FAILED", message: "Invalid", details: [{ path: ["timezone"], message: "Unknown time zone" }] } },
+          { status: 400 },
+        ),
+      ),
+    );
+    await userEvent.type(screen.getByLabelText("Cron expression"), "0 3 * * *");
+    await save();
+    expect(await screen.findByTestId("error-timezone")).toHaveTextContent("Unknown time zone");
+  });
+});
+
+describe("a cron expression on the job's page", () => {
+  const cron = { periodS: null, cronExpr: "0 3 * * *", timezone: "Europe/Berlin" };
+  const NEXT = isoAt(T + 14 * HOUR); // 02:00 UTC, 03:00 in Berlin
+  const facts = () => screen.getByTestId("cron-facts");
+
+  it("shows the next run in that zone", async () => {
+    monitor = cronDetail({ ...cron, nextDueAt: NEXT });
+    await openPage();
+    expect(facts()).toHaveTextContent("Schedule0 3 * * * (Europe/Berlin)");
+    expect(facts()).toHaveTextContent("Next runWednesday, 16 December, 03:00 in Europe/Berlin, in 12 h");
+    expect(facts()).toHaveTextContent("16 December, 02:00:00 UTC");
+    expect(facts()).toHaveTextContent("Without a ping by 16 December, 02:05:00 UTC, the run counts as missed.");
+    expect(page().textContent).not.toMatch(/Checking the schedule|Next ping/);
+  });
+
+  it("before the first ping there is a next run, but no deadline", async () => {
+    monitor = newCron();
+    monitor.heartbeat = { ...monitor.heartbeat!, ...cron, nextDueAt: NEXT };
+    rounds = [];
+    await openPage();
+    expect(facts()).toHaveTextContent("03:00 in Europe/Berlin");
+    expect(page().textContent).not.toMatch(/counts as missed/);
+    expect(screen.getByText(/Nothing is judged and no alert is sent until the job calls its ping URL/)).toBeInTheDocument();
+  });
+
+  it("a zone this browser doesn't know leaves the time in UTC", async () => {
+    monitor = cronDetail({ ...cron, timezone: "Mars/Base", nextDueAt: NEXT });
+    await openPage();
+    expect(facts()).toHaveTextContent("Next run16 December, 02:00:00 UTC, in 12 h");
+  });
+
+  it("a run that is due and not missed yet", async () => {
+    monitor = cronDetail({ ...cron, nextDueAt: isoAt(T + 2 * HOUR - 2 * MIN) });
+    await openPage();
+    expect(facts()).toHaveTextContent("Next runwas due Tuesday, 15 December, 14:58 in Europe/Berlin, 2 min ago");
+  });
+
+  it("shows a schedule error and says no alerts are sent", async () => {
+    const error = "The day of the week (fifth field) isn't valid. Use 0 to 6 or SUN to SAT. Sunday is 0, not 7.";
+    monitor = newCron();
+    monitor.heartbeat = { ...monitor.heartbeat!, ...cron, cronExpr: "0 3 * * 7", scheduleError: error };
+    rounds = [];
+    await openPage();
+    expect(facts()).toHaveTextContent(error);
+    expect(facts()).toHaveTextContent("No missed-run alerts are sent until this is fixed. Pings are still recorded.");
+    expect(within(facts()).getByRole("link", { name: "Change the schedule" })).toHaveAttribute("href", `/app/monitors/${MID}/edit`);
+    expect(page().textContent).not.toMatch(/Checking the schedule|Next run|until the job calls/);
+  });
+
+  it("checks the schedule until the answer is there, then stops asking", async () => {
+    monitor = newCron({ updatedAt: isoAt(T + 2 * HOUR) });
+    monitor.heartbeat = { ...monitor.heartbeat!, ...cron };
+    await openPage();
+    expect(facts()).toHaveTextContent("Checking the schedule");
+    monitor = { ...monitor, heartbeat: { ...monitor.heartbeat!, nextDueAt: NEXT } };
+    await waitFor(() => expect(facts()).toHaveTextContent("03:00 in Europe/Berlin"), { timeout: 4000 });
+    expect(page().textContent).not.toMatch(/Checking the schedule/);
+    // Past the one read after a change, which every cron job has.
+    await new Promise((r) => setTimeout(r, 4500));
+    const before = monitorGets;
+    await new Promise((r) => setTimeout(r, 3000));
+    expect(monitorGets).toBe(before);
+  });
+
+  it("says when the answer takes longer than usual, and still takes it", async () => {
+    monitor = cronDetail(cron);
+    monitor.heartbeat!.nextDueAt = null;
+    await openPage();
+    expect(facts()).toHaveTextContent("Checking the schedule");
+    vi.setSystemTime(T + 2 * HOUR + 31_000);
+    await waitFor(() => expect(facts()).toHaveTextContent("Checking the schedule takes longer than usual."), { timeout: 4000 });
+    monitor = cronDetail({ ...cron, nextDueAt: NEXT });
+    await waitFor(() => expect(facts()).toHaveTextContent("03:00 in Europe/Berlin"), { timeout: 13_000 });
+  });
+
+  it("a paused job is checked after it is resumed", async () => {
+    monitor = cronDetail({ ...cron, nextDueAt: null }, { pausedAt: isoAt(T + HOUR) });
+    await openPage();
+    expect(facts()).toHaveTextContent("The schedule is checked after the monitor is resumed.");
+    expect(facts()).not.toHaveTextContent("Checking the schedule");
+    const before = monitorGets;
+    await new Promise((r) => setTimeout(r, 2500));
+    expect(monitorGets).toBe(before);
+  });
+
+  it("a live ping doesn't put a known schedule back to being checked", async () => {
+    monitor = cronDetail({ ...cron, nextDueAt: NEXT });
+    await openPage();
+    const at = T + 2 * HOUR;
+    server.use(http.get(url(`/api/v2/monitors/${MID}`), () => new Promise<never>(() => {})));
+    act(() => FakeEventSource.last.emit("live", live(at, "VERDICT_UP", { ok: true })));
+    await waitFor(() => expect(facts()).toHaveTextContent("Last ping14:00:00 UTC"));
+    expect(facts()).not.toHaveTextContent("Checking the schedule");
   });
 });
 
