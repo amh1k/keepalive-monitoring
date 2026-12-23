@@ -118,8 +118,14 @@
   justify-content: space-between;
 }
 
+.example {
+  margin: 14px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .callout {
-  margin: 22px 0 0;
+  margin: 16px 0 0;
   padding: 14px 16px;
   border-left: 2px solid var(--accent);
   background: color-mix(in srgb, var(--accent) 7%, transparent);

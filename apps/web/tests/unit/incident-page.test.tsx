@@ -124,6 +124,29 @@ describe("incident page", () => {
     expect(screen.queryByText(/your team/)).toBeNull();
   });
 
+  it("the time to open counts from the first failed check, and the last good check bounds when it broke", async () => {
+    inc = incidentDetail({ firstFailureAt: isoAt(T), openedAt: isoAt(T + 62_000), timeToDetectMs: 62_000 });
+    stub();
+    renderApp(`/app/incidents/${IID}`);
+    expect(await screen.findByText(/after the first failed check/)).toHaveTextContent("Opened 1 min 2 s after the first failed check");
+    expect(screen.getByText("First failed check")).toHaveTextContent("First failed check 12:00:00 UTC");
+    expect(await screen.findByText("Last good check")).toHaveTextContent("Last good check 11:56:40 UTC");
+    expect(screen.queryByText(/Detected in/)).toBeNull();
+  });
+
+  it.each([
+    ["not loaded", () => [round(T, "DOWN")]],
+    ["only degraded", () => [round(T, "DOWN"), round(T - 60_000, "DEGRADED"), round(T - 120_000, "UP")]],
+    ["down before", () => [round(T, "DOWN"), round(T - 60_000, "DOWN"), round(T - 120_000, "UP")]],
+  ])("no last good check when the check before is %s", async (_, list) => {
+    inc = incidentDetail({ firstFailureAt: isoAt(T) });
+    stub();
+    rounds = list();
+    renderApp(`/app/incidents/${IID}`);
+    await screen.findAllByTestId("strip-cell");
+    expect(screen.queryByText("Last good check")).toBeNull();
+  });
+
   it("an incident older than the loaded rounds says so instead of showing an empty strip", async () => {
     inc = incidentDetail({ status: "RESOLVED", resolvedAt: isoAt(T + 50_000), durationMs: 50_000 });
     stub();

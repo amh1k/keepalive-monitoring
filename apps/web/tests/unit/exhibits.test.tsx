@@ -70,6 +70,7 @@ describe("exhibits show their still frame off screen", () => {
     inMotion(<RequestAnatomy />);
     expect(screen.getByRole("button", { name: "Singapore" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText(/DNS took 212 ms/)).toBeInTheDocument();
+    expect(screen.getByText("Example times. The animation runs slower than a real request.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Virginia" }));
     expect(screen.getByRole("button", { name: "Virginia" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText(/96 ms from start to finish/)).toBeInTheDocument();

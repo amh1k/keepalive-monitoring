@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import { Link, useParams } from "react-router";
 import { ApiError } from "../api/client";
 import { keys, useAcknowledge, useIncident, useRounds } from "../api/queries";
-import type { IncidentDetail } from "../api/types";
+import type { IncidentDetail, RoundRow } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import { AlertPath } from "../components/AlertPath";
 import s from "../components/app.module.css";
@@ -78,6 +78,17 @@ function Path({ incident, rounds, pressedAt }: { incident: IncidentDetail; round
   );
 }
 
+/** What the time to open counts from: the first failure we saw. The site may have broken any time before it. */
+const COUNTS_FROM = { missed: "the deadline", failed: "the job's report" } as const;
+
+/** The check right before the first failed one, when it is loaded and was good: the site broke after it. */
+function lastGoodCheck(inc: IncidentDetail, rounds: RoundRow[] = []): RoundRow | null {
+  const before = rounds
+    .filter((r) => r.verdict && r.verdict !== "UNKNOWN" && Date.parse(r.scheduledAt) < Date.parse(inc.firstFailureAt))
+    .sort((a, b) => Date.parse(b.scheduledAt) - Date.parse(a.scheduledAt))[0];
+  return before?.verdict === "UP" ? before : null;
+}
+
 /** The heading when the incident has no summary. */
 function fallback(inc: IncidentDetail, cities: string): string {
   const cause = cronCause(inc);
@@ -132,6 +143,7 @@ function Incident({ inc }: { inc: IncidentDetail }) {
   // A time alone is enough on the day itself.
   const day = now - Date.parse(inc.openedAt) > 86_400_000 ? `${utcDate(inc.openedAt)}, ` : "";
   const cause = cronCause(inc);
+  const lastGood = cause ? null : lastGoodCheck(inc, rounds.data);
   const cities = joinCities(inc.failingRegions.map(city));
   const length = formatDuration(inc.durationMs ?? now - Date.parse(inc.openedAt));
   return (
@@ -149,16 +161,21 @@ function Incident({ inc }: { inc: IncidentDetail }) {
         <h1 className={s.diag}>{inc.summary ?? fallback(inc, cities)}</h1>
         <div className={s.facts}>
           <span>
-            Detected in <b>{formatDuration(inc.timeToDetectMs)}</b>
+            Opened <b>{formatDuration(inc.timeToDetectMs)}</b> after {cause ? COUNTS_FROM[cause] : "the first failed check"}
           </span>
           {!cause && (
             <span>
               Failed from <b>{cities || "no city"}</b>
             </span>
           )}
+          {lastGood && (
+            <span>
+              Last good check <b>{utcTime(lastGood.scheduledAt)} UTC</b>
+            </span>
+          )}
           <span>
             {/* A missed run's first failure is the deadline that passed. */}
-            {cause === "missed" ? "Expected by" : cause ? "Reported at" : "First failure"} <b>{utcTime(inc.firstFailureAt)} UTC</b>
+            {cause === "missed" ? "Expected by" : cause ? "Reported at" : "First failed check"} <b>{utcTime(inc.firstFailureAt)} UTC</b>
           </span>
           {features.deploys && inc.suspectedDeploy && (
             <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>

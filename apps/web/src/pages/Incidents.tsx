@@ -126,7 +126,7 @@ export function Incidents() {
                 </span>
                 <span className={s.ttd}>
                   <span>{formatDuration(inc.timeToDetectMs)}</span>
-                  <small>to detect</small>
+                  <small>after first failure</small>
                   <small>{day(inc.openedAt, now)}</small>
                 </span>
               </li>
