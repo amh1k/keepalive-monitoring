@@ -112,10 +112,10 @@ func (s *Store) InsertSystemEvents(ctx context.Context, evs []SystemEvent) error
 	return nil
 }
 
-// loadHeartbeatsSQL reads the cron jobs of live monitors. A cron expression has no period yet, so
-// it gets no deadline, but its pings are published.
+// loadHeartbeatsSQL reads the cron jobs of live monitors. Each has a period or a cron
+// expression.
 const loadHeartbeatsSQL = `
-SELECT h.monitor_id::text, coalesce(h.period_s, 0), h.grace_s, h.armed_at, h.last_ping_at,
+SELECT h.monitor_id::text, coalesce(h.period_s, 0), coalesce(h.cron_expr, ''), h.timezone, h.grace_s, h.armed_at, h.last_ping_at,
        coalesce(h.last_ping_ok, true), h.last_run_ms, h.published_ping_at, h.processed_ping_at
 FROM heartbeats h
 JOIN monitors m ON m.id = h.monitor_id
@@ -126,8 +126,8 @@ const maxPingsPerPoll = 1000
 
 func scanHeartbeat(row pgx.CollectableRow) (Heartbeat, error) {
 	var h Heartbeat
-	err := row.Scan(&h.MonitorID, &h.PeriodS, &h.GraceS, &h.ArmedAt, &h.LastPingAt, &h.LastPingOK,
-		&h.LastRunMs, &h.PublishedAt, &h.ProcessedAt)
+	err := row.Scan(&h.MonitorID, &h.PeriodS, &h.CronExpr, &h.Timezone, &h.GraceS, &h.ArmedAt, &h.LastPingAt,
+		&h.LastPingOK, &h.LastRunMs, &h.PublishedAt, &h.ProcessedAt)
 	return h, err
 }
 
@@ -200,22 +200,28 @@ WHERE published_ping_at > coalesce(processed_ping_at, '-infinity') AND published
 	return tag.RowsAffected(), nil
 }
 
-// SetNextDue stores when each monitor's next ping is expected; the zero time stores NULL. Rows that
-// already hold the value are not written.
-func (s *Store) SetNextDue(ctx context.Context, due map[string]time.Time) error {
-	ids, ats := make([]string, 0, len(due)), make([]*time.Time, 0, len(due))
-	for id, at := range due {
-		ids = append(ids, id)
-		if at.IsZero() {
-			ats = append(ats, nil)
-		} else {
-			ats = append(ats, &at)
+// SetNextDue stores when each monitor's next ping is expected, or why its schedule can't be used. Rows
+// that already hold the values are not written, nor are rows that were re-armed since they were read:
+// the answer belongs to the schedule before the change.
+func (s *Store) SetNextDue(ctx context.Context, due map[string]NextDue) error {
+	n := len(due)
+	ids, ats, problems, armed := make([]string, 0, n), make([]*time.Time, 0, n), make([]*string, 0, n), make([]time.Time, 0, n)
+	for id, d := range due {
+		var at *time.Time
+		var problem *string
+		if !d.At.IsZero() {
+			at = &d.At
 		}
+		if d.Error != "" {
+			problem = &d.Error
+		}
+		ids, ats, problems, armed = append(ids, id), append(ats, at), append(problems, problem), append(armed, d.ArmedAt)
 	}
 	_, err := s.Pool.Exec(ctx, `
-UPDATE heartbeats h SET next_due_at = v.due
-FROM unnest($1::uuid[], $2::timestamptz[]) AS v(id, due)
-WHERE h.monitor_id = v.id AND h.next_due_at IS DISTINCT FROM v.due`, ids, ats)
+UPDATE heartbeats h SET next_due_at = v.due, schedule_error = v.problem
+FROM unnest($1::uuid[], $2::timestamptz[], $3::text[], $4::timestamptz[]) AS v(id, due, problem, armed)
+WHERE h.monitor_id = v.id AND h.armed_at = v.armed
+  AND (h.next_due_at, h.schedule_error) IS DISTINCT FROM (v.due, v.problem)`, ids, ats, problems, armed)
 	if err != nil {
 		return fmt.Errorf("set next due: %w", err)
 	}

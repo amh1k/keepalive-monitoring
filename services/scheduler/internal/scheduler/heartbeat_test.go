@@ -141,9 +141,11 @@ type fakeHBStore struct {
 	rows    map[string]Heartbeat
 	down    bool
 	markErr bool
-	due     map[string]time.Time
-	rewinds int
-	onMark  func() // runs before a mark is stored
+	due     map[string]NextDue
+	// dueWrites counts how often each row was sent to SetNextDue.
+	dueWrites map[string]int
+	rewinds   int
+	onMark    func() // runs before a mark is stored
 }
 
 var errDown = errors.New("database down")
@@ -203,12 +205,13 @@ func (s *fakeHBStore) RewindPublished(context.Context) (int64, error) {
 	return 0, nil
 }
 
-func (s *fakeHBStore) SetNextDue(_ context.Context, due map[string]time.Time) error {
+func (s *fakeHBStore) SetNextDue(_ context.Context, due map[string]NextDue) error {
 	if s.down {
 		return errDown
 	}
-	for id, at := range due {
-		s.due[id] = at
+	for id, d := range due {
+		s.due[id] = d
+		s.dueWrites[id]++
 	}
 	return nil
 }
@@ -237,7 +240,7 @@ func newHBRun(t *testing.T, store *fakeHBStore, at float64) *hbRun {
 }
 
 func hbStore(hs ...Heartbeat) *fakeHBStore {
-	s := &fakeHBStore{rows: map[string]Heartbeat{}, due: map[string]time.Time{}}
+	s := &fakeHBStore{rows: map[string]Heartbeat{}, due: map[string]NextDue{}, dueWrites: map[string]int{}}
 	for _, h := range hs {
 		s.rows[h.MonitorID] = h
 	}
@@ -279,7 +282,7 @@ func (r *hbRun) want(want ...string) {
 func TestMissesRepeatOncePerPeriod(t *testing.T) {
 	r := newHBRun(t, hbStore(minuteJob("a")), 1)
 	r.at(1)
-	if !r.store.due["a"].Equal(after(60)) {
+	if !r.store.due["a"].At.Equal(after(60)) {
 		t.Fatalf("next due %v", r.store.due["a"])
 	}
 	r.at(91.9) // still settling
@@ -289,7 +292,7 @@ func TestMissesRepeatOncePerPeriod(t *testing.T) {
 	r.at(94)
 	r.at(140)
 	r.want("miss@90")
-	if !r.store.due["a"].Equal(after(120)) {
+	if !r.store.due["a"].At.Equal(after(120)) {
 		t.Fatalf("next due %v", r.store.due["a"])
 	}
 	r.at(152)
@@ -306,7 +309,7 @@ func TestNoDeadlineBeforeTheFirstPing(t *testing.T) {
 	r := newHBRun(t, hbStore(h), 0)
 	r.at(5000)
 	r.want()
-	if due, ok := r.store.due["a"]; !ok || !due.IsZero() {
+	if due, ok := r.store.due["a"]; !ok || !due.At.IsZero() {
 		t.Fatalf("next due %v %v", due, ok)
 	}
 	r.store.ping("a", after(5001), true)
@@ -700,33 +703,87 @@ func TestHeartbeatStore(t *testing.T) {
 		t.Fatal("still unpublished")
 	}
 
-	row := func() (due *time.Time, xmin string) {
+	row := func() (due *time.Time, problem *string, xmin string) {
 		t.Helper()
-		if err := f.owner.QueryRow(ctx, `SELECT next_due_at, xmin::text FROM heartbeats WHERE monitor_id = $1`, id).Scan(&due, &xmin); err != nil {
+		if err := f.owner.QueryRow(ctx, `SELECT next_due_at, schedule_error, xmin::text FROM heartbeats WHERE monitor_id = $1`, id).
+			Scan(&due, &problem, &xmin); err != nil {
 			t.Fatal(err)
 		}
-		return due, xmin
+		return due, problem, xmin
+	}
+	set := func(d NextDue) {
+		t.Helper()
+		if err := st.SetNextDue(ctx, map[string]NextDue{id: d}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	want := pingAt.Add(time.Hour)
-	if err := st.SetNextDue(ctx, map[string]time.Time{id: want}); err != nil {
-		t.Fatal(err)
+	set(NextDue{At: want, ArmedAt: h.ArmedAt})
+	due, problem, xmin := row()
+	if due == nil || !due.Equal(want) || problem != nil {
+		t.Fatalf("next_due_at %v, schedule_error %v", due, problem)
 	}
-	due, xmin := row()
-	if due == nil || !due.Equal(want) {
-		t.Fatalf("next_due_at %v", due)
-	}
-	if err := st.SetNextDue(ctx, map[string]time.Time{id: want}); err != nil {
-		t.Fatal(err)
-	}
-	if _, again := row(); again != xmin {
+	set(NextDue{At: want, ArmedAt: h.ArmedAt})
+	if _, _, again := row(); again != xmin {
 		t.Fatal("an unchanged row was written")
 	}
-	if err := st.SetNextDue(ctx, map[string]time.Time{id: {}}); err != nil {
-		t.Fatal(err)
+	// An answer to an older schedule: the API re-armed the row meanwhile.
+	set(NextDue{Error: "old", ArmedAt: h.ArmedAt.Add(-time.Second)})
+	if _, _, again := row(); again != xmin {
+		t.Fatal("an answer to an older schedule was stored")
 	}
-	if due, _ := row(); due != nil {
-		t.Fatalf("next_due_at %v, want NULL", due)
+	set(NextDue{Error: "bad", ArmedAt: h.ArmedAt})
+	due, problem, xmin = row()
+	if due != nil || problem == nil || *problem != "bad" {
+		t.Fatalf("next_due_at %v, schedule_error %v", due, problem)
 	}
+	set(NextDue{Error: "bad", ArmedAt: h.ArmedAt})
+	if _, _, again := row(); again != xmin {
+		t.Fatal("an unchanged error was written")
+	}
+	set(NextDue{ArmedAt: h.ArmedAt})
+	if due, problem, _ := row(); due != nil || problem != nil {
+		t.Fatalf("next_due_at %v, schedule_error %v, want NULL", due, problem)
+	}
+}
+
+func TestLeaderAnswersAChangedSchedule(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	id, _ := f.insertHeartbeat(86400, 300, time.Hour)
+	broken, _ := f.insertHeartbeat(86400, 300, time.Hour)
+	f.exec(`UPDATE heartbeats SET period_s = NULL, cron_expr = '0 3 * * 7', last_ping_at = NULL WHERE monitor_id = $1`, broken)
+	cfg := f.hbConfig()
+	f.lead(cfg)
+	answer := func(id string) (due *time.Time, problem *string) {
+		t.Helper()
+		if err := f.owner.QueryRow(ctx, `SELECT next_due_at, schedule_error FROM heartbeats WHERE monitor_id = $1`, id).Scan(&due, &problem); err != nil {
+			t.Fatal(err)
+		}
+		return due, problem
+	}
+	eventually(t, 5*time.Second, "the first answers", func() bool {
+		due, _ := answer(id)
+		_, problem := answer(broken)
+		return due != nil && problem != nil
+	})
+	// change does what the API does: the new schedule, a cleared answer and an event.
+	change := func(id, expr, zone string) {
+		t.Helper()
+		f.exec(`UPDATE heartbeats SET period_s = NULL, cron_expr = $2, timezone = $3, armed_at = now(), next_due_at = NULL, schedule_error = NULL
+		        WHERE monitor_id = $1`, id, expr, zone)
+		msg, _ := kapb.MarshalJSON(&kapb.MonitorEvent{MonitorId: id, Op: kapb.MonitorEvent_OP_UPDATED})
+		if err := f.rdb.Publish(ctx, cfg.Events, msg).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change(id, "0 0 30 2 *", "UTC")
+	change(broken, "30 3 * * *", "Asia/Kolkata") // 22:00 UTC, answered before any ping
+	eventually(t, 5*time.Second, "the answers to the change", func() bool {
+		due, problem := answer(id)
+		fixed, none := answer(broken)
+		return due == nil && problem != nil && none == nil && fixed != nil && fixed.UTC().Format("15:04:05") == "22:00:00"
+	})
 }
 
 func TestUnconfirmedPingIsPublishedAgain(t *testing.T) {

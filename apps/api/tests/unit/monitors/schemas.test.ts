@@ -154,6 +154,50 @@ describe("cron job monitors", () => {
     expect(updateMonitorSchema.safeParse({ periodS: 60 }).success).toBe(false);
   });
 
+  const byCron = { type: "HEARTBEAT", name: "Nightly backup", cronExpr: "0 3 * * *", timezone: "Europe/Berlin" };
+  /** The same schedule in a create and an update: both must agree. */
+  const accepted = (schedule: object) => {
+    const created = createMonitorSchema.safeParse({ type: "HEARTBEAT", name: "x", ...schedule }).success;
+    expect(updateHeartbeatSchema.safeParse(schedule).success, JSON.stringify(schedule)).toBe(created);
+    return created;
+  };
+
+  it("accepts five fields and a known zone", () => {
+    expect(createMonitorSchema.parse(byCron)).toEqual({ ...byCron, graceS: 300, services: [] });
+    for (const cronExpr of ["*/5 9-17 * * mon-fri", "0 0 1,15 JAN *", "0 3 * * 7", "0 0 L * *", `0 0 1 1 ${"0,".repeat(45)}0`]) {
+      expect(accepted({ cronExpr, timezone: "UTC" }), cronExpr).toBe(true); // the scheduler judges the values
+    }
+    for (const timezone of ["UTC", "America/New_York", "America/Sao_Paulo", "Asia/Calcutta", "Asia/Kolkata", "America/Argentina/Buenos_Aires", "Europe/Kyiv"]) {
+      expect(accepted({ cronExpr: "0 3 * * *", timezone }), timezone).toBe(true);
+    }
+    // Copied from a crontab.
+    expect(createMonitorSchema.parse({ ...byCron, cronExpr: "  0\t3  * *   * " })).toMatchObject({ cronExpr: "0 3 * * *" });
+    expect(updateHeartbeatSchema.parse({ cronExpr: " 0  3 * * * ", timezone: "UTC" })).toEqual({ cronExpr: "0 3 * * *", timezone: "UTC" });
+  });
+
+  it("refuses a zone prefix and descriptors", () => {
+    for (const cronExpr of [
+      "TZ=UTC 0 3 * * *", "TZ=UTC 3 * * *", "CRON_TZ=UTC 0 3 * *", "@daily", "@every 1h", "", "   ", "0 3 * *", "0 0 3 * * *", "0 3 ? * *", "0 3 * * 1#2",
+      "0 3 * *\n*", "0 3 * * \u0661", `0 0 1 1 ${"0,".repeat(46)}0`, 5, null,
+    ]) {
+      expect(accepted({ cronExpr, timezone: "UTC" }), String(cronExpr)).toBe(false);
+    }
+    for (const timezone of ["", "Mars/Olympus", "Local", "utc", "+02:00", "europe/berlin", "Europe/berlin", "../UTC", " UTC", null]) {
+      expect(accepted({ cronExpr: "0 3 * * *", timezone }), String(timezone)).toBe(false);
+    }
+  });
+
+  it("period or expression, never both", () => {
+    expect(good({ cronExpr: "0 3 * * *", timezone: "UTC" })).toBe(false);
+    expect(createMonitorSchema.safeParse({ type: "HEARTBEAT", name: "x" }).success).toBe(false);
+    for (const schedule of [
+      { periodS: 60, cronExpr: "0 3 * * *", timezone: "UTC" }, { periodS: 60, timezone: "UTC" }, { cronExpr: "0 3 * * *" }, { timezone: "UTC" },
+      { periodS: null, cronExpr: "0 3 * * *", timezone: "UTC" }, { periodS: 60, cronExpr: null },
+    ]) {
+      expect(accepted(schedule), JSON.stringify(schedule)).toBe(false);
+    }
+  });
+
   const issues = (body: unknown) => {
     try {
       parseCreateMonitor(body);
@@ -170,6 +214,17 @@ describe("cron job monitors", () => {
       expect(got[0]).toMatchObject({ code: "invalid_value", message: 'Invalid option: expected one of "HTTP"|"KEYWORD"' });
     }
     expect(issues([])).toMatchObject([{ code: "invalid_type", path: [], message: "Invalid input: expected object, received array" }]);
+  });
+
+  it("a wrong schedule is reported under its field", () => {
+    const paths = (schedule: object) => issues({ type: "HEARTBEAT", name: "x", ...schedule }).map((i) => i.path.join("."));
+    expect(paths({})).toEqual(["periodS"]);
+    expect(paths({ cronExpr: "@daily", timezone: "UTC" })).toEqual(["cronExpr"]);
+    expect(paths({ cronExpr: "0 3 * * *", timezone: "Mars/Olympus" })).toEqual(["timezone"]);
+    expect(paths({ cronExpr: "0 3 * * *" })).toEqual(["timezone"]);
+    expect(paths({ periodS: 60, timezone: "UTC" })).toEqual(["timezone"]);
+    expect(paths({ periodS: 60, cronExpr: "0 3 * * *", timezone: "UTC" })).toEqual(["cronExpr"]);
+    expect(issues({ type: "HEARTBEAT", name: "x", cronExpr: "TZ=UTC 0 3 * * *", timezone: "UTC" })).toHaveLength(1);
   });
 
   it("a known type names its own fields only", () => {

@@ -172,20 +172,64 @@ const createTlsSchema = z
   .superRefine(checkCrossFields);
 export type CreatePortMonitor = z.infer<typeof createTcpSchema> | z.infer<typeof createTlsSchema>;
 
+const TIME_ZONES = new Set(["UTC", ...Intl.supportedValuesOf("timeZone")]);
+
+/** The list has one name per zone, and not every browser uses the same one (Asia/Calcutta, Asia/Kolkata): other names are looked up. */
+function isTimeZone(tz: string): boolean {
+  if (TIME_ZONES.has(tz)) return true;
+  if (!/^[A-Z][A-Za-z_]+(\/[A-Z][A-Za-z0-9_+-]*){1,2}$/.test(tz)) return false;
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Only the form of an expression: the scheduler has the one parser, and answers with nextDueAt or scheduleError. */
+const cronExprSchema = z.string()
+  .transform((e) => e.replace(/[ \t]+/g, " ").trim())
+  .superRefine((e, ctx) => {
+    const issue = (message: string) => ctx.addIssue({ code: "custom", message });
+    if (e.length > 100) issue("A cron expression has at most 100 characters");
+    else if (e !== "" && !/^[0-9A-Za-z*/, -]+$/.test(e)) issue("A cron expression can only have letters, digits, spaces and * / , -");
+    else if (e.split(" ").length !== 5) {
+      issue("A cron expression has five fields: minute, hour, day of the month, month and day of the week");
+    }
+  });
+
 const schedule = {
   periodS: z.number().int().min(60).max(30 * 24 * 3600),
+  cronExpr: cronExprSchema,
+  timezone: z.string().max(64).refine(isTimeZone, "Unknown time zone"),
   graceS: z.number().int().min(0).max(24 * 3600),
 };
+
+/** A period, or an expression with its time zone. The zone is never assumed. */
+function checkSchedule(s: { periodS?: number | undefined; cronExpr?: string | undefined; timezone?: string | undefined }, ctx: z.RefinementCtx): void {
+  const issue = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+  if (s.periodS !== undefined && s.cronExpr !== undefined) issue("cronExpr", "Use a period or a cron expression, not both");
+  else if (s.cronExpr !== undefined && s.timezone === undefined) issue("timezone", "A cron expression needs a time zone");
+  else if (s.cronExpr === undefined && s.timezone !== undefined) issue("timezone", "A time zone needs a cron expression");
+}
 
 const createHeartbeatSchema = z
   .object({
     type: z.literal("HEARTBEAT"),
     name: fields.name,
-    periodS: schedule.periodS,
+    periodS: schedule.periodS.optional(),
+    cronExpr: schedule.cronExpr.optional(),
+    timezone: schedule.timezone.optional(),
     graceS: schedule.graceS.default(300),
     services: fields.services.default([]),
   })
-  .strict();
+  .strict()
+  .superRefine((s, ctx) => {
+    if (s.periodS === undefined && s.cronExpr === undefined && s.timezone === undefined) {
+      ctx.addIssue({ code: "custom", path: ["periodS"], message: "Give a period or a cron expression" });
+    }
+    checkSchedule(s, ctx);
+  });
 export type CreateHeartbeat = z.infer<typeof createHeartbeatSchema>;
 
 /** One member per kind of monitor, each with its own fields. */
@@ -238,7 +282,8 @@ export const updateTlsSchema = z
   .superRefine(checkCrossFields);
 
 /** All that can change about a cron job monitor. */
-export const updateHeartbeatSchema = z.object({ name: fields.name, tags: fields.tags, services: fields.services, ...schedule }).partial().strict();
+export const updateHeartbeatSchema = z.object({ name: fields.name, tags: fields.tags, services: fields.services, ...schedule }).partial().strict()
+  .superRefine(checkSchedule);
 export type UpdateHeartbeat = z.infer<typeof updateHeartbeatSchema>;
 
 const intParam = (def: number, min: number, max: number) =>

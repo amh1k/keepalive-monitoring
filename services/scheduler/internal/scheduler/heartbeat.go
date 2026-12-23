@@ -22,6 +22,9 @@ const (
 	heartbeatQuery = 2 * time.Second
 	missQueue      = 256
 	maxNudges      = 1000
+	// cronSlack is how early a ping may come and still be the run of a cron expression: a server's
+	// clock can be a few seconds fast.
+	cronSlack = time.Minute
 )
 
 // Values of a heartbeat entry (stream.proto).
@@ -38,10 +41,12 @@ const (
 	MissIngestGap = "ingest_gap"
 )
 
-// Heartbeat is one cron job as stored.
+// Heartbeat is one cron job as stored. It has a period or a cron expression.
 type Heartbeat struct {
 	MonitorID   string
-	PeriodS     int // 0: no deadlines
+	PeriodS     int    // 0: see CronExpr
+	CronExpr    string // "": see PeriodS
+	Timezone    string // of CronExpr
 	GraceS      int
 	ArmedAt     time.Time
 	LastPingAt  *time.Time // nil: waiting for the first ping, no deadline
@@ -49,29 +54,69 @@ type Heartbeat struct {
 	LastRunMs   *int32
 	PublishedAt *time.Time
 	ProcessedAt *time.Time
+
+	cron *cronPlan // CronExpr as read; nil: not read yet
 }
 
-// Period returns the time between runs.
+// NextDue is when a job's next ping is expected, before the grace, or why its schedule can't be used.
+type NextDue struct {
+	At      time.Time // zero: none
+	Error   string
+	ArmedAt time.Time // of the row it was calculated from
+}
+
+// Period returns the time between runs; 0 for a cron expression.
 func (h Heartbeat) Period() time.Duration { return time.Duration(h.PeriodS) * time.Second }
 
-// firstMs is the first deadline in whole ms: the later of the last ping and armed_at, rounded down
-// to the ms an entry carries, plus period and grace. Every leader gets the same number.
-func (h Heartbeat) firstMs() (ms int64, ok bool) {
-	if h.LastPingAt == nil || h.PeriodS <= 0 {
+// baseMs is where counting starts, in whole ms: the later of the last ping and armed_at, rounded
+// down to the ms an entry carries. Every leader gets the same number. ok is false before the first ping.
+func (h Heartbeat) baseMs() (ms int64, ok bool) {
+	if h.LastPingAt == nil {
 		return 0, false
 	}
-	base := max(h.LastPingAt.UnixMilli(), h.ArmedAt.UnixMilli())
-	return base + int64(h.PeriodS)*1000 + int64(h.GraceS)*1000, true
+	return max(h.LastPingAt.UnixMilli(), h.ArmedAt.UnixMilli()), true
 }
 
+// firstMs is the first deadline of a job with a period: base plus period and grace.
+func (h Heartbeat) firstMs() (ms int64, ok bool) {
+	base, ok := h.baseMs()
+	if !ok || h.PeriodS <= 0 {
+		return 0, false
+	}
+	return base + int64(h.PeriodS)*1000 + h.graceMs(), true
+}
+
+func (h Heartbeat) graceMs() int64 { return int64(h.GraceS) * 1000 }
+
 func (h Heartbeat) deadlineAt(ms int64) (deadline, expected time.Time) {
-	deadline = time.UnixMilli(ms)
-	return deadline, deadline.Add(-time.Duration(h.GraceS) * time.Second)
+	return time.UnixMilli(ms), time.UnixMilli(ms - h.graceMs())
+}
+
+func (h Heartbeat) plan() *cronPlan {
+	if h.cron != nil {
+		return h.cron
+	}
+	return newCronPlan(h.CronExpr, h.Timezone)
 }
 
 // NextMiss returns the first deadline after `after`, and when the ping was expected (deadline -
-// grace). Deadline n is max(last ping, armed) + n × period + grace, n ≥ 1.
+// grace). With a period, deadline n is max(last ping, armed) + n × period + grace, n ≥ 1. With a cron
+// expression it is the n-th expected time after max(last ping, armed) + 1 minute, plus grace.
 func (h Heartbeat) NextMiss(after time.Time) (deadline, expected time.Time, ok bool) {
+	if h.CronExpr != "" {
+		base, ok := h.baseMs()
+		if !ok {
+			return time.Time{}, time.Time{}, false
+		}
+		// The expected times don't depend on the base, so this is one step however old it is.
+		from := max(base+cronSlack.Milliseconds(), after.UnixMilli()-h.graceMs())
+		t := h.plan().next(time.UnixMilli(from))
+		if t.IsZero() {
+			return time.Time{}, time.Time{}, false
+		}
+		deadline, expected = h.deadlineAt(t.UnixMilli() + h.graceMs())
+		return deadline, expected, true
+	}
 	first, ok := h.firstMs()
 	if !ok {
 		return time.Time{}, time.Time{}, false
@@ -87,6 +132,18 @@ func (h Heartbeat) NextMiss(after time.Time) (deadline, expected time.Time, ok b
 
 // lastMiss returns the latest deadline at or before at; ok is false when none has passed.
 func (h Heartbeat) lastMiss(at time.Time) (deadline time.Time, ok bool) {
+	if h.CronExpr != "" {
+		base, ok := h.baseMs()
+		if !ok {
+			return time.Time{}, false
+		}
+		t := h.plan().last(time.UnixMilli(base+cronSlack.Milliseconds()), time.UnixMilli(at.UnixMilli()-h.graceMs()))
+		if t.IsZero() {
+			return time.Time{}, false
+		}
+		deadline, _ = h.deadlineAt(t.UnixMilli() + h.graceMs())
+		return deadline, true
+	}
 	first, ok := h.firstMs()
 	late := at.UnixMilli() - first
 	if !ok || late < 0 {
@@ -97,11 +154,31 @@ func (h Heartbeat) lastMiss(at time.Time) (deadline time.Time, ok bool) {
 	return deadline, true
 }
 
+// nextDue is what the web app shows. A cron expression has a next run before the first ping too: a
+// new monitor's owner sees that the expression was understood. It is no deadline.
+func (h Heartbeat) nextDue(now time.Time) NextDue {
+	d := NextDue{ArmedAt: h.ArmedAt}
+	if h.CronExpr != "" {
+		p := h.plan()
+		d.Error = p.problem
+		if h.LastPingAt == nil {
+			d.At = p.next(time.UnixMilli(max(h.ArmedAt.Add(cronSlack).UnixMilli(), now.UnixMilli())))
+			return d
+		}
+	}
+	_, d.At, _ = h.NextMiss(now)
+	return d
+}
+
+func (h Heartbeat) sameExpression(o Heartbeat) bool {
+	return h.CronExpr == o.CronExpr && h.Timezone == o.Timezone
+}
+
 // sameSchedule reports whether both have the same deadlines.
 func (h Heartbeat) sameSchedule(o Heartbeat) bool {
-	a, ok1 := h.firstMs()
-	b, ok2 := o.firstMs()
-	return ok1 == ok2 && a == b && h.PeriodS == o.PeriodS && h.GraceS == o.GraceS
+	a, ok1 := h.baseMs()
+	b, ok2 := o.baseMs()
+	return ok1 == ok2 && a == b && h.PeriodS == o.PeriodS && h.GraceS == o.GraceS && h.sameExpression(o)
 }
 
 func (h Heartbeat) unpublished() bool {
@@ -109,7 +186,8 @@ func (h Heartbeat) unpublished() bool {
 }
 
 // GapLead is how long before the expected time an outage of ours can still explain a missing ping:
-// a tenth of the period, at least 60 s and at most 1 h.
+// a tenth of the period, at least 60 s and at most 1 h. A cron expression (period 0) names the time
+// itself, so it gets the 60 s.
 func GapLead(period time.Duration) time.Duration {
 	return min(max(period/10, time.Minute), time.Hour)
 }
@@ -130,7 +208,7 @@ func heartbeatEntry(monitorID, probeID string, at time.Time) *kapb.ResultEntry {
 
 // PingEntry is the entry of h's last ping, which must be set.
 //
-// Its key can't be a miss's: every deadline is at least a period after the last ping, and a miss is
+// Its key can't be a miss's: every deadline is at least a minute after the last ping, and a miss is
 // only reported when no ping is stored for it after the settle time, so a later ping is newer.
 func PingEntry(h Heartbeat) *kapb.ResultEntry {
 	e := heartbeatEntry(h.MonitorID, "api", *h.LastPingAt)
@@ -167,7 +245,7 @@ type HeartbeatStore interface {
 	UnpublishedPings(ctx context.Context) ([]Heartbeat, error)
 	MarkPublished(ctx context.Context, pings map[string]time.Time) error
 	RewindPublished(ctx context.Context) (int64, error)
-	SetNextDue(ctx context.Context, due map[string]time.Time) error
+	SetNextDue(ctx context.Context, due map[string]NextDue) error
 }
 
 type hbItem struct {
@@ -218,8 +296,8 @@ type heartbeats struct {
 
 	byID   map[string]*hbItem // jobs that have a deadline
 	h      hbHeap             // the ones not being judged
-	due    map[string]time.Time
-	nudges map[string]string // monitor → traceparent of the API request that stored its ping
+	due    map[string]NextDue // answers to store with the next poll
+	nudges map[string]string  // monitor → traceparent of the API request that stored its ping
 	rewind bool
 	reload bool
 
@@ -230,7 +308,7 @@ type heartbeats struct {
 func newHeartbeats(ctx context.Context, store HeartbeatStore, sink Sink, settle time.Duration, m *Metrics, log *slog.Logger) *heartbeats {
 	return &heartbeats{
 		ctx: ctx, store: store, sink: sink, metrics: m, log: log, now: time.Now, settle: settle,
-		byID: map[string]*hbItem{}, due: map[string]time.Time{}, nudges: map[string]string{},
+		byID: map[string]*hbItem{}, due: map[string]NextDue{}, nudges: map[string]string{},
 		rewind: true, reload: true,
 		jobs: make(chan missJob, missQueue), verdicts: make(chan missVerdict),
 	}
@@ -344,17 +422,22 @@ func (b *heartbeats) replaceAll(hs []Heartbeat) {
 // since the last ping.
 func (b *heartbeats) upsert(h Heartbeat) {
 	now := b.now()
-	next, expected, ok := h.NextMiss(now)
-	b.due[h.MonitorID] = expected
 	it, known := b.byID[h.MonitorID]
+	if h.CronExpr != "" {
+		if known && it.h.sameExpression(h) {
+			h.cron = it.h.cron
+		} else {
+			h.cron = newCronPlan(h.CronExpr, h.Timezone)
+		}
+	}
 	if known && it.h.sameSchedule(h) {
 		it.h = h
+		b.due[h.MonitorID] = h.nextDue(now)
 		return
 	}
-	if known {
-		b.remove(h.MonitorID)
-		b.due[h.MonitorID] = expected
-	}
+	b.remove(h.MonitorID)
+	b.due[h.MonitorID] = h.nextDue(now)
+	next, _, ok := h.NextMiss(now)
 	if !ok {
 		return
 	}
@@ -501,8 +584,13 @@ func (b *heartbeats) onVerdict(v missVerdict) {
 	}
 	b.metrics.HeartbeatMiss(result)
 	b.log.Info("cron job deadline passed", "monitor_id", v.id, "deadline_ms", v.deadline.UnixMilli(), "result", result)
-	it.h = h
-	it.due, _, _ = h.NextMiss(v.deadline)
+	h.cron = it.h.cron // the same schedule
+	next, _, ok := h.NextMiss(v.deadline)
+	if !ok { // only a rule change of a time zone could do this
+		b.remove(v.id)
+		return
+	}
+	it.h, it.due = h, next
 	heap.Push(&b.h, it)
-	_, b.due[v.id], _ = h.NextMiss(b.now())
+	b.due[v.id] = h.nextDue(b.now())
 }

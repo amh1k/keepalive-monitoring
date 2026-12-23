@@ -207,7 +207,8 @@ The probe decides whether a check is up from every rule of its monitor (status r
 
 ### 4.7 Heartbeat (cron) monitoring
 - Each heartbeat monitor gets a secret URL: `https://<domain>/hb/<token>` (GET, HEAD or POST; also `/hb/<token>/start` and `/hb/<token>/fail` to track run duration and explicit failures). The URL is shown once and can be replaced; the old one stops at once. 60 pings per 5 minutes per URL.
-- Settings: expected period (or a cron expression) plus a grace period.
+- Settings: a period (1 minute to 30 days), or a cron expression with a time zone, plus a grace period. An expression has five fields; Sunday is 0, not 7; `L`, `@daily` and `TZ=` are not accepted, and it must run at least once every 366 days. The scheduler reads it and stores the next expected run or an error. With an error there is no deadline and no missed-run alert, but pings are still recorded.
+- With a cron expression, the grace must be longer than the job runs: the job pings at its end, and a schedule only knows its start. A ping up to one minute early counts as that run. An hourly job isn't checked during the repeated hour in autumn, and a job in the skipped hour in spring isn't checked that day.
 - The scheduler keeps a **deadline** per heartbeat. A missed deadline is a failed round (no multi-region quorum: heartbeats are single-source by nature).
 - Shows: last ping, run durations (start→success), missed runs.
 

@@ -385,6 +385,71 @@ describeDb("cron job monitors", () => {
     expect(await armed(id)).toEqual(REARMED);
   });
 
+  it("creates one with a cron expression", async () => {
+    const s = await member();
+    const res = await create(s, { periodS: undefined, cronExpr: " 0\t3  * * mon ", timezone: "Europe/Berlin", graceS: 60 });
+    expect(res.status).toBe(201);
+    expect(res.body.monitor.heartbeat).toMatchObject({
+      periodS: null, cronExpr: "0 3 * * mon", timezone: "Europe/Berlin", graceS: 60, nextDueAt: null, scheduleError: null,
+    });
+    expect(await row(res.body.monitor.id)).toMatchObject({ period_s: null, cron_expr: "0 3 * * mon", timezone: "Europe/Berlin", grace_s: 60 });
+    for (const bad of [
+      { cronExpr: "0 3 * * *", timezone: "UTC" }, { periodS: undefined }, { periodS: undefined, cronExpr: "@daily", timezone: "UTC" },
+      { periodS: undefined, cronExpr: "TZ=UTC 0 3 * * *", timezone: "UTC" }, { periodS: undefined, cronExpr: "0 3 * * *", timezone: "Mars/Olympus" },
+    ]) {
+      const refused = await create(s, bad);
+      expect(refused.status, JSON.stringify(bad)).toBe(400);
+      expect(refused.body.error.code).toBe("VALIDATION_FAILED");
+    }
+  });
+
+  it("a schedule change re-arms and clears the error", async () => {
+    const s = await member();
+    const { id } = await cron(s);
+    const patch = async (body: object) => {
+      const res = await s.c.patch(url(id)).set("Cookie", s.cookie).send(body);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return res.body.monitor.heartbeat;
+    };
+    /** As the scheduler leaves a row; both columns set, to see both cleared. */
+    const answered = async () => {
+      await age(id);
+      await ownerDb().query(`UPDATE heartbeats SET next_due_at = now(), schedule_error = 'bad' WHERE monitor_id = $1`, [id]);
+    };
+    const CLEARED = { nextDueAt: null, scheduleError: null };
+    const STORED = { nextDueAt: expect.any(String), scheduleError: "bad" };
+
+    await answered();
+    expect(await patch({ cronExpr: "0 3 * * 7", timezone: "Europe/Berlin" }))
+      .toMatchObject({ periodS: null, cronExpr: "0 3 * * 7", timezone: "Europe/Berlin", graceS: 300, ...CLEARED });
+    expect(await armed(id)).toEqual(REARMED);
+
+    // The stored values again, and changes that are not the schedule's.
+    await answered();
+    for (const same of [
+      { cronExpr: " 0 3 * *  7", timezone: "Europe/Berlin", graceS: 300 }, { graceS: 300 }, { name: "Other" },
+    ]) {
+      expect(await patch(same)).toMatchObject({ cronExpr: "0 3 * * 7", timezone: "Europe/Berlin", ...STORED });
+      expect(await armed(id)).toEqual(UNTOUCHED);
+    }
+
+    for (const [change, want] of [
+      [{ cronExpr: "0 3 * * 0", timezone: "Europe/Berlin" }, { periodS: null, cronExpr: "0 3 * * 0", timezone: "Europe/Berlin", graceS: 300 }],
+      [{ cronExpr: "0 3 * * 0", timezone: "UTC" }, { periodS: null, cronExpr: "0 3 * * 0", timezone: "UTC", graceS: 300 }],
+      [{ graceS: 60 }, { periodS: null, cronExpr: "0 3 * * 0", timezone: "UTC", graceS: 60 }],
+      [{ cronExpr: "0 4 * * *", timezone: "Asia/Tokyo", graceS: 0 }, { periodS: null, cronExpr: "0 4 * * *", timezone: "Asia/Tokyo", graceS: 0 }],
+      [{ periodS: 7200 }, { periodS: 7200, cronExpr: null, timezone: "UTC", graceS: 0 }],
+      [{ graceS: 300 }, { periodS: 7200, cronExpr: null, timezone: "UTC", graceS: 300 }],
+    ] as const) {
+      await answered();
+      expect(await patch(change), JSON.stringify(change)).toMatchObject({ ...want, ...CLEARED });
+      expect(await armed(id), JSON.stringify(change)).toEqual(REARMED);
+    }
+    await answered();
+    expect(await patch({ periodS: 7200 })).toMatchObject(STORED);
+    expect(await armed(id)).toEqual(UNTOUCHED);
+  });
+
   it("re-arming before the first ping leaves the ping times empty", async () => {
     const s = await member();
     const { id } = await cron(s);
@@ -399,6 +464,7 @@ describeDb("cron job monitors", () => {
     for (const bad of [
       { target: "https://example.com" }, { target: null }, { regions: ["fra"] }, { regions: [] }, { type: "HTTP" }, { type: "HEARTBEAT" },
       { intervalS: 60 }, { quorum: null }, { name: "x", tlsWarnDays: 7 }, { periodS: 59 }, { graceS: 86401 }, { periodS: null },
+      { periodS: 60, cronExpr: "0 3 * * *", timezone: "UTC" }, { cronExpr: "0 3 * * *" }, { timezone: "UTC" }, { cronExpr: "@daily", timezone: "UTC" },
     ]) {
       const res = await s.c.patch(url(id)).set("Cookie", s.cookie).send(bad);
       expect(res.status, JSON.stringify(bad)).toBe(400);

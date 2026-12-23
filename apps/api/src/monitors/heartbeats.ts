@@ -76,16 +76,33 @@ export async function rearm(tx: Prisma.TransactionClient, monitorId: string): Pr
     WHERE monitor_id = ${monitorId}::uuid`;
 }
 
-/** Stores a schedule and re-arms in one statement; does nothing when the values are the stored ones. */
-export async function changeSchedule(
-  tx: Prisma.TransactionClient, monitorId: string, s: { periodS?: number | undefined; graceS?: number | undefined },
-): Promise<void> {
+type ScheduleChange = {
+  periodS?: number | undefined; cronExpr?: string | undefined; timezone?: string | undefined; graceS?: number | undefined;
+};
+
+/**
+ * Stores a schedule and re-arms in one statement; does nothing when the values are the stored ones. A period
+ * replaces an expression and the other way round. The scheduler's answer to the old schedule is cleared, so
+ * the next one it writes belongs to this schedule.
+ */
+export async function changeSchedule(tx: Prisma.TransactionClient, monitorId: string, s: ScheduleChange): Promise<void> {
   const period = s.periodS ?? null;
+  const expr = s.cronExpr ?? null;
+  const zone = s.timezone ?? null;
   const grace = s.graceS ?? null;
   await tx.$executeRaw`
-    UPDATE heartbeats SET
-      period_s = coalesce(${period}::int, period_s), grace_s = coalesce(${grace}::int, grace_s),
-      armed_at = now(), published_ping_at = last_ping_at, processed_ping_at = last_ping_at
-    WHERE monitor_id = ${monitorId}::uuid
-      AND (coalesce(${period}::int, period_s) IS DISTINCT FROM period_s OR coalesce(${grace}::int, grace_s) <> grace_s)`;
+    UPDATE heartbeats h SET
+      period_s = n.period_s, cron_expr = n.cron_expr, timezone = n.timezone, grace_s = n.grace_s,
+      next_due_at = NULL, schedule_error = NULL,
+      armed_at = now(), published_ping_at = h.last_ping_at, processed_ping_at = h.last_ping_at
+    FROM (
+      SELECT monitor_id,
+             CASE WHEN ${expr}::text IS NULL THEN coalesce(${period}::int, period_s) END AS period_s,
+             CASE WHEN ${period}::int IS NULL THEN coalesce(${expr}::text, cron_expr) END AS cron_expr,
+             CASE WHEN ${period}::int IS NULL THEN coalesce(${zone}::text, timezone) ELSE 'UTC' END AS timezone,
+             coalesce(${grace}::int, grace_s) AS grace_s
+      FROM heartbeats WHERE monitor_id = ${monitorId}::uuid
+    ) n
+    WHERE h.monitor_id = n.monitor_id
+      AND (h.period_s, h.cron_expr, h.timezone, h.grace_s) IS DISTINCT FROM (n.period_s, n.cron_expr, n.timezone, n.grace_s)`;
 }

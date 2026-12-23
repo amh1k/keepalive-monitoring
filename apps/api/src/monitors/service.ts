@@ -325,7 +325,10 @@ export async function createHeartbeat(deps: Deps, user: User, input: CreateHeart
       select: MONITOR_COLUMNS,
     });
     const hb = await tx.heartbeats.create({
-      data: { monitor_id: row.id, token_hash: hash, token_prefix: prefix, period_s: input.periodS, grace_s: input.graceS },
+      data: {
+        monitor_id: row.id, token_hash: hash, token_prefix: prefix, grace_s: input.graceS,
+        ...(input.cronExpr !== undefined ? { cron_expr: input.cronExpr, timezone: input.timezone! } : { period_s: input.periodS! }),
+      },
       select: HEARTBEAT_COLUMNS,
     });
     await linkServices(tx, row.id, input.services);
@@ -429,7 +432,7 @@ export async function monitorType(deps: Deps, userId: string, id: string): Promi
   return m?.type;
 }
 
-/** Only a period or grace that differs from the stored one re-arms. */
+/** Only a schedule or grace that differs from the stored one re-arms. */
 export async function updateHeartbeat(deps: Deps, userId: string, id: string, patch: UpdateHeartbeat) {
   const { services, ...config } = patch;
   const configured = Object.values(config).some((v) => v !== undefined);
