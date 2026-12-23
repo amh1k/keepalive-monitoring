@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
@@ -18,13 +19,18 @@ const (
 	DefaultMissSettle = 2 * time.Second
 	// nudgeDelay gathers the nudges of jobs that ping together into one poll.
 	nudgeDelay = 50 * time.Millisecond
-	// heartbeatQuery bounds each heartbeat query: they share the loop that dispatches the checks.
+	// heartbeatQuery bounds each heartbeat query: pings, misses and reloads wait for each other.
 	heartbeatQuery = 2 * time.Second
 	missQueue      = 256
 	maxNudges      = 1000
+	maxReloads     = 1000 // more changed jobs than this at once: all are read
 	// cronSlack is how early a ping may come and still be the run of a cron expression: a server's
 	// clock can be a few seconds fast.
 	cronSlack = time.Minute
+	// lookAgainMin is the shortest time to the next deadline with which an unjudged run is judged
+	// again. A more frequent job soon shows by itself whether it runs.
+	lookAgainMin = time.Hour
+	lookAgainMax = time.Hour // the longest healthy stretch a second look needs
 )
 
 // Values of a heartbeat entry (stream.proto).
@@ -54,6 +60,9 @@ type Heartbeat struct {
 	LastRunMs   *int32
 	PublishedAt *time.Time
 	ProcessedAt *time.Time
+	FailedAt    *time.Time // a failed ping before the last one, which replaced it unconfirmed
+	FailedRunMs *int32
+	UnjudgedAt  *time.Time // the last deadline that is looked at again
 
 	cron *cronPlan // CronExpr as read; nil: not read yet
 }
@@ -185,6 +194,45 @@ func (h Heartbeat) unpublished() bool {
 	return h.LastPingAt != nil && (h.PublishedAt == nil || h.LastPingAt.After(*h.PublishedAt))
 }
 
+// owesFailure reports whether the failure that the last ping replaced goes out before it. Confirmed
+// counts, not published: its entry may have died with a leader, and a repeated entry is harmless.
+func (h Heartbeat) owesFailure() bool {
+	return h.unpublished() && h.FailedAt != nil && h.FailedAt.Before(*h.LastPingAt) &&
+		(h.ProcessedAt == nil || h.FailedAt.After(*h.ProcessedAt))
+}
+
+// unjudged reports whether deadline is stored as one that is looked at again.
+func (h Heartbeat) unjudged(deadline time.Time) bool {
+	return h.UnjudgedAt != nil && h.UnjudgedAt.Equal(deadline)
+}
+
+// secondLook judges a run again whose deadline passed during an outage of ours. Its attempts are at
+// deadline + wait + j × step, before the next deadline. An attempt needs the wait before it to be free
+// of gaps. The times depend only on the deadline, so every leader has the same ones.
+type secondLook struct {
+	deadline, next time.Time
+	wait, step     time.Duration
+}
+
+// lookAgain returns the second look at deadline; ok is false when the next deadline is too close.
+func (h Heartbeat) lookAgain(deadline time.Time) (l secondLook, ok bool) {
+	next, _, ok := h.NextMiss(deadline)
+	gap := next.Sub(deadline)
+	if !ok || gap < lookAgainMin {
+		return secondLook{}, false
+	}
+	wait := min(gap/2, lookAgainMax).Truncate(time.Millisecond) // an entry carries whole ms
+	return secondLook{deadline: deadline, next: next, wait: wait, step: (wait / 4).Truncate(time.Millisecond)}, true
+}
+
+func (l secondLook) first() time.Time { return l.deadline.Add(l.wait) }
+
+// after returns the attempt after the one at t; ok is false when the next deadline comes first.
+func (l secondLook) after(t time.Time) (at time.Time, ok bool) {
+	at = t.Add(l.step)
+	return at, at.Before(l.next)
+}
+
 // GapLead is how long before the expected time an outage of ours can still explain a missing ping:
 // a tenth of the period, at least 60 s and at most 1 h. A cron expression (period 0) names the time
 // itself, so it gets the 60 s.
@@ -224,6 +272,12 @@ func PingEntry(h Heartbeat) *kapb.ResultEntry {
 	return e
 }
 
+// failureEntry is the entry of the failed ping before h's last one, which must be set.
+func failureEntry(h Heartbeat) *kapb.ResultEntry {
+	h.LastPingAt, h.LastPingOK, h.LastRunMs = h.FailedAt, false, h.FailedRunMs
+	return PingEntry(h)
+}
+
 // MissEntry is the entry of a passed deadline. With ingestGap our own outage may explain it, and
 // the round becomes UNKNOWN (D84).
 func MissEntry(monitorID string, deadline time.Time, ingestGap bool) *kapb.ResultEntry {
@@ -238,6 +292,14 @@ func MissEntry(monitorID string, deadline time.Time, ingestGap bool) *kapb.Resul
 	return e
 }
 
+// LaterMissEntry is the entry of a run that a second look at `at` reports as missed. The deadline has
+// its unjudged round already, so this is a round of its own; started_at_ms names the deadline.
+func LaterMissEntry(monitorID string, deadline, at time.Time) *kapb.ResultEntry {
+	e := MissEntry(monitorID, at, false)
+	e.Result.StartedAtMs = deadline.UnixMilli()
+	return e
+}
+
 // HeartbeatStore is the part of Store the heartbeats need.
 type HeartbeatStore interface {
 	LoadHeartbeats(ctx context.Context) ([]Heartbeat, error)
@@ -246,12 +308,14 @@ type HeartbeatStore interface {
 	MarkPublished(ctx context.Context, pings map[string]time.Time) error
 	RewindPublished(ctx context.Context) (int64, error)
 	SetNextDue(ctx context.Context, due map[string]NextDue) error
+	MarkUnjudged(ctx context.Context, h Heartbeat, deadline time.Time) (bool, error)
 }
 
 type hbItem struct {
 	h     Heartbeat
-	due   time.Time // the deadline to judge next
-	index int       // place in the heap; -1 while the judge has it
+	due   time.Time   // the deadline to judge next, or the next attempt of look
+	look  *secondLook // the unjudged run that is looked at again; nil: due is a deadline
+	index int         // place in the heap; -1 while the judge has it
 }
 
 type hbHeap []*hbItem
@@ -269,22 +333,125 @@ func (h *hbHeap) Pop() any {
 	return it
 }
 
-// missJob is a passed deadline handed to the judge; missVerdict is its answer.
+// missJob is a passed deadline handed to the judge, or the attempts of a second look that have
+// passed: window, and `more` windows after it, each a step later.
 type missJob struct {
-	id       string
-	deadline time.Time
-	window   Span
+	id      string
+	due     time.Time // the item's
+	window  Span
+	step    time.Duration
+	more    int
+	decided bool // an earlier leader stored this deadline as unjudged: don't ask again
 }
 
+// missVerdict is the judge's answer.
 type missVerdict struct {
-	id       string
-	deadline time.Time
-	blamed   bool
+	id     string
+	due    time.Time // the job's
+	at     time.Time // the first window's end without blame, or the last window's end
+	blamed bool      // in every window
 }
 
-// heartbeats publishes cron job pings and missed deadlines for one leadership. Only Lead's
-// goroutine calls its methods and touches its fields, except judge, which only uses the channels.
-// One goroutine reads the row and publishes, so a monitor's entries are in time order.
+func (j missJob) answer(blames func(Span) bool) missVerdict {
+	v := missVerdict{id: j.id, due: j.due, at: j.window.To, blamed: true}
+	if j.decided {
+		return v
+	}
+	for i := 0; i <= j.more; i++ {
+		shift := time.Duration(i) * j.step
+		w := Span{j.window.From.Add(shift), j.window.To.Add(shift)}
+		v.at = w.To
+		if !blames(w) {
+			v.blamed = false
+			break
+		}
+	}
+	return v
+}
+
+// hbInbox is what Lead's loop hands to the heartbeats. Adding never waits.
+type hbInbox struct {
+	mu       sync.Mutex
+	nudged   bool
+	payloads []string            // of the nudges, at most maxNudges: a poll finds every ping without them
+	reloads  map[string]struct{} // changed jobs, at most maxReloads
+	all      bool                // too many: read every job
+	resync   bool
+	wake     chan struct{} // size 1
+}
+
+func (in *hbInbox) add(change func()) {
+	in.mu.Lock()
+	change()
+	in.mu.Unlock()
+	select {
+	case in.wake <- struct{}{}:
+	default:
+	}
+}
+
+// postNudge hands over a ka:events:heartbeat message.
+func (b *heartbeats) postNudge(payload string) {
+	in := &b.inbox
+	in.add(func() {
+		if len(in.payloads) < maxNudges {
+			in.payloads = append(in.payloads, payload)
+		} else {
+			in.nudged = true
+		}
+	})
+}
+
+// postReload hands over a changed monitor that no probe checks.
+func (b *heartbeats) postReload(id string) {
+	in := &b.inbox
+	in.add(func() {
+		switch {
+		case in.all:
+		case len(in.reloads) >= maxReloads:
+			in.all, in.reloads = true, nil
+		case in.reloads == nil:
+			in.reloads = map[string]struct{}{id: {}}
+		default:
+			in.reloads[id] = struct{}{}
+		}
+	})
+}
+
+// postResync hands over the regular re-sync.
+func (b *heartbeats) postResync() { b.inbox.add(func() { b.inbox.resync = true }) }
+
+// takeInbox applies what Lead handed over and reports whether to poll soon.
+func (b *heartbeats) takeInbox() bool {
+	in := &b.inbox
+	in.mu.Lock()
+	soon, payloads, reloads, all, resync := in.nudged, in.payloads, in.reloads, in.all, in.resync
+	in.nudged, in.payloads, in.reloads, in.all, in.resync = false, nil, nil, false, false
+	in.mu.Unlock()
+	if resync {
+		b.resync()
+	}
+	if all {
+		b.reload = true
+	}
+	for _, p := range payloads {
+		if b.nudge(p) {
+			soon = true
+		}
+	}
+	for id := range reloads {
+		if b.reload { // the next poll reads every job; also after an error, so a hanging database costs one timeout
+			break
+		}
+		b.reloadOne(id)
+	}
+	return soon
+}
+
+// heartbeats publishes cron job pings and missed deadlines for one leadership. Only run's goroutine
+// calls its methods and touches its fields, except judge, which only uses the channels, and the post
+// methods, which only use the inbox. One goroutine reads the row and publishes, so a monitor's
+// entries are in time order. It isn't Lead's: a hanging database must not delay the checks.
 type heartbeats struct {
 	ctx     context.Context
 	store   HeartbeatStore
@@ -303,6 +470,7 @@ type heartbeats struct {
 
 	jobs     chan missJob
 	verdicts chan missVerdict
+	inbox    hbInbox
 }
 
 func newHeartbeats(ctx context.Context, store HeartbeatStore, sink Sink, settle time.Duration, m *Metrics, log *slog.Logger) *heartbeats {
@@ -311,18 +479,43 @@ func newHeartbeats(ctx context.Context, store HeartbeatStore, sink Sink, settle 
 		byID: map[string]*hbItem{}, due: map[string]NextDue{}, nudges: map[string]string{},
 		rewind: true, reload: true,
 		jobs: make(chan missJob, missQueue), verdicts: make(chan missVerdict),
+		inbox: hbInbox{wake: make(chan struct{}, 1)},
+	}
+}
+
+// run polls at once and then every `every`, sooner after a nudge, until the leadership ends.
+func (b *heartbeats) run(every time.Duration) {
+	poll := time.NewTimer(0) // the first poll loads the heartbeats
+	defer poll.Stop()
+	pollSoon := false
+	for {
+		select {
+		case <-b.ctx.Done():
+			return
+		case <-b.inbox.wake:
+			if b.takeInbox() && !pollSoon {
+				pollSoon = true
+				poll.Reset(nudgeDelay)
+			}
+		case <-poll.C:
+			pollSoon = false
+			b.poll()
+			poll.Reset(every)
+		case v := <-b.verdicts:
+			b.onVerdict(v)
+		}
 	}
 }
 
 // judge asks blames about each passed deadline, one at a time, until ctx is done. It can wait 15 s
-// for an answer, so it runs beside Lead's loop.
+// for an answer, so it runs beside run's loop.
 func (b *heartbeats) judge(ctx context.Context, blames func(context.Context, Span) bool) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case j := <-b.jobs:
-			v := missVerdict{j.id, j.deadline, blames(ctx, j.window)}
+			v := j.answer(func(w Span) bool { return blames(ctx, w) })
 			select {
 			case b.verdicts <- v:
 			case <-ctx.Done():
@@ -503,12 +696,15 @@ func (b *heartbeats) publish(hs []Heartbeat) bool {
 	if b.ctx.Err() != nil {
 		return false
 	}
-	out := make([]Outgoing, 0, len(hs))
+	out := make([]Outgoing, 0, len(hs)+1)
 	marks := make(map[string]time.Time, len(hs))
 	for _, h := range hs {
 		tp, ok := b.nudges[h.MonitorID]
 		if !ok {
 			tp = pipeline.NewTraceparent()
+		}
+		if h.owesFailure() {
+			out = append(out, Outgoing{Entry: failureEntry(h), Traceparent: pipeline.NewTraceparent()})
 		}
 		out = append(out, Outgoing{Entry: PingEntry(h), Traceparent: tp})
 		marks[h.MonitorID] = *h.LastPingAt
@@ -525,17 +721,28 @@ func (b *heartbeats) publish(hs []Heartbeat) bool {
 	return true
 }
 
-// queueMisses hands every deadline that passed a settle time ago to the judge. With a full queue
-// the rest stay in the heap for the next poll.
+// queueMisses hands every deadline, and every attempt of a second look, that passed a settle time ago
+// to the judge. With a full queue the rest stay in the heap for the next poll.
 func (b *heartbeats) queueMisses() {
 	settled := b.now().Add(-b.settle)
 	for len(b.h) > 0 && !b.h[0].due.After(settled) {
 		it := b.h[0]
-		if d, ok := it.h.lastMiss(settled); ok && d.After(it.due) {
-			it.due = d // after a stall only the latest counts
+		if it.look != nil && !it.look.next.After(settled) {
+			it.due, it.look = it.look.next, nil // the next run counts now
 		}
-		expected := it.due.Add(-time.Duration(it.h.GraceS) * time.Second)
-		job := missJob{it.h.MonitorID, it.due, Span{expected.Add(-GapLead(it.h.Period())), it.due}}
+		job := missJob{id: it.h.MonitorID}
+		if l := it.look; l != nil {
+			job.window, job.step = Span{it.due.Add(-l.wait), it.due}, l.step
+			job.more = int(settled.Sub(it.due) / l.step) // after a stall all that have passed, in one go
+		} else {
+			if d, ok := it.h.lastMiss(settled); ok && d.After(it.due) {
+				it.due = d // after a stall only the latest counts
+			}
+			expected := it.due.Add(-time.Duration(it.h.GraceS) * time.Second)
+			job.window = Span{expected.Add(-GapLead(it.h.Period())), it.due}
+			job.decided = it.h.unjudged(it.due)
+		}
+		job.due = it.due
 		select {
 		case b.jobs <- job:
 			heap.Pop(&b.h)
@@ -547,11 +754,22 @@ func (b *heartbeats) queueMisses() {
 	}
 }
 
-// onVerdict publishes a judged deadline, if the row as stored now still misses it.
+// onVerdict publishes a judged deadline, or a run that a second look reports, if the row as stored
+// now still misses it.
 func (b *heartbeats) onVerdict(v missVerdict) {
 	it, ok := b.byID[v.id]
-	if b.ctx.Err() != nil || !ok || it.index >= 0 || !it.due.Equal(v.deadline) {
+	if b.ctx.Err() != nil || !ok || it.index >= 0 || !it.due.Equal(v.due) {
 		return // paused, deleted or changed meanwhile
+	}
+	if it.look != nil && v.blamed { // nothing to publish: the run's unjudged round exists
+		b.logSecondLook(v, it.look.deadline, MissIngestGap)
+		if at, ok := it.look.after(v.at); ok {
+			it.due = at
+		} else {
+			it.due, it.look = it.look.next, nil
+		}
+		heap.Push(&b.h, it)
+		return
 	}
 	ctx, cancel := b.query()
 	h, found, err := b.store.LoadHeartbeat(ctx, v.id)
@@ -572,25 +790,78 @@ func (b *heartbeats) onVerdict(v missVerdict) {
 		heap.Push(&b.h, it)
 		return
 	}
+	h.cron = it.h.cron // the same schedule
+	if it.look != nil {
+		b.reportSecondLook(it, h, v)
+		return
+	}
+	// A stored decision stands. Otherwise a second leader could report the same run at its deadline and
+	// again at the second look.
+	decided := h.unjudged(v.due)
+	gap := v.blamed || decided
+	look, again := h.lookAgain(v.due)
+	again = again && gap
+	if again && !decided && !b.markUnjudged(h, v.due) {
+		heap.Push(&b.h, it)
+		return
+	}
 	if b.ctx.Err() != nil {
 		return
 	}
 	b.sink.Receive(func(int64) []Outgoing {
-		return []Outgoing{{Entry: MissEntry(v.id, v.deadline, v.blamed), Traceparent: pipeline.NewTraceparent()}}
+		return []Outgoing{{Entry: MissEntry(v.id, v.due, gap), Traceparent: pipeline.NewTraceparent()}}
 	})
 	result := MissMissed
-	if v.blamed {
+	if gap {
 		result = MissIngestGap
 	}
-	b.metrics.HeartbeatMiss(result)
-	b.log.Info("cron job deadline passed", "monitor_id", v.id, "deadline_ms", v.deadline.UnixMilli(), "result", result)
-	h.cron = it.h.cron // the same schedule
-	next, _, ok := h.NextMiss(v.deadline)
-	if !ok { // only a rule change of a time zone could do this
-		b.remove(v.id)
-		return
+	if !decided { // else an earlier leader counted it
+		b.metrics.HeartbeatMiss(result)
 	}
-	it.h, it.due = h, next
+	b.log.Info("cron job deadline passed", "monitor_id", v.id, "deadline_ms", v.due.UnixMilli(), "result", result)
+	it.h = h
+	if again {
+		it.look, it.due = &look, look.first()
+	} else {
+		next, _, ok := h.NextMiss(v.due)
+		if !ok { // only a rule change of a time zone could do this
+			b.remove(v.id)
+			return
+		}
+		it.due = next
+	}
 	heap.Push(&b.h, it)
 	b.due[v.id] = h.nextDue(b.now())
+}
+
+// markUnjudged stores that deadline is looked at again, before its unjudged round is published: the
+// next leader must know it even if Redis lost the gap. False: the row changed, or a database error.
+func (b *heartbeats) markUnjudged(h Heartbeat, deadline time.Time) bool {
+	ctx, cancel := b.query()
+	defer cancel()
+	ok, err := b.store.MarkUnjudged(ctx, h, deadline)
+	if err != nil {
+		b.failed("storing an unjudged deadline", err)
+	}
+	return ok && err == nil
+}
+
+// reportSecondLook publishes a run as missed that couldn't be judged at its deadline.
+func (b *heartbeats) reportSecondLook(it *hbItem, h Heartbeat, v missVerdict) {
+	if b.ctx.Err() != nil {
+		return
+	}
+	b.sink.Receive(func(int64) []Outgoing {
+		return []Outgoing{{Entry: LaterMissEntry(v.id, it.look.deadline, v.at), Traceparent: pipeline.NewTraceparent()}}
+	})
+	b.metrics.HeartbeatMiss(MissMissed)
+	b.logSecondLook(v, it.look.deadline, MissMissed)
+	it.h, it.due, it.look = h, it.look.next, nil
+	heap.Push(&b.h, it)
+	b.due[v.id] = h.nextDue(b.now())
+}
+
+func (b *heartbeats) logSecondLook(v missVerdict, deadline time.Time, result string) {
+	b.log.Info("looked again at an unjudged cron job deadline", "monitor_id", v.id, "deadline_ms", deadline.UnixMilli(),
+		"at_ms", v.at.UnixMilli(), "result", result)
 }

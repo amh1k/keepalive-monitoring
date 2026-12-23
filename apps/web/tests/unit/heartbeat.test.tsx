@@ -552,7 +552,7 @@ describe("a cron job's page", () => {
     });
     rounds = [run(T + HOUR, "UNKNOWN"), run(T, "UP")];
     await openPage();
-    expect(await screen.findByText("We couldn't receive pings around 13:00 UTC, so this run wasn't judged.")).toBeInTheDocument();
+    expect(await screen.findByText("We couldn't receive pings around 13:00 UTC, so this run wasn't judged then.")).toBeInTheDocument();
     const word = screen.getByText("Not judged");
     expect(word.querySelector("i")).toHaveClass("cell", "none");
     expect(screen.getAllByTestId("run-cell").at(-1)).toHaveClass("cell", "none");

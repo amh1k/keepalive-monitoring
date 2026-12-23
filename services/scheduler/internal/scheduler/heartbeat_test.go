@@ -146,6 +146,9 @@ type fakeHBStore struct {
 	dueWrites map[string]int
 	rewinds   int
 	onMark    func() // runs before a mark is stored
+	// unjudged counts MarkUnjudged calls; unjudgedErr fails them.
+	unjudged    int
+	unjudgedErr bool
 }
 
 var errDown = errors.New("database down")
@@ -216,8 +219,26 @@ func (s *fakeHBStore) SetNextDue(_ context.Context, due map[string]NextDue) erro
 	return nil
 }
 
+func (s *fakeHBStore) MarkUnjudged(_ context.Context, h Heartbeat, deadline time.Time) (bool, error) {
+	if s.down || s.unjudgedErr {
+		return false, errDown
+	}
+	s.unjudged++
+	row, ok := s.rows[h.MonitorID]
+	if !ok || !row.ArmedAt.Equal(h.ArmedAt) || !row.LastPingAt.Equal(*h.LastPingAt) {
+		return false, nil
+	}
+	row.UnjudgedAt = &deadline
+	s.rows[h.MonitorID] = row
+	return true, nil
+}
+
+// ping does what the API's statement does.
 func (s *fakeHBStore) ping(id string, at time.Time, ok bool) {
 	h := s.rows[id]
+	if h.LastPingAt != nil && !h.LastPingOK && (h.ProcessedAt == nil || h.LastPingAt.After(*h.ProcessedAt)) {
+		h.FailedAt, h.FailedRunMs = h.LastPingAt, h.LastRunMs
+	}
 	h.LastPingAt, h.LastPingOK = &at, ok
 	s.rows[id] = h
 }
@@ -252,7 +273,7 @@ func (r *hbRun) at(s float64) {
 	r.clock = after(s)
 	r.b.poll()
 	for _, j := range r.queued() {
-		r.b.onVerdict(missVerdict{j.id, j.deadline, r.blames(j.window)})
+		r.b.onVerdict(j.answer(r.blames))
 	}
 }
 
@@ -560,7 +581,7 @@ func TestJudgeStopsWithLeadership(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the judge outlived its leadership")
 	}
-	r.b.onVerdict(missVerdict{"a", after(90), false}) // a verdict in flight
+	r.b.onVerdict(missVerdict{id: "a", due: after(90), at: after(90)}) // a verdict in flight
 	r.store.ping("a", after(93), true)
 	r.b.poll()
 	r.want()
@@ -661,7 +682,7 @@ func TestHeartbeatStore(t *testing.T) {
 	}
 	if h.MonitorID != id || h.PeriodS != 3600 || h.GraceS != 300 || !h.ArmedAt.Equal(pingAt.Add(-time.Hour)) ||
 		h.LastPingAt == nil || !h.LastPingAt.Equal(pingAt) || h.LastPingOK || h.LastRunMs == nil || *h.LastRunMs != 1500 ||
-		h.PublishedAt != nil || h.ProcessedAt != nil {
+		h.PublishedAt != nil || h.ProcessedAt != nil || h.FailedAt != nil || h.FailedRunMs != nil || h.UnjudgedAt != nil {
 		t.Fatalf("heartbeat %+v", h)
 	}
 	for _, other := range []string{paused, deleted, newUUID()} {

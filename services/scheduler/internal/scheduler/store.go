@@ -116,7 +116,8 @@ func (s *Store) InsertSystemEvents(ctx context.Context, evs []SystemEvent) error
 // expression.
 const loadHeartbeatsSQL = `
 SELECT h.monitor_id::text, coalesce(h.period_s, 0), coalesce(h.cron_expr, ''), h.timezone, h.grace_s, h.armed_at, h.last_ping_at,
-       coalesce(h.last_ping_ok, true), h.last_run_ms, h.published_ping_at, h.processed_ping_at
+       coalesce(h.last_ping_ok, true), h.last_run_ms, h.published_ping_at, h.processed_ping_at,
+       h.failed_ping_at, h.failed_run_ms, h.unjudged_at
 FROM heartbeats h
 JOIN monitors m ON m.id = h.monitor_id
 WHERE m.paused_at IS NULL AND m.deleted_at IS NULL`
@@ -127,7 +128,8 @@ const maxPingsPerPoll = 1000
 func scanHeartbeat(row pgx.CollectableRow) (Heartbeat, error) {
 	var h Heartbeat
 	err := row.Scan(&h.MonitorID, &h.PeriodS, &h.CronExpr, &h.Timezone, &h.GraceS, &h.ArmedAt, &h.LastPingAt,
-		&h.LastPingOK, &h.LastRunMs, &h.PublishedAt, &h.ProcessedAt)
+		&h.LastPingOK, &h.LastRunMs, &h.PublishedAt, &h.ProcessedAt,
+		&h.FailedAt, &h.FailedRunMs, &h.UnjudgedAt)
 	return h, err
 }
 
@@ -198,6 +200,18 @@ WHERE published_ping_at > coalesce(processed_ping_at, '-infinity') AND published
 		return 0, fmt.Errorf("rewind published pings: %w", err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// MarkUnjudged records that h's deadline wasn't judged and will be looked at again. It reports false
+// and stores nothing when the row was pinged or re-armed since h was read.
+func (s *Store) MarkUnjudged(ctx context.Context, h Heartbeat, deadline time.Time) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `
+UPDATE heartbeats SET unjudged_at = $4
+WHERE monitor_id = $1::uuid AND armed_at = $2 AND last_ping_at = $3`, h.MonitorID, h.ArmedAt, h.LastPingAt, deadline)
+	if err != nil {
+		return false, fmt.Errorf("mark heartbeat %s unjudged: %w", h.MonitorID, err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // SetNextDue stores when each monitor's next ping is expected, or why its schedule can't be used. Rows

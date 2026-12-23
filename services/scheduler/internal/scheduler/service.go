@@ -51,6 +51,7 @@ type Config struct {
 type Service struct {
 	cfg    Config
 	store  *Store
+	beats  HeartbeatStore // store; tests replace it
 	rdb    redis.UniversalClient
 	client *http.Client
 	log    *slog.Logger
@@ -123,10 +124,10 @@ func NewService(cfg Config, store *Store, rdb redis.UniversalClient, client *htt
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &Service{cfg: cfg, store: store, rdb: rdb, client: client, log: log}
+	return &Service{cfg: cfg, store: store, beats: store, rdb: rdb, client: client, log: log}
 }
 
-// leaderRun is the state of one Lead call; only Lead's goroutine touches it.
+// leaderRun is the state of one Lead call; only Lead's goroutine touches it. hb has its own.
 type leaderRun struct {
 	*Service
 	ctx      context.Context
@@ -163,7 +164,7 @@ func (s *Service) Lead(ctx context.Context) {
 	}
 	ingest := NewIngest(IngestConfig{URL: s.cfg.IngestHealthURL, OKKey: s.cfg.IngestOKKey,
 		GapsKey: s.cfg.IngestGapsKey, Log: s.log}, s.rdb)
-	r.hb = newHeartbeats(ctx, s.store, pub, s.cfg.MissSettle, s.cfg.Metrics, s.log)
+	r.hb = newHeartbeats(ctx, s.beats, pub, s.cfg.MissSettle, s.cfg.Metrics, s.log)
 	s.disp.Store(r.disp)
 	s.fleet.Store(fleet)
 	s.ingest.Store(ingest)
@@ -196,9 +197,7 @@ func (s *Service) Lead(ctx context.Context) {
 	nominal := nextTick(time.Now(), s.cfg.Tick)
 	tick := time.NewTimer(time.Until(nominal))
 	defer tick.Stop()
-	poll := time.NewTimer(0) // the first poll loads the heartbeats
-	defer poll.Stop()
-	pollSoon := false
+	r.wg.Go(func() { r.hb.run(s.cfg.HeartbeatPoll) })
 	for {
 		s.size.Store(int64(r.schedule.Len()))
 		select {
@@ -221,19 +220,12 @@ func (s *Service) Lead(ctx context.Context) {
 			}
 			if msg.Channel != s.cfg.HeartbeatEvents {
 				r.onEvent(msg.Payload)
-			} else if r.hb.nudge(msg.Payload) && !pollSoon {
-				pollSoon = true
-				poll.Reset(nudgeDelay)
+			} else {
+				r.hb.postNudge(msg.Payload)
 			}
-		case <-poll.C:
-			pollSoon = false
-			r.hb.poll()
-			poll.Reset(s.cfg.HeartbeatPoll)
-		case v := <-r.hb.verdicts:
-			r.hb.onVerdict(v)
 		case <-resync.C:
 			r.resync()
-			r.hb.resync()
+			r.hb.postResync()
 		case <-r.follow.C():
 			r.onFollowUps(time.Now())
 		}
@@ -327,7 +319,7 @@ func (r *leaderRun) onEvent(payload string) {
 	if !found {
 		r.schedule.Remove(id)
 		if !known { // not a check: maybe a cron job
-			r.hb.reloadOne(id)
+			r.hb.postReload(id)
 		}
 		return
 	}

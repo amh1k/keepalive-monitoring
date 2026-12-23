@@ -114,7 +114,7 @@ export function runOf(r: RoundRow, errorClass: string | null | undefined): Run {
     case "UP":
       return { look: "ok", word: "Succeeded", text: "" };
     case "UNKNOWN":
-      return { look: "none", word: "Not judged", text: `We couldn't receive pings around ${at}, so this run wasn't judged.` };
+      return { look: "none", word: "Not judged", text: `We couldn't receive pings around ${at}, so this run wasn't judged then.` };
     case "DOWN":
     case "DEGRADED":
       if (errorClass === MISSED) return { look: "fail", word: "Missed", text: `No ping by ${at}.` };
