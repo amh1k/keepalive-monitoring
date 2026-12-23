@@ -6,6 +6,21 @@
 		trusted_proxies static 0.0.0.0/0 ::/0
 		client_ip_headers CF-Connecting-IP
 	}
+	# Caddy logs the whole request when the API doesn't answer, and the collector ships that log. Addresses
+	# hold secrets (/hb/<token>, /api/v2/ack/<token>) and headers can repeat them, so neither is written.
+	log {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers delete
+				uri delete
+				headers delete
+				resp_headers delete
+			}
+		}
+	}
 }
 
 api-v2.{$KA_DOMAIN} {

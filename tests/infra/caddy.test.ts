@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { connect as connectH2 } from "node:http2";
 import { request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,6 +92,116 @@ http://:3000 {
         expect(await get("status.example.org", path)).toMatch(/^GET status\.example\.org \/s\/|^$/);
       }
       expect(await get("api-v2.example.org", "/api/v2/regions")).toBe("GET api-v2.example.org /api/v2/regions 203.0.113.7");
+    } finally {
+      await exec("docker", ["rm", "-f", name]).catch(() => {});
+    }
+  });
+
+  it("has one logger, and it leaves out addresses and headers", async () => {
+    const { stdout } = await exec("docker", [
+      "run", "--rm", "-e", "KA_DOMAIN=example.org",
+      "-v", `${ROOT}/infra/compose/Caddyfile:/etc/caddy/Caddyfile:ro`,
+      CADDY_IMAGE, "caddy", "adapt", "--config", "/etc/caddy/Caddyfile",
+    ]);
+    const cfg = JSON.parse(stdout);
+    // An access log would be another logger, with its own encoder.
+    expect(Object.keys(cfg.logging.logs)).toEqual(["default"]);
+    for (const server of Object.values<any>(cfg.apps.http.servers)) expect(server.logs).toBeUndefined();
+    const { writer, encoder } = cfg.logging.logs.default;
+    expect(writer.output).toBe("stderr");
+    expect(encoder.format).toBe("filter");
+    expect(encoder.wrap.format).toBe("json");
+  });
+
+  // Debug lines hold more copies of the request, and someone may switch them on to look into a problem.
+  it.each([["as deployed", false], ["with debug on", true]])("no token reaches the log while the API is down, %s", async (_, debug) => {
+    const token = "tokenMustNotBeLogged01";
+    const dir = mkdtempSync(join(tmpdir(), "ka-caddy-"));
+    const file = join(dir, "Caddyfile");
+    const real = readFileSync(`${ROOT}/infra/compose/Caddyfile`, "utf8")
+      .replaceAll("tls /certs/origin.pem /certs/origin.key", "tls internal");
+    writeFileSync(file, debug ? real.replace(/^\{$/m, "{\n\tdebug") : real);
+    const name = `ka-caddy-${randomUUID().slice(0, 8)}`;
+    await exec("docker", [
+      "run", "-d", "--name", name, "-e", "KA_DOMAIN=example.org", "-p", "127.0.0.1::443",
+      "-v", `${file}:/etc/caddy/Caddyfile:ro`, CADDY_IMAGE,
+    ]);
+    try {
+      const port = Number((await exec("docker", ["port", name, "443/tcp"])).stdout.trim().split(":").pop());
+      const status = (host: string, path: string, headers: Record<string, string> = {}, cutOff = false) =>
+        new Promise<number>((resolve, reject) => {
+          const req = request(
+            {
+              host: "127.0.0.1", port, path, servername: host, rejectUnauthorized: false, agent: false,
+              method: cutOff ? "POST" : "GET",
+              headers: { Host: host, ...headers, ...(cutOff ? { "Content-Length": "1000" } : {}) },
+            },
+            (res) => {
+              res.on("error", () => {}).on("close", () => resolve(res.statusCode!)).resume();
+            },
+          );
+          req.setTimeout(5000, () => req.destroy(new Error("no answer")));
+          req.on("error", (e) => (cutOff ? resolve(0) : reject(e)));
+          if (cutOff) {
+            req.write("abc");
+            setTimeout(() => req.destroy(), 300);
+          } else req.end();
+        });
+      const statusH2 = (host: string, path: string, headers: Record<string, string>) =>
+        new Promise<number>((resolve, reject) => {
+          const session = connectH2(`https://127.0.0.1:${port}`, { servername: host, rejectUnauthorized: false });
+          session.on("error", reject);
+          const req = session.request({ ":path": path, ":authority": host, ...headers });
+          req.on("response", (h) => resolve(h[":status"]!)).on("error", reject);
+          req.on("close", () => session.close()).resume().end();
+        });
+      // Its first certificate takes a moment.
+      await expect.poll(() => status("api-v2.example.org", "/").catch(() => 0), { timeout: 60_000, interval: 500 }).toBe(502);
+
+      const headers = {
+        Referer: `https://api-v2.example.org/hb/${token}`, "X-Original-URL": `/hb/${token}`,
+        Cookie: `session=${token}`, Authorization: `Bearer ${token}`,
+      };
+      const paths = [
+        `/hb/${token}`, `/HB/${token}/fail`, `/api/v2/ack/${token}`, `/Api/V2/Ack/${token}`, `//hb/${token}`,
+        `/%68b/${token}`, `/hb%2f${token}`, `/api/v2/%61ck/${token}`, `/x/../hb/${token}`, `/x?from=/hb/${token}`,
+      ];
+      let sent = 0;
+      for (const host of ["api-v2.example.org", "status.example.org"]) {
+        for (const path of paths) {
+          expect(await status(host, path, headers)).toBe(502);
+          sent++;
+        }
+        expect(await statusH2(host, `/hb/${token}`, { referer: headers.Referer })).toBe(502);
+        sent++;
+        await status(host, `/hb/${token}`, headers, true);
+      }
+      // An API that stops in the middle of its answer: Caddy warns, with the request again.
+      await exec("docker", [
+        "exec", "-d", name, "sh", "-c",
+        `printf 'HTTP/1.1 200 OK\\r\\nLocation: /hb/${token}\\r\\nContent-Length: 1000\\r\\n\\r\\nabc' | nc -l -p 3000 -w 2`,
+      ]);
+      const logs = async () => {
+        const { stdout, stderr } = await exec("docker", ["logs", name], { maxBuffer: 16 * 1024 * 1024 });
+        return stdout + stderr;
+      };
+      await expect.poll(async () => {
+        await status("api-v2.example.org", `/hb/${token}`, headers).catch(() => 0);
+        return await logs();
+      }, { timeout: 20_000, interval: 300 }).toContain("aborting with incomplete response");
+
+      const text = await logs();
+      const lines = text.trim().split("\n").map((l) => JSON.parse(l));
+      const errors = lines.filter((l) => l.logger === "http.log.error" && l.status === 502);
+      expect(errors.length).toBeGreaterThanOrEqual(sent);
+      for (const host of ["api-v2.example.org", "status.example.org"]) {
+        expect(errors).toContainEqual(expect.objectContaining({
+          level: "error", msg: expect.stringContaining("connection refused"), duration: expect.any(Number),
+          request: expect.objectContaining({ method: "GET", host }),
+        }));
+      }
+      expect(lines.some((l) => l.level === "debug")).toBe(debug);
+      expect(text.split("\n").filter((l) => l.includes(token))).toEqual([]);
     } finally {
       await exec("docker", ["rm", "-f", name]).catch(() => {});
     }
