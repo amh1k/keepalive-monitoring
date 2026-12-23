@@ -11,13 +11,15 @@ export const apiError = (status: number, code: string, message = code, details?:
 /**
  * Defaults every test starts with (server.resetHandlers restores them): the app shell asks for the
  * open-incident count and the dashboard for the demo state and the monitors' history on every /app page,
- * and a member's incident page for the status pages its monitor is on.
+ * a member's incident page for the status pages its monitor is on, and the settings for the API tokens.
  */
 export const defaults = [
   http.get(url("/api/v2/incidents"), () => HttpResponse.json({ incidents: [] })),
   http.get(url("/api/v2/monitors/history"), () => HttpResponse.json({ history: {} })),
   http.get(url("/api/v2/status-pages"), () => HttpResponse.json({ statusPages: [] })),
   http.get(url("/api/v2/demo"), () => apiError(404, "NOT_FOUND")),
+  http.get(url("/api/v2/tokens"), () => HttpResponse.json({ tokens: [] })),
+  http.get(url("/api/v2/deploys"), () => HttpResponse.json({ deploys: [] })),
   http.get(url("/api/v2/auth/providers"), () => HttpResponse.json({ providers: [] })),
 ];
 

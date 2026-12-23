@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { BASE_URL, CLEANUP, TARGET } from "./env.ts";
+import { BASE_URL, CLEANUP, LOCAL, TARGET } from "./env.ts";
 
 /** The landing page's "Try it" button; the hero and the closing call to action both have one. */
 const TRY = "Check from 3 cities";
@@ -46,6 +46,43 @@ test("try it: results from 3 regions in under 10 s", async ({ page }) => {
   await expect(page.locator('[data-testid^="waterfall-"]')).toHaveCount(3);
   await expectNoHorizontalScroll(page);
 
+  await cleanUp(page);
+});
+
+test("the marker follows the click", async ({ page }, info) => {
+  // One address may start 3 demos a day, and "try it" uses one in each project.
+  test.skip(!LOCAL || info.project.name !== "phone", "runs once, on the narrow screen");
+  await page.goto("/");
+  await page.getByRole("button", { name: TRY }).first().click();
+  await page.waitForURL(/\/app$/);
+  const demo = page.getByRole("region", { name: "Break the demo site" });
+  await expect(demo).toBeVisible();
+  const button = demo.getByRole("button", { name: "Deploy a slow version" });
+  try {
+    test.skip((await button.count()) === 0, "this build has no deploys");
+    const t0 = Date.now();
+    const left = () => Math.max(1, t0 + 15_000 - Date.now());
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await expectNoHorizontalScroll(page);
+
+    await demo.getByRole("link", { name: "Open the charts" }).click();
+    await page.waitForURL("**/app/monitors/*");
+    const marker = page.getByTestId("deploy-marker");
+    await expect(marker).toHaveText("1.1.0", { timeout: left() });
+    await expect(page.getByRole("list", { name: "Deploy in this view" })).toContainText("demo-shop 1.1.0");
+    await expectNoHorizontalScroll(page);
+
+    await page.getByRole("button", { name: "24 h latency" }).click();
+    await expect(page.getByTestId("latency-chart").getByTestId("deploy-marker")).toHaveText("1.1.0", { timeout: left() });
+    await expectNoHorizontalScroll(page);
+  } finally {
+    await cleanUp(page);
+  }
+});
+
+/** Deletes the test's guest: only against the local stack. */
+async function cleanUp(page: Page) {
   if (CLEANUP) {
     const { API_URL, deleteUser, closeDb } = await import("../e2e/stack.ts");
     const res = await page.request.get(`${API_URL}/api/v2/auth/me`, { headers: { Origin: BASE_URL } });
@@ -57,4 +94,4 @@ test("try it: results from 3 regions in under 10 s", async ({ page }) => {
       await closeDb();
     }
   }
-});
+}

@@ -1,13 +1,17 @@
+import type { Prisma } from "../../generated/prisma/client.js";
 import type { Deps } from "../app.js";
 import { MonitorEvent_Op } from "../gen/keepalive/v1/events_pb.js";
 import { HttpError } from "../lib/errors.js";
 import { chaosGapKey, chaosHourKey, chaosKey, demoIpKey, fastLaneKey } from "../lib/rediskeys.js";
 import { AAD_CHANNEL_CONFIG, encrypt } from "../lib/secrets.js";
 import { publishMonitorEvent } from "../monitors/events.js";
-import { CHAOS_TTL_S, CLICK_GAP_MS, CLICKS_PER_HOUR, followUpsFor, type PanelMode, SESSION_TTL_H } from "./modes.js";
+import { CHAOS_TTL_S, CLICK_GAP_MS, CLICKS_PER_HOUR, DEMO_SERVICE, followUpsFor, type PanelMode, SESSION_TTL_H } from "./modes.js";
 import type { DemoRegionCell, DemoState } from "./views.js";
 
 type User = { id: string; isGuest: boolean };
+
+/** `deploy` is the demo deploy that came with the current mode, null when the mode was set without one. */
+export type DemoStateWithDeploy = DemoState & { deploy: { service: string; version: string; deployedAt: string } | null };
 
 /** Serialises demo creation, so the session cap holds under parallel sign-ins. */
 const DEMO_LOCK = 7201010;
@@ -19,6 +23,26 @@ const ended = () => new HttpError(410, "DEMO_ENDED", "Your 24-hour demo has ende
 const unavailable = () => new HttpError(503, "DEMO_UNAVAILABLE", "The demo is unavailable, try again shortly");
 
 export type DemoRefusal = "off" | "busy" | "ip_limit";
+
+const linkDemoService = (tx: Prisma.TransactionClient, monitorId: string) =>
+  tx.$executeRaw`
+    INSERT INTO monitor_deploy_links (monitor_id, service) VALUES (${monitorId}::uuid, ${DEMO_SERVICE}) ON CONFLICT DO NOTHING`;
+
+/**
+ * Adds the guest's next demo deploy, in the transaction that records the mode. The lock on the session makes
+ * endDemo and this wait for each other, so no deploy is added to a demo that has just ended. now() is when this
+ * transaction began, which can be before that end, so the clock is read instead.
+ */
+async function addDemoDeploy(tx: Prisma.TransactionClient, userId: string, sid: string): Promise<void> {
+  const open = await tx.$queryRaw<{ one: number }[]>`
+    SELECT 1 AS one FROM chaos_sessions
+    WHERE id = ${sid}::uuid AND user_id = ${userId}::uuid AND expires_at > clock_timestamp() FOR UPDATE`;
+  if (!open[0]) throw noDemo();
+  await tx.$executeRaw`
+    INSERT INTO deploys (user_id, service, version, source)
+    SELECT ${userId}::uuid, ${DEMO_SERVICE}::text, '1.' || (count(*) + 1)::text || '.0', 'DEMO'::deploy_source
+    FROM deploys WHERE user_id = ${userId}::uuid AND service = ${DEMO_SERVICE} AND source = 'DEMO'`;
+}
 
 /** Started demos from this address today; null when Redis can't say (the address limit is then skipped). */
 async function startedFromIp(deps: Deps, ip: string | undefined): Promise<number | null> {
@@ -80,6 +104,7 @@ export async function createDemoForGuest(
     await tx.notification_policies.create({
       data: { monitor_id: ids[0]!, channel_id: feed.id, user_id: userId, events: ["DOWN", "RECOVERED"] },
     });
+    await linkDemoService(tx, ids[0]!);
     return ids;
   });
   if (typeof made === "string") {
@@ -134,7 +159,7 @@ async function sessionOrStart(deps: Deps, userId: string, ip?: string): Promise<
 
 /**
  * Ends what expired sessions left behind: their demo monitors are soft-deleted (and announced, so the
- * scheduler stops them) and the guest's demo feed goes. Returns the number of monitors removed.
+ * scheduler stops them), and the guest's demo feed and demo deploys go. Returns the number of monitors removed.
  */
 export async function sweepEndedDemos(deps: Deps): Promise<number> {
   const deleted = await deps.prisma.$transaction(async (tx) => {
@@ -150,6 +175,10 @@ export async function sweepEndedDemos(deps: Deps): Promise<number> {
       DELETE FROM notification_channels c
       WHERE c.is_demo_feed
         AND NOT EXISTS (SELECT 1 FROM chaos_sessions s WHERE s.user_id = c.user_id AND s.expires_at > now())`;
+    await tx.$executeRaw`
+      DELETE FROM deploys d USING chaos_sessions e
+      WHERE d.user_id = e.user_id AND d.service = ${DEMO_SERVICE} AND d.source = 'DEMO' AND e.expires_at <= now()
+        AND NOT EXISTS (SELECT 1 FROM chaos_sessions s WHERE s.user_id = d.user_id AND s.expires_at > now())`;
     return rows;
   });
   for (const m of deleted) await publishMonitorEvent(deps, m.id, MonitorEvent_Op.DELETED);
@@ -187,11 +216,14 @@ async function limitsAndBudget(deps: Deps, sid: string, now: Date) {
   }
 }
 
-export async function getDemo(deps: Deps, userId: string, ip?: string): Promise<DemoState> {
+export async function getDemo(deps: Deps, userId: string, ip?: string): Promise<DemoStateWithDeploy> {
   const s = await sessionOrStart(deps, userId, ip);
   const monitors = await demoMonitors(deps, userId, s.id);
-  const [truth] = await deps.prisma.$queryRaw<{ mode: string; at: Date }[]>`
-    SELECT mode, at FROM chaos_truth WHERE session_id = ${s.id}::uuid ORDER BY at DESC LIMIT 1`;
+  // A demo deploy is written in its mode's transaction, so both have the same now().
+  const [truth] = await deps.prisma.$queryRaw<{ mode: string; at: Date; service: string | null; version: string | null }[]>`
+    SELECT t.mode, t.at, d.service, d.version
+    FROM (SELECT mode, at FROM chaos_truth WHERE session_id = ${s.id}::uuid ORDER BY at DESC LIMIT 1) t
+    LEFT JOIN deploys d ON d.user_id = ${userId}::uuid AND d.service = ${DEMO_SERVICE} AND d.source = 'DEMO' AND d.deployed_at = t.at`;
   const mode = truth?.mode ?? "healthy";
   const since = truth?.at ?? new Date();
   const chaosId = monitors.chaos || "00000000-0000-0000-0000-000000000000";
@@ -241,12 +273,13 @@ export async function getDemo(deps: Deps, userId: string, ip?: string): Promise<
       id: f.id, event: f.event, status: f.status, createdAt: f.created_at.toISOString(),
       deliveredAt: f.delivered_at?.toISOString() ?? null, summary: f.summary ?? "",
     })),
+    deploy: truth?.service && truth.version ? { service: truth.service, version: truth.version, deployedAt: since.toISOString() } : null,
     ...(await limitsAndBudget(deps, s.id, new Date())),
   };
 }
 
-/** D58, in order. The session is always the caller's own. */
-export async function setChaosMode(deps: Deps, user: User, mode: PanelMode): Promise<DemoState> {
+/** D58, in order. The session is always the caller's own. `deploy` adds a demo deploy with the mode. */
+export async function setChaosMode(deps: Deps, user: User, mode: PanelMode, deploy = false): Promise<DemoStateWithDeploy> {
   const s = await activeSession(deps, user.id);
   const sid = s.id;
   const now = new Date();
@@ -280,6 +313,7 @@ export async function setChaosMode(deps: Deps, user: User, mode: PanelMode): Pro
   try {
     chaosMonitor = await deps.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`INSERT INTO chaos_truth (session_id, mode) VALUES (${sid}::uuid, ${mode})`;
+      if (deploy) await addDemoDeploy(tx, user.id, sid);
       const [m] = await tx.$queryRaw<{ id: string; target: string }[]>`
         SELECT id, target FROM monitors
         WHERE chaos_session_id = ${sid}::uuid AND user_id = ${user.id}::uuid AND is_demo AND deleted_at IS NULL
@@ -288,17 +322,19 @@ export async function setChaosMode(deps: Deps, user: User, mode: PanelMode): Pro
         const want = mode === "tls_expired" && expiredUrl ? `${expiredUrl}/t/${sid}` : `${targetUrl}/t/${sid}`;
         if (m.target !== want) await tx.$executeRaw`UPDATE monitors SET target = ${want} WHERE id = ${m.id}::uuid`;
       }
+      // A demo that began before deploys were part of it has no link yet.
+      if (deploy && m) await linkDemoService(tx, m.id);
       return m?.id;
     });
   } catch (e) {
-    deps.log.warn("chaos mode not recorded: database", { err: String(e) });
+    if (!(e instanceof HttpError)) deps.log.warn("chaos mode not recorded: database", { err: String(e) });
     try {
       if (prev == null) await deps.redis.del(chaosKey(sid));
       else await deps.redis.set(chaosKey(sid), prev, "EX", CHAOS_TTL_S);
     } catch (err) {
       deps.log.error("chaos mode not restored", { err: String(err) });
     }
-    throw unavailable();
+    throw e instanceof HttpError ? e : unavailable();
   }
 
   // (5) an immediate round plus follow-ups (D59)
@@ -319,6 +355,8 @@ export async function endDemo(deps: Deps, userId: string): Promise<void> {
       await tx.$executeRaw`DELETE FROM incidents WHERE monitor_id = ANY(${deleted.map((r) => r.id)}::uuid[])`;
     }
     await tx.$executeRaw`DELETE FROM notification_channels WHERE user_id = ${userId}::uuid AND is_demo_feed`;
+    await tx.$executeRaw`
+      DELETE FROM deploys WHERE user_id = ${userId}::uuid AND service = ${DEMO_SERVICE} AND source = 'DEMO'`;
     return { deleted, sessions };
   });
   for (const s of sessions) {

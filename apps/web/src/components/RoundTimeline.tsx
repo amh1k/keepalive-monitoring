@@ -1,8 +1,9 @@
 import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
-import type { VerdictName } from "../api/types";
+import type { Deploy, VerdictName } from "../api/types";
 import ex from "../landing/exhibit.module.css";
 import { cx, useMotion } from "../landing/motion";
 import app from "./app.module.css";
+import { DeployList, layoutMarkers, placeOnRounds, ROW_PX, TrackMarkers, useWidth } from "./DeployMarkers";
 import { cellState, ms, roundText, scaleOf, segments, sum, type Answer, type CellState, type Round } from "./rounds";
 import { formatDuration } from "./StatusCell";
 import s from "./RoundTimeline.module.css";
@@ -71,10 +72,12 @@ type Props = {
   goTo(t: number): void;
   follow(): void;
   trackRef(el: HTMLElement | null): void;
+  deploys?: Deploy[] | undefined;
+  intervalS: number;
 };
 
 /** The last rounds side by side: a bar per city, the verdict under them, and a marker to drag to any round. */
-export function RoundTimeline({ rounds, slots, index, following, missed, paused, regions, city, isOpen, goTo, follow, trackRef }: Props) {
+export function RoundTimeline({ rounds, slots, index, following, missed, paused, regions, city, isOpen, goTo, follow, trackRef, deploys = [], intervalS }: Props) {
   const still = useMotion().paused;
   const root = useRef<HTMLDivElement>(null);
   const range = useRef<HTMLInputElement>(null);
@@ -148,6 +151,15 @@ export function RoundTimeline({ rounds, slots, index, following, missed, paused,
   );
   const first = rounds[0]!;
 
+  const [box, width] = useWidth();
+  const placed = deploys.flatMap((deploy) => {
+    const place = placeOnRounds(rounds.map((r) => r.t), Date.parse(deploy.deployedAt), intervalS * 1000, following, empty > 0);
+    return place === null ? [] : [{ deploy, x: ((empty + place) / slots) * width }];
+  });
+  const marks = layoutMarkers(placed, width);
+  // The labels stand above the bars, on both sides of the grid.
+  const above = marks.rows * ROW_PX;
+
   return (
     <div
       ref={root}
@@ -158,7 +170,7 @@ export function RoundTimeline({ rounds, slots, index, following, missed, paused,
       data-still={still || undefined}
     >
       <div className={s.grid}>
-        <div aria-hidden="true">
+        <div aria-hidden="true" style={above > 0 ? { paddingTop: above } : undefined}>
           {codes.map((code) => (
             <div key={code} className={s.label} data-testid={`track-label-${code}`}>
               <span>{city(code)}</span>
@@ -178,7 +190,7 @@ export function RoundTimeline({ rounds, slots, index, following, missed, paused,
           onPointerCancel={() => (drag.current = null)}
           data-testid="round-track"
         >
-          <div aria-hidden="true">
+          <div aria-hidden="true" ref={box} style={above > 0 ? { paddingTop: above } : undefined}>
             {codes.map((code) => (
               <div key={code} className={s.band} data-testid={`track-${code}`}>
                 {line((r) => (
@@ -193,11 +205,12 @@ export function RoundTimeline({ rounds, slots, index, following, missed, paused,
             </div>
             <div className={s.gaps}>
               {rounds.map((r, i) =>
-                r.gapBefore ? <span key={r.t} style={{ left: `${((empty + i) / slots) * 100}%` }} title={`No rounds for ${formatDuration(r.gapBefore)}`} /> : null,
+                r.gapBefore ? <span key={r.t} style={{ left: `${((empty + i) / slots) * 100}%`, ...(above > 0 && { top: above }) }} title={`No rounds for ${formatDuration(r.gapBefore)}`} /> : null,
               )}
             </div>
+            <TrackMarkers {...marks} width={width} />
           </div>
-          <span className={s.play} style={{ transform: `translateX(${((empty + index + 0.5) / slots) * 100}%)` }} aria-hidden="true" />
+          <span className={s.play} style={{ ...(above > 0 && { top: above }), transform: `translateX(${((empty + index + 0.5) / slots) * 100}%)` }} aria-hidden="true" />
           <input
             ref={range}
             type="range"
@@ -239,6 +252,7 @@ export function RoundTimeline({ rounds, slots, index, following, missed, paused,
         Taller is slower: a full-height bar is {cut ? "at least " : ""}
         {ms(top)}. Hatched means the check failed, a thin line means no answer.
       </p>
+      <DeployList deploys={placed.map((p) => p.deploy)} />
     </div>
   );
 }

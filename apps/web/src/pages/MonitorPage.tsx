@@ -3,8 +3,10 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../api/client";
 import {
+  DEMO_SERVICE,
   keys,
   useChecks,
+  useDeploys,
   useIncidents,
   useDeleteMonitor,
   useLatency,
@@ -125,7 +127,11 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
   const [view, setView] = useState<"rounds" | "day">("rounds");
   const checks = useChecks(m.id, minutes);
   const rounds = useRounds(m.id, MAX_ROUNDS);
-  const latency = useLatency(m.id, 24, view === "day");
+  const services = m.services ?? [];
+  const pace = features.deploys && services.length > 0 && (!isMember && services.includes(DEMO_SERVICE) ? "demo" : "usual");
+  const deploys = useDeploys(m.id, pace).data;
+  const shown = pace ? deploys : undefined;
+  const latency = useLatency(m.id, 24, view === "day", shown !== undefined && shown.length > 0 && pace);
   const city = useCityName();
   const still = useMotion().paused;
   const line = useRef<HTMLDivElement>(null);
@@ -177,7 +183,7 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
           }
         >
           {view === "day" ? (
-            <LatencyChart latency={latency.data ?? []} />
+            <LatencyChart latency={latency.data ?? []} deploys={shown} />
           ) : t.view.length === 0 ? (
             <p className={parts.empty}>{empty}</p>
           ) : (
@@ -194,6 +200,8 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
               goTo={t.goTo}
               follow={t.follow}
               trackRef={trackRef}
+              deploys={shown}
+              intervalS={m.intervalS}
             />
           )}
         </Panel>

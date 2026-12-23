@@ -64,8 +64,7 @@ export function roughly(ms: number): string {
 export type Run = { look: "ok" | "fail" | "none"; word: string; text: string };
 
 /**
- * One run in words. A round doesn't say why it failed, so the class comes from the run's result, which is only
- * loaded for the last hours.
+ * One run in words. The class says why it failed. It is missing for a result that is gone, or from an older API.
  */
 export function runOf(r: RoundRow, errorClass: string | null | undefined): Run {
   const at = `${utcTime(r.scheduledAt).slice(0, 5)} UTC`;

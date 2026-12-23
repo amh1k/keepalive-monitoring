@@ -4,6 +4,7 @@ import s from "./app.module.css";
 import { CAUSE, cronCause } from "./cron";
 import { joinCities, useCityName } from "./regions";
 import { utcTime } from "./StatusCell";
+import { utcWhen } from "./when";
 
 const ACTOR: Record<TimelineEvent["actor"], string> = { system: "system", user: "you", link: "from a link" };
 const TONE: Record<string, string | undefined> = { OPENED: s.kOpened, ALERT_FAILED: s.kOpened, ACKNOWLEDGED: s.kAck, RESOLVED: s.kResolved, STATUS_UPDATE: s.kPublic };
@@ -66,6 +67,11 @@ export function eventSentence(e: TimelineEvent, alerts: IncidentAlert[], city: (
     // The owner's own words, as visitors of the status page read them.
     case "STATUS_UPDATE":
       return `Public update: ${text(d.body) ?? "no text"}`;
+    case "DEPLOY_DETECTED": {
+      const what = [text(d.service), text(d.version)].filter(Boolean).join(" ") || "A new version";
+      const at = text(d.deployed_at);
+      return `${what} was deployed${at && !Number.isNaN(Date.parse(at)) ? ` at ${utcWhen(at)} UTC` : ""} and may be related`;
+    }
     // Kinds the database allows but nothing writes yet.
     default:
       return `${words(e.kind)}${channel ? `, ${channel}` : ""}${event ? `, ${message}` : ""}${how}${because}`;

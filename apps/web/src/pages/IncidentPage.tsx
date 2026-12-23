@@ -15,6 +15,7 @@ import { LoadError, Loading } from "../components/LoadState";
 import { PublicUpdate } from "../components/PublicUpdate";
 import { joinCities, useCityName } from "../components/regions";
 import { formatDuration, StatusCell, utcDate, utcTime } from "../components/StatusCell";
+import { utcWhen } from "../components/when";
 import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
@@ -159,6 +160,11 @@ function Incident({ inc }: { inc: IncidentDetail }) {
             {/* A missed run's first failure is the deadline that passed. */}
             {cause === "missed" ? "Expected by" : cause ? "Reported at" : "First failure"} <b>{utcTime(inc.firstFailureAt)} UTC</b>
           </span>
+          {features.deploys && inc.suspectedDeploy && (
+            <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+              Deploy <b>{`${inc.suspectedDeploy.service} ${inc.suspectedDeploy.version}`}</b> at <b>{utcWhen(inc.suspectedDeploy.deployedAt)} UTC</b>
+            </span>
+          )}
         </div>
         {inc.status === "OPEN" && (
           <div className={s.ackbar} style={{ marginTop: 6 }}>

@@ -1,0 +1,127 @@
+/* API tokens: the list, the new token while it can be read, and the line for a pipeline. */
+.heading {
+  margin: 0;
+  font: 500 14px var(--sans);
+}
+
+.part {
+  display: grid;
+  /* Not wider than the panel: the command scrolls inside its own box. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.part:last-child {
+  border-bottom: 0;
+}
+
+.text {
+  margin: 0;
+  font-size: 14px;
+}
+
+.none {
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+/* One press selects all of it, for copying by hand. */
+.secret code {
+  user-select: all;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.said {
+  font-size: 13px;
+}
+
+.tokens {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.token {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px 18px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.name {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.name b {
+  font-weight: 500;
+}
+
+.name span,
+.used {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.used {
+  display: grid;
+  font-variant-numeric: tabular-nums;
+}
+
+.wide {
+  grid-column: 1 / -1;
+}
+
+.create {
+  display: flex;
+  gap: 10px;
+  max-width: 34rem;
+}
+
+.create input {
+  flex: 1;
+}
+
+.how pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border: 1px solid var(--line-2);
+  background: var(--night);
+  font: 13px/1.6 var(--mono);
+}
+
+@media (max-width: 640px) {
+  .part,
+  .token {
+    padding-inline: 12px;
+  }
+
+  .token {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .used {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .create {
+    flex-wrap: wrap;
+  }
+
+  .create input {
+    flex-basis: 100%;
+  }
+}

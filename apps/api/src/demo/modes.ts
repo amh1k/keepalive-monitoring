@@ -15,3 +15,7 @@ export function followUpsFor(mode: PanelMode): number {
 }
 
 export const CLICK_GAP_MS = 5_000, CLICKS_PER_HOUR = 30, CHAOS_TTL_S = 172_800, SESSION_TTL_H = 24;
+
+/** The service the demo target belongs to. A demo deploy always comes with the slow mode. */
+export const DEMO_SERVICE = "demo-shop";
+export const DEPLOY_MODE: PanelMode = "slow:1500";

@@ -38,11 +38,12 @@ type Values = {
   quorum: string;
   periodS: string;
   graceS: string;
+  services: string;
 };
 
 const FIELDS = new Set<string>([
   "name", "target", "type", "keyword", "keywordMode", "intervalS", "regions", "method", "expectStatus",
-  "timeoutMs", "headers", "body", "followRedirects", "maxLatencyMs", "tlsWarnDays", "quorum", "periodS", "graceS",
+  "timeoutMs", "headers", "body", "followRedirects", "maxLatencyMs", "tlsWarnDays", "quorum", "periodS", "graceS", "services",
 ]);
 
 /** The API's refusals that are about the target, and those about the type. */
@@ -68,7 +69,19 @@ const DEFAULTS: Values = {
   quorum: "",
   periodS: "86400",
   graceS: "300",
+  services: "",
 };
+
+/** As the API checks them. */
+const MAX_SERVICES = 5;
+const SERVICE = /^[A-Za-z0-9._-]{1,64}$/;
+const parseServices = (s: string) => [...new Set(s.split(/[,\n]/).map((x) => x.trim()).filter(Boolean))];
+function checkServices(s: string): true | string {
+  const names = parseServices(s);
+  const bad = names.find((n) => !SERVICE.test(n));
+  if (bad !== undefined) return `"${bad.slice(0, 80)}" can't be a service name. Use letters, digits, dots, hyphens and underscores, at most 64.`;
+  return names.length <= MAX_SERVICES || `At most ${MAX_SERVICES} services. You entered ${names.length}.`;
+}
 
 /** The choices, and the stored value when it isn't one of them, so saving doesn't change it. */
 const withStored = (list: number[], stored: number | null | undefined) =>
@@ -97,6 +110,7 @@ function valuesFrom(m: MonitorDetail): Values {
     quorum: m.quorum == null ? "" : String(m.quorum),
     periodS: String(m.heartbeat?.periodS ?? DEFAULTS.periodS),
     graceS: String(m.heartbeat?.graceS ?? DEFAULTS.graceS),
+    services: (m.services ?? []).join(", "),
   };
 }
 
@@ -209,6 +223,16 @@ function MonitorFields(props: FieldsProps) {
   const address = watch("target");
   const hasCertificate = (t: MonitorType, target: string) =>
     features.certificates && (t === "TLS" || (t !== "TCP" && /^\s*https:/i.test(target)));
+  // An API that doesn't send a monitor's services can't change them either.
+  const hasServices = features.deploys && (editing === null || editing.services !== undefined);
+  /** Sent only when the user changed them. Left out, the API keeps what is set. */
+  const servicesPatch = (v: Values): { services?: string[] } => {
+    const services = parseServices(v.services);
+    // What the form began with, not the newest stored list: a change made elsewhere meanwhile isn't undone.
+    const before = parseServices(String(formState.defaultValues?.services ?? ""));
+    const same = services.length === before.length && services.every((n) => before.includes(n));
+    return hasServices && !same ? { services } : {};
+  };
   const startTls = type === "TLS" ? /:(587|143)\s*$/.exec(address)?.[1] : undefined;
 
   const submit = handleSubmit(async (v) => {
@@ -239,6 +263,7 @@ function MonitorFields(props: FieldsProps) {
       quorum,
       // Left out while the field is hidden: the API then keeps what is set.
       ...(hasCertificate(v.type, v.target) && { tlsWarnDays: Number(v.tlsWarnDays) }),
+      ...servicesPatch(v),
     };
     if (isPortType(v.type)) return save({ type: v.type, ...shared });
     const input: CreateHttpInput = {
@@ -281,10 +306,10 @@ function MonitorFields(props: FieldsProps) {
     try {
       if (editing) {
         // A cron expression has no period: leaving it out keeps it.
-        await update.mutateAsync({ name, graceS, ...(stored?.cronExpr == null && { periodS: Number(v.periodS) }) });
+        await update.mutateAsync({ name, graceS, ...(stored?.cronExpr == null && { periodS: Number(v.periodS) }), ...servicesPatch(v) });
         void navigate(`/app/monitors/${editing.id}`);
       } else {
-        const m = await createCron.mutateAsync({ type: "HEARTBEAT", name, periodS: Number(v.periodS), graceS });
+        const m = await createCron.mutateAsync({ type: "HEARTBEAT", name, periodS: Number(v.periodS), graceS, ...servicesPatch(v) });
         void navigate(`/app/monitors/${m.id}`);
       }
     } catch (e) {
@@ -636,6 +661,30 @@ function MonitorFields(props: FieldsProps) {
               </div>
             </details>
           </>
+        )}
+
+        {hasServices && (
+          <div className={s.field}>
+            <label htmlFor={`${uid}-services`}>Services deployed to this site</label>
+            <input
+              className={s.input}
+              placeholder="api, web"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              {...field("services", true)}
+              {...register("services", { validate: checkServices })}
+            />
+            {help(
+              "services",
+              <>
+                Up to {MAX_SERVICES} names, separated by commas, exactly as your pipeline sends them.{" "}
+                {cron ? "An incident names a deploy that was close in time." : "Their deploys are marked on the charts, and an incident names one that was close in time."}{" "}
+                {isGuest ? "Sending deploys needs an account." : "Sending deploys needs an API token from Settings."}
+              </>,
+            )}
+            {err("services")}
+          </div>
         )}
 
         <div className={styles.buttons}>

@@ -1,20 +1,23 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Link } from "react-router";
+import { useDeployInDemo } from "../api/queries";
 import type { DemoRound, DemoState } from "../api/types";
 import { AlertPath } from "../components/AlertPath";
 import app from "../components/app.module.css";
 import { utcTime } from "../components/StatusCell";
 import { VERDICT as WORD } from "../components/VerdictBadge";
+import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
 import { cx, useMotion } from "../landing/motion";
 import s from "./BreakIt.module.css";
 import { demoPath, type SeenRounds } from "./demoPath";
-import { CITY, observe, PANEL_MODES, type PanelMode } from "./scenarios";
+import { CITY, DEPLOY_MODE, observe, PANEL_MODES, type PanelMode } from "./scenarios";
 import { useSetMode } from "./useDemo";
 
 const REGIONS = ["fra", "iad", "sin"] as const;
 const MAX_COLS = 8;
 
-type Switch = { name: string; mode: PanelMode | "region"; does: string; expect: string };
+type Switch = { name: string; mode: PanelMode | "region"; does: string; expect: string; deploy?: true };
 const SWITCHES: Switch[] = [
   { name: "Fail in one city", mode: "region", does: "Only one city gets an error.", expect: "Expect one failed check and a Degraded verdict, with no incident or alert." },
   { name: "Fail everywhere", mode: "down_all", does: "Every city gets an error.", expect: "Expect two failed rounds, then an incident and an alert in the feed." },
@@ -24,7 +27,24 @@ const SWITCHES: Switch[] = [
   { name: "Restore", mode: "healthy", does: "Everything works again.", expect: "Expect every city to pass. An open incident is resolved after two good rounds." },
 ];
 
-const isOn = (w: Switch, mode: PanelMode) => (w.mode === "region" ? mode.startsWith("down_region:") : w.mode === mode);
+const DEPLOY: Switch = {
+  name: "Deploy a slow version",
+  mode: DEPLOY_MODE,
+  deploy: true,
+  does: "A demo deploy is recorded, and answers take 1.5 s longer.",
+  expect: "Expect a line with the version on the charts of Demo target, and slower answers after it. The verdict stays Up.",
+};
+/** With detection running. The evaluator needs 5 normal checks to compare with. */
+const DETECTED = " When at least 5 normal checks ran before the deploy, the slowdown is detected after about 5 slow ones.";
+
+/** The demo deploy stands next to the switch it resembles. */
+const switches = (): Switch[] => (features.deploys ? SWITCHES.flatMap((w) => (w.mode === DEPLOY_MODE ? [w, DEPLOY] : [w])) : SWITCHES);
+
+/** The switch that made the current mode. Both slow ones set the same mode; only one records a deploy. */
+const chosenOf = (demo: DemoState, mode: PanelMode): Switch =>
+  switches().find((w) =>
+    w.mode === "region" ? mode.startsWith("down_region:") : w.mode === mode && (mode !== DEPLOY_MODE || !features.deploys || !!w.deploy === !!demo.deploy),
+  )!;
 
 const asMode = (m: string): PanelMode => ((PANEL_MODES as readonly string[]).includes(m) ? (m as PanelMode) : "healthy");
 
@@ -135,10 +155,10 @@ function Expected({ demo, mode }: { demo: DemoState; mode: PanelMode }) {
     <div className={s.expected}>
       <h3 className={s.cap}>
         <span>Expected</span>
-        <span>{SWITCHES.find((w) => isOn(w, mode))?.name}</span>
+        <span>{chosenOf(demo, mode).name}</span>
       </h3>
       <ul className={s.steps} aria-label="Expected">
-        {observe(mode, demo, Date.now()).map((st) => (
+        {observe(mode, features.deploys ? demo : { ...demo, deploy: null }, Date.now()).map((st) => (
           <li key={st.id} data-done={st.done ? "true" : "false"}>
             <span className={s.box} aria-hidden="true" />
             <span>{st.label}</span>
@@ -192,6 +212,8 @@ function Observed({ demo }: { demo: DemoState }) {
 /** The guest dashboard's break-it exhibit: the switchboard, the alert path it sets off, and the rounds behind it. */
 export function BreakIt({ demo }: { demo: DemoState }) {
   const setMode = useSetMode();
+  const deploy = useDeployInDemo();
+  const error = setMode.error ?? deploy.error;
   const { paused } = useMotion();
   const id = useId();
   const mode = asMode(demo.mode);
@@ -201,12 +223,22 @@ export function BreakIt({ demo }: { demo: DemoState }) {
   const nextAt = demo.limits.nextClickAt ? Date.parse(demo.limits.nextClickAt) : null;
   const now = useNow(nextAt);
   const waitS = nextAt != null && nextAt > now ? Math.ceil((nextAt - now) / 1000) : 0;
-  const hourly = setMode.error?.code === "CHAOS_HOURLY_LIMIT" || demo.limits.clicksLeftThisHour <= 0;
+  const hourly = error?.code === "CHAOS_HOURLY_LIMIT" || demo.limits.clicksLeftThisHour <= 0;
   const tryAgain = new Date((Math.floor(Date.now() / 3_600_000) + 1) * 3_600_000).toISOString().slice(11, 16);
-  const disabled = waitS > 0 || hourly || setMode.isPending;
+  const disabled = waitS > 0 || hourly || setMode.isPending || deploy.isPending;
 
-  const pick = (w: Switch) => setMode.mutate(w.mode === "region" ? (`down_region:${region}` as PanelMode) : w.mode);
-  const chosen = SWITCHES.find((w) => isOn(w, mode))!;
+  const pick = (w: Switch) => {
+    // The other one's last error is over with this press.
+    if (w.deploy) {
+      setMode.reset();
+      deploy.mutate();
+    } else {
+      deploy.reset();
+      setMode.mutate(w.mode === "region" ? (`down_region:${region}` as PanelMode) : w.mode);
+    }
+  };
+  const all = switches();
+  const chosen = chosenOf(demo, mode);
 
   return (
     <section className={cx(ex.ex, s.bk)} aria-label="Break the demo site">
@@ -215,14 +247,16 @@ export function BreakIt({ demo }: { demo: DemoState }) {
         <p>Demo target is a test site we run. Pick a failure below, then follow the checks, the incident and the alert.</p>
       </div>
       <div className={s.board} role="group" aria-label="Modes">
-        {SWITCHES.map((w, i) => (
+        {all.map((w, i) => (
           <button
-            key={w.mode}
+            key={w.name}
             type="button"
             className={s.sw}
-            aria-pressed={w === chosen}
+            // Seven switches leave one over in every layout (6, 3 or 2 in a row): the last one takes its row.
+            style={all.length > SWITCHES.length && i === all.length - 1 ? { gridColumn: "1 / -1" } : undefined}
+            aria-pressed={w.name === chosen.name}
             aria-labelledby={`${id}-name-${i}`}
-            aria-describedby={w === chosen ? `${id}-expect` : undefined}
+            aria-describedby={w.name === chosen.name ? `${id}-expect` : undefined}
             disabled={disabled}
             onClick={() => pick(w)}
           >
@@ -246,6 +280,13 @@ export function BreakIt({ demo }: { demo: DemoState }) {
         </div>
         <p className={s.expect} id={`${id}-expect`}>
           {chosen.expect}
+          {chosen.deploy && features.detection && DETECTED}
+          {chosen.deploy && demo.monitors.chaos !== "" && (
+            <>
+              {" "}
+              <Link to={`/app/monitors/${demo.monitors.chaos}`}>Open the charts</Link>
+            </>
+          )}
         </p>
         {/* Always one line here, so the result below never jumps. */}
         {hourly ? (
@@ -264,9 +305,9 @@ export function BreakIt({ demo }: { demo: DemoState }) {
         ) : (
           <p className={s.cooldown}>Up to 30 changes an hour, one every 5 s.</p>
         )}
-        {setMode.error && setMode.error.status !== 429 && (
+        {error && error.status !== 429 && (
           <p className={cx(s.limit, app.err)} role="alert">
-            {setMode.error.message}
+            {error.message}
           </p>
         )}
       </div>

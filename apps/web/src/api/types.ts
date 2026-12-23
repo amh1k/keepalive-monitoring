@@ -67,6 +67,8 @@ export type MonitorConfig = {
   /** Days before expiry of the first certificate warning. An older API leaves it out. */
   tlsWarnDays?: number;
   tags: string[];
+  /** Services whose deploys belong to this monitor. An older API leaves it out. */
+  services?: string[];
   configVersion: number;
   pausedAt: string | null;
   createdAt: string;
@@ -128,6 +130,8 @@ export type RoundRow = {
   failures: number;
   closedAt: string | null;
   closeReason: string | null;
+  /** Why a cron job's run failed; null for every other type. An older API leaves it out. */
+  errorClass?: string | null;
 };
 
 export type LatencyPoint = { bucket: string; region: string; p50: number; p95: number };
@@ -178,11 +182,12 @@ export type CreateHttpInput = {
   maxLatencyMs?: number | null;
   tlsWarnDays?: number;
   tags?: string[];
+  services?: string[];
 };
 
 /** It has no HTTP field and no latency limit: the API refuses them. */
 export type CreatePortInput = Pick<
-  CreateHttpInput, "name" | "timeoutMs" | "intervalS" | "regions" | "quorum" | "failureThreshold" | "recoveryThreshold" | "tags"
+  CreateHttpInput, "name" | "timeoutMs" | "intervalS" | "regions" | "quorum" | "failureThreshold" | "recoveryThreshold" | "tags" | "services"
 > & {
   type: "TCP" | "TLS";
   /** host:port, with an IPv6 address in brackets. */
@@ -192,7 +197,7 @@ export type CreatePortInput = Pick<
 };
 
 export type CreateMonitorInput = CreateHttpInput | CreatePortInput;
-export type CreateCronInput = { type: "HEARTBEAT"; name: string; periodS: number; graceS?: number };
+export type CreateCronInput = { type: "HEARTBEAT"; name: string; periodS: number; graceS?: number; services?: string[] };
 /** The type can't change. */
 export type UpdateMonitorInput =
   | Partial<Omit<CreateHttpInput, "type">>
@@ -235,7 +240,12 @@ export type IncidentAlert = {
   deliveredAt: string | null;
 };
 
-export type IncidentDetail = Incident & { timeline: TimelineEvent[]; alerts: IncidentAlert[] };
+export type IncidentDetail = Incident & {
+  timeline: TimelineEvent[];
+  alerts: IncidentAlert[];
+  /** The deploy named in the summary. Null without one, or when it has been deleted; an older API leaves it out. */
+  suspectedDeploy?: { id: string; service: string; version: string; deployedAt: string } | null;
+};
 
 /** GET /ack/:token: only what the link may show (D54). */
 export type LinkIncident = Pick<Incident, "id" | "monitorName" | "status" | "openedAt" | "summary">;
@@ -314,6 +324,8 @@ export type DemoState = {
   feed: DemoFeedRow[];
   limits: { nextClickAt: string | null; clicksLeftThisHour: number };
   fastLane: boolean;
+  /** The demo deploy that came with the current mode. An older API leaves it out. */
+  deploy?: { service: string; version: string; deployedAt: string } | null;
 };
 
 /* ---------- M5: status pages (apps/api/src/status) ---------- */
@@ -330,3 +342,19 @@ export type StatusPage = {
   updatedAt: string;
   monitors: (StatusPageMonitor & { position: number })[];
 };
+
+/* ---------- M5: deploys (apps/api/src/deploys) ---------- */
+
+export type Deploy = {
+  id: string;
+  service: string;
+  version: string;
+  commit: string | null;
+  /** From the user's CI: check it again before it becomes a link. */
+  url: string | null;
+  source: string;
+  deployedAt: string;
+};
+
+/** A token as the list shows it. The token itself is only in the answer that creates it. */
+export type ApiToken = { id: string; name: string; tokenPrefix: string; createdAt: string; lastUsedAt: string | null };

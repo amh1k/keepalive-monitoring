@@ -16,7 +16,7 @@ import { utcWhen } from "./when";
 
 /** A daily job has one run a day, so the history is counted in runs, not hours. */
 const RUNS = 30;
-/** The most the API gives. A run's cause and duration are known this far back. */
+/** The most the API gives. A run's duration is known this far back. */
 export const CRON_CHECK_MINUTES = 180;
 /** A deadline is judged within seconds. An expected time this long past it is out of date. */
 const STALE_MS = 60_000;
@@ -202,7 +202,7 @@ function RunsTable({ m, rounds }: { m: MonitorDetail; rounds: RoundRow[] }) {
   const results = new Map([...(checks.data ?? []), ...m.latest].filter((c) => c.region === CRON_REGION).map((c) => [Date.parse(c.scheduledAt), c]));
   const runs = rounds.map((r) => {
     const result = results.get(Date.parse(r.scheduledAt));
-    return { at: r.scheduledAt, ms: result?.totalMs ?? null, ...runOf(r, result?.errorClass) };
+    return { at: r.scheduledAt, ms: result?.totalMs ?? null, ...runOf(r, r.errorClass ?? result?.errorClass) };
   });
   return (
     <>
