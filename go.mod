@@ -2,6 +2,8 @@ module github.com/amh1k/keepalive-monitoring
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	github.com/aws/aws-lambda-go v1.55.1
 	github.com/google/uuid v1.6.0
