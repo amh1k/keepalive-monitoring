@@ -95,14 +95,17 @@ function incident(i: Incident): string {
     updates.length ? `<ol class="updates">${updates.join("\n")}</ol>` : ""}</li>`;
 }
 
-const document = (title: string, body: string, script = ""): string => `<!doctype html>
+/** `root` is the path that the pages are under, as the visitor sees it. A relative link would break on deeper addresses. */
+const asset = (root: string, file: string): string => esc(`${root}/_assets/${file}`);
+
+const document = (root: string, title: string, body: string, script = ""): string => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>${title}</title>
-<link rel="stylesheet" href="_assets/${ASSETS.css}">${script}
+<link rel="stylesheet" href="${asset(root, ASSETS.css)}">${script}
 </head>
 <body>
 ${body}
@@ -118,7 +121,7 @@ const reportLink = (title: string): string =>
   esc(`mailto:${REPORT_MAIL}?subject=${encodeURIComponent(`Status page report: ${title}`)}`);
 
 /** The whole page. PublicPage is all it can show (D92). */
-export function renderStatusPage(p: PublicPage): string {
+export function renderStatusPage(p: PublicPage, root = "/s"): string {
   const now = headline(p);
   const incidents = p.incidents.length
     ? `<ol>${p.incidents.map(incident).join("\n")}</ol>`
@@ -142,7 +145,7 @@ ${incidents}
 </ul>
 <p>One square is one day in UTC. Availability is the share of checks that passed; checks without a result are left out. An incident starts once a failure is confirmed, so a day can have failed checks and no incident.</p>
 </section>`;
-  return document(`${esc(p.title)} status`, `<main>
+  return document(root, `${esc(p.title)} status`, `<main>
 <header>
 <h1>${name(p.title)}</h1>
 <p class="now"><i class="c ${now.cell}"></i><span>${now.html}</span></p>
@@ -150,11 +153,11 @@ ${incidents}
 </header>${services}
 </main>
 <footer><p>This page was made by a Keepalive user. <!--email_off--><a href="${reportLink(p.title)}">Report this page</a><!--/email_off--></p></footer>`,
-  `\n<script src="_assets/${ASSETS.js}" defer></script>`);
+  `\n<script src="${asset(root, ASSETS.js)}" defer></script>`);
 }
 
-const message = (title: string, text: string): string =>
-  document(title, `<main><header><h1>${title}</h1><p class="muted">${text}</p></header></main>`);
+const message = (title: string, text: string) => (root: string): string =>
+  document(root, title, `<main><header><h1>${title}</h1><p class="muted">${text}</p></header></main>`);
 
-export const NOT_FOUND_PAGE = message("Page not found", "There is no status page at this address.");
-export const UNAVAILABLE_PAGE = message("Status page unavailable", "This page can't be shown right now. Try again in a minute.");
+export const notFoundPage = message("Page not found", "There is no status page at this address.");
+export const unavailablePage = message("Status page unavailable", "This page can't be shown right now. Try again in a minute.");

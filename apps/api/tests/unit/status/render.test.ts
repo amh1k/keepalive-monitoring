@@ -42,7 +42,7 @@ describe("renderStatusPage", () => {
     expect(html.split(escaped).length - 1).toBeGreaterThanOrEqual(6);
     // Nothing inline: the policy forbids it.
     expect(html).not.toMatch(/ style=|<style| on[a-z]+=(?!y&gt;)/);
-    expect([...html.matchAll(/<script[^>]*>/g)].map((m) => m[0])).toEqual([`<script src="_assets/${ASSETS.js}" defer>`]);
+    expect([...html.matchAll(/<script[^>]*>/g)].map((m) => m[0])).toEqual([`<script src="/s/_assets/${ASSETS.js}" defer>`]);
   });
 
   it("reports go to the abuse mailbox and name the page", () => {
@@ -290,7 +290,7 @@ describe("the public route", () => {
     expect(unknown.headers["content-security-policy"]).toBe(CSP);
     const { app, $queryRaw } = setup();
     const paths = [
-      "/s", "/s/", "/s/a/b", "/s/acme/", "/s/ab", "/s/Acme", "/s/-acme", "/s/acme-", `/s/${"a".repeat(41)}`, "/s/%zz", "/s/ac%6De",
+      "/s", "/s/", "/s/a/b", "/s/acme//", "/s//acme/", "/s/Acme/", "/s/status/", "/s//evil.test/", "/s/evil.test/", "/s/%2fevil.test/", "/s/ab", "/s/Acme", "/s/-acme", "/s/acme-", `/s/${"a".repeat(41)}`, "/s/%zz", "/s/ac%6De",
       "/s//acme", "/s/status", "/s/api/v2/regions", "/s/healthz", "/s/a/b?x=1", "/s/Acme?x=1", "/s/_assets", "/s/_assets/", "/s/_assets/nope.css",
       "/s/_assets/..%2f..%2fpackage.json", "/s/_assets/page.css", "/s/_assets/__proto__", "/s/acme'--", "/s/favicon.ico",
     ];
@@ -308,6 +308,29 @@ describe("the public route", () => {
     expect($queryRaw).not.toHaveBeenCalled();
     // Without a status address there is nowhere to send them.
     expect((await request(setup(undefined, { KA_STATUS_URL: "" }).app).get("/s/acme?x=1")).status).toBe(200);
+  });
+
+  it("a slash at the end redirects to the address without it, on every host", async () => {
+    const { app, $queryRaw } = setup();
+    for (const [query, kept] of [["", ""], ["?x=1&y=/", "?x=1&y=/"], ["?//evil.test/", "?//evil.test/"]] as const) {
+      const res = await request(app).get(`/s/acme/${query}`).set("Host", "evil.test").set("X-Forwarded-Host", "evil.test");
+      expect([res.status, res.headers["cache-control"]]).toEqual([301, "public, max-age=300"]);
+      const to = (visited: string) => new URL(res.headers.location!, visited + query).href;
+      // Caddy adds the /s, so a visitor of the status host never sees it.
+      expect(to("https://status.example.org/acme/")).toBe(`https://status.example.org/acme${kept}`);
+      expect(to("http://localhost:3000/s/acme/")).toBe(`http://localhost:3000/s/acme${kept}`);
+    }
+    expect($queryRaw).not.toHaveBeenCalled();
+  });
+
+  it("every page links its files from the root of the pages", async () => {
+    for (const [url, root] of [[STATUS_URL, ""], ["http://localhost:3000/s", "/s"], ["", "/s"]] as const) {
+      const { app } = setup(undefined, { KA_STATUS_URL: url });
+      const failing = setup(() => Promise.reject(new Error("down")), { KA_STATUS_URL: url }).app;
+      for (const res of [await request(app).get("/s/acme"), await request(app).get("/s/a/b/c"), await request(failing).get("/s/acme")]) {
+        expect(res.text).toContain(`<link rel="stylesheet" href="${root}/_assets/${ASSETS.css}">`);
+      }
+    }
   });
 
   it("the API's own host doesn't serve pages", async () => {
@@ -354,7 +377,7 @@ describe("the public route", () => {
     const { app } = setup();
     const html = (await request(app).get("/s/acme")).text;
     for (const name of [ASSETS.css, ASSETS.js]) {
-      expect(html).toContain(`"_assets/${name}"`);
+      expect(html).toContain(`"/_assets/${name}"`);
       expect(name).toMatch(/^[a-z]+\.[0-9a-f]{12}\.(css|js)$/);
     }
     const css = await request(app).get(`/s/_assets/${ASSETS.css}?x=1`);

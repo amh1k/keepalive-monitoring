@@ -1,7 +1,7 @@
 import { type RequestHandler, type Response, Router } from "express";
 import type { Deps } from "../app.js";
 import { findAsset } from "./assets.js";
-import { NOT_FOUND_PAGE, renderStatusPage, UNAVAILABLE_PAGE } from "./render.js";
+import { notFoundPage, renderStatusPage, unavailablePage } from "./render.js";
 import { slugSchema } from "./schemas.js";
 
 /** The only input of the renderer (D92): a field that isn't here can't reach a visitor. */
@@ -264,6 +264,7 @@ export function clearsPages(deps: Deps): RequestHandler {
 // No s-maxage: it would switch off both stale rules at Cloudflare (D91).
 const PAGE_CACHE = "public, max-age=30, stale-while-revalidate=30, stale-if-error=86400";
 const NOT_FOUND_CACHE = "public, max-age=10";
+const REDIRECT_CACHE = "public, max-age=300";
 const ASSET_CACHE = "public, max-age=31536000, immutable";
 const CSP =
   "default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -287,7 +288,10 @@ export function publicStatusRouter(deps: Deps): Router {
   const { statusUrl, nodeEnv } = deps.config;
   // In production only the status host serves pages, so there is no uncached copy on the API's address.
   const onlyHost = nodeEnv !== "production" ? null : statusUrl ? new URL(statusUrl).hostname : "";
-  const notFound = (res: Response) => answer(res, 404, NOT_FOUND_CACHE, NOT_FOUND_PAGE);
+  // Caddy adds the /s on the status host, so there the pages are at the top. In development they are at /s.
+  const root = statusUrl ? new URL(statusUrl).pathname.replace(/\/+$/, "") : "/s";
+  const [notFoundHtml, unavailableHtml] = [notFoundPage(root), unavailablePage(root)];
+  const notFound = (res: Response) => answer(res, 404, NOT_FOUND_CACHE, notFoundHtml);
 
   r.use(async (req, res) => {
     // A cached answer goes to many visitors; one request's id means nothing to them.
@@ -311,24 +315,30 @@ export function publicStatusRouter(deps: Deps): Router {
       return asset ? answer(res, 200, ASSET_CACHE, asset.body, asset.type) : notFound(res);
     }
     const slug = slugSchema.safeParse(first);
-    if (!slug.success || file !== undefined) return notFound(res);
+    if (!slug.success || file || rest.length) return notFound(res);
+    if (file === "") {
+      // Relative, so it is right with and without the /s that Caddy adds. The slug's shape keeps it on this host.
+      const query = req.originalUrl.indexOf("?");
+      res.setHeader("Location", `../${slug.data}${query < 0 ? "" : req.originalUrl.slice(query)}`);
+      return answer(res, 301, REDIRECT_CACHE, "Moved", "text/plain; charset=utf-8");
+    }
     if (req.originalUrl.includes("?") && statusUrl) {
       // Any query string would be its own entry in the cache. Built from our address, never from the request.
       res.setHeader("Location", `${statusUrl}/${slug.data}`);
-      return answer(res, 301, "public, max-age=300", "Moved", "text/plain; charset=utf-8");
+      return answer(res, 301, REDIRECT_CACHE, "Moved", "text/plain; charset=utf-8");
     }
 
     try {
       const html = await pageMemory(deps).get(slug.data, async () => {
         const page = await loadPublicPage(deps, slug.data);
-        return page && Buffer.from(renderStatusPage(page));
+        return page && Buffer.from(renderStatusPage(page, root));
       });
       if (html) answer(res, 200, PAGE_CACHE, html);
       else notFound(res);
     } catch (err) {
       // 503 for every failure: the cache then keeps serving the last page.
       req.log?.error("status page not rendered", { err: String(err) });
-      answer(res, 503, "no-store", UNAVAILABLE_PAGE);
+      answer(res, 503, "no-store", unavailableHtml);
     }
   });
   return r;
