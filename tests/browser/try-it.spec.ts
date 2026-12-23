@@ -3,6 +3,8 @@ import { BASE_URL, CLEANUP, TARGET } from "./env.ts";
 
 /** The landing page's "Try it" button; the hero and the closing call to action both have one. */
 const TRY = "Check from 3 cities";
+/** Starts a guest without an address: the check button asks for one. */
+const DEMO = /^Or try the demo/;
 
 /** No horizontal scrolling on the page currently shown. */
 async function expectNoHorizontalScroll(page: Page) {
@@ -26,9 +28,9 @@ test("try it: results from 3 regions in under 10 s", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expectNoHorizontalScroll(page);
-  await page.getByRole("button", { name: TRY }).first().click();
+  await page.getByRole("button", { name: DEMO }).first().click();
 
-  // Without a typed URL, "Try it" lands on the guest dashboard (D66); add a monitor from there.
+  // The demo opens on the guest dashboard (D66); add a monitor from there.
   await page.waitForURL(/\/app$/);
   await expectNoHorizontalScroll(page);
   await page.getByRole("link", { name: "Add monitor" }).click();
