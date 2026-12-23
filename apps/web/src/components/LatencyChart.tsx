@@ -74,13 +74,16 @@ const STEADY: Slowdown[] = [];
 const UNKNOWN: CheckPoint[] = [];
 const TICK = { fill: "var(--muted)", fontSize: 12, fontFamily: "var(--mono)" };
 
-type Props = { latency: LatencyPoint[]; deploys?: Deploy[] | undefined; slowdowns?: Slowdown[] | undefined; checks?: CheckPoint[] | undefined };
+type Props = { latency: LatencyPoint[]; deploys?: Deploy[] | undefined; slowdowns?: Slowdown[] | undefined; checks?: CheckPoint[] | undefined;
+  /** A new monitor: its first checks reach this chart, which is summed up once a minute, a little later. */
+  young?: boolean;
+};
 
 /**
  * The last 24 hours, minute by minute: p50 (thick) and p95 (thin) per city. Deploys are lines across it, slowdowns
  * bands. The slow checks and cold starts among `checks`, which reach less far back, are dots.
  */
-export function LatencyChart({ latency, deploys = NONE, slowdowns = STEADY, checks = UNKNOWN }: Props) {
+export function LatencyChart({ latency, deploys = NONE, slowdowns = STEADY, checks = UNKNOWN, young = false }: Props) {
   const phone = usePhone();
   const city = useCityName();
   const { rows, regions, step } = useMemo(() => shape(latency), [latency]);
@@ -118,7 +121,7 @@ export function LatencyChart({ latency, deploys = NONE, slowdowns = STEADY, chec
   return (
     <div data-testid="latency-chart" data-points={latency.length}>
       {latency.length === 0 ? (
-        <p className={styles.empty}>No answered checks in the last 24 hours.</p>
+        <p className={styles.empty}>{young ? "A new monitor's first checks appear here after about 2 minutes." : "No answered checks in the last 24 hours."}</p>
       ) : (
         <>
           <div className={styles.chart} ref={box} style={{ height: tall + above }}>

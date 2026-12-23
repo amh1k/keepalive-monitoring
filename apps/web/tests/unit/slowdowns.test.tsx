@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CheckPoint, DemoState, Deploy, MonitorDetail, Regression } from "../../src/api/types";
@@ -170,6 +171,19 @@ describe("the monitor page", () => {
     renderApp(`/app/monitors/${MID}`);
     expect(await screen.findByRole("list", { name: "Slowdown in this view" })).toHaveTextContent("Slower since 11:57 UTC: 180 → 420 ms in Frankfurt.");
     expect(asked).toEqual(["?hours=24"]);
+  });
+
+  it("a new monitor's empty chart says when its first checks appear", async () => {
+    server.use(http.get(url(`/api/v2/monitors/${MID}/latency`), () => HttpResponse.json({ latency: [] })));
+    monitor = detail({ createdAt: isoAt(T - MIN) });
+    const { unmount } = renderApp(`/app/monitors/${MID}`);
+    await userEvent.click(await screen.findByRole("button", { name: "24 h latency" }));
+    expect(await screen.findByText("A new monitor's first checks appear here after about 2 minutes.")).toBeInTheDocument();
+    unmount();
+    monitor = detail({ createdAt: isoAt(T - 11 * MIN) });
+    renderApp(`/app/monitors/${MID}`);
+    await userEvent.click(await screen.findByRole("button", { name: "24 h latency" }));
+    expect(await screen.findByText("No answered checks in the last 24 hours.")).toBeInTheDocument();
   });
 
   it("a port has a usual response time too", async () => {

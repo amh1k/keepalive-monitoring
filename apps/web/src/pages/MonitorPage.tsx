@@ -124,6 +124,7 @@ function loadState(q: { data: unknown; isError: boolean; refetch(): unknown }, w
   );
 }
 
+const YOUNG_MS = 10 * 60_000;
 /** Everything we check ourselves has a response time to compare with what is usual. */
 const measuresLatency = (m: MonitorDetail) => m.type !== "HEARTBEAT";
 
@@ -140,8 +141,10 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
   const watched = features.detection && measuresLatency(m);
   const regressions = useRegressions(m.id, watched && often).data;
   const slowdowns = useMemo(() => (watched && regressions ? groupSlowdowns(regressions) : []), [watched, regressions]);
+  // The chart of a new monitor is empty for its first minutes: keep asking until there is something.
+  const young = Date.now() - Date.parse(m.createdAt) < YOUNG_MS;
   const marked = (shown !== undefined && shown.length > 0) || slowdowns.length > 0;
-  const latency = useLatency(m.id, 24, view === "day", marked && often);
+  const latency = useLatency(m.id, 24, view === "day", (marked || young) && often);
   const city = useCityName();
   const still = useMotion().paused;
   const line = useRef<HTMLDivElement>(null);
@@ -193,7 +196,7 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
           }
         >
           {view === "day" ? (
-            <LatencyChart latency={latency.data ?? []} deploys={shown} slowdowns={slowdowns} checks={watched ? checks.data : undefined} />
+            <LatencyChart latency={latency.data ?? []} deploys={shown} slowdowns={slowdowns} checks={watched ? checks.data : undefined} young={young} />
           ) : t.view.length === 0 ? (
             <p className={parts.empty}>{empty}</p>
           ) : (
