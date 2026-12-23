@@ -42,23 +42,27 @@ export function slowSentence(d: Slowdown, city: (code: string) => string): strin
 
 export type CheckDot = { t: number; ms: number; region: string; cold: boolean; usual?: number | undefined };
 
-/** So many normal checks of a city are enough to say what is usual there. */
+/** So many normal checks of a city are enough to say what is usual there, and so many of the latest are compared. */
 const ENOUGH = 10;
+const LATEST = 50;
 
 /**
  * The slow checks and the cold starts among the raw checks, oldest first. A cold start doesn't count as slow. The
- * usual value is the median of the city's normal checks among these: close to what the evaluator compared with.
+ * usual value is the median of the city's latest normal checks before it: close to what the evaluator compared with.
+ * Later checks don't count, because after a slowdown the new level is the normal one.
  */
 export function dotsOf(checks: CheckPoint[]): CheckDot[] {
-  const answered = checks.filter((c) => c.ok && c.totalMs !== null);
-  const usual = new Map<string, number>();
-  for (const region of new Set(answered.map((c) => c.region))) {
-    const normal = answered.filter((c) => c.region === region && !c.isAnomaly && !c.isColdStart).map((c) => c.totalMs!).sort((a, b) => a - b);
-    if (normal.length >= ENOUGH) usual.set(region, normal[normal.length >> 1]!);
+  const dots: CheckDot[] = [];
+  const before = new Map<string, number[]>();
+  const answered = checks.filter((c) => c.ok && c.totalMs !== null).map((c) => ({ ...c, t: Date.parse(c.scheduledAt) }));
+  for (const c of answered.sort((a, b) => a.t - b.t)) {
+    const normal = before.get(c.region) ?? [];
+    if (c.isColdStart || c.isAnomaly) {
+      const sorted = [...normal].sort((a, b) => a - b);
+      dots.push({ t: c.t, ms: c.totalMs!, region: c.region, cold: c.isColdStart, usual: sorted.length >= ENOUGH ? sorted[sorted.length >> 1] : undefined });
+    } else before.set(c.region, [...normal, c.totalMs!].slice(-LATEST));
   }
-  return answered
-    .filter((c) => c.isColdStart || c.isAnomaly)
-    .map((c) => ({ t: Date.parse(c.scheduledAt), ms: c.totalMs!, region: c.region, cold: c.isColdStart, usual: usual.get(c.region) }));
+  return dots;
 }
 
 const labelOf = (d: CheckDot) => (d.cold ? "cold start" : ms(d.ms));

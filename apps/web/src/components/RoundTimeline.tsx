@@ -252,7 +252,11 @@ export function RoundTimeline({ rounds, slots, index, following, missed, paused,
         Taller is slower: a full-height bar is {cut ? "at least " : ""}
         {ms(top)}. Hatched means the check failed, a thin line means no answer.
       </p>
-      <DeployList deploys={placed.map((p) => p.deploy)} />
+      {placed.length > 0 && (
+        <div className={s.deploys}>
+          <DeployList deploys={placed.map((p) => p.deploy)} />
+        </div>
+      )}
     </div>
   );
 }

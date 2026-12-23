@@ -55,6 +55,14 @@ describe("a slowdown in words", () => {
     expect(dots.map((d) => [d.region, d.ms, d.usual])).toEqual([["fra", 1240, 180], ["iad", 1240, undefined], ["fra", 9000, 180]]);
   });
 
+  it("the new level after a slowdown isn't the usual value of the checks that found it", () => {
+    const run = (from: number, n: number, totalMs: number, isAnomaly = false) => Array.from({ length: n }, (_, i) => check("fra", T + (from + i) * MIN, { totalMs, isAnomaly }));
+    const usual = (normalBefore: number) => dotsOf([...run(0, normalBefore, 6), ...run(normalBefore, 3, 1503, true), ...run(normalBefore + 3, 40, 1502)]).map((d) => d.usual);
+    expect(usual(12)).toEqual([6, 6, 6]);
+    // Too few before it, as in the demo: no number instead of the new level.
+    expect(usual(5)).toEqual([undefined, undefined, undefined]);
+  });
+
   it("dot labels never leave the plot or touch each other or a deploy's line", () => {
     const dot = (ms: number, cold = false): CheckDot => ({ t: 0, ms, region: "fra", cold });
     for (const width of [150, 205, 320, 800]) {
