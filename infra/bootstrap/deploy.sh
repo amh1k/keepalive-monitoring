@@ -29,9 +29,11 @@ docker_cmd() {
   fi
 }
 
+# The release's own folder, not the "current" link. Caddy and the collector mount their config from the release, and
+# Compose recreates a container when a mount's path changes, but not when only the file behind the same path does.
 compose() {
   docker_cmd compose -p keepalive \
-    -f "$KA_ROOT/current/infra/compose/docker-compose.prod.yml" \
+    -f "$(readlink "$KA_ROOT/current")/infra/compose/docker-compose.prod.yml" \
     --env-file "$KA_ROOT/.env" --env-file "$KA_ROOT/release.env" "$@"
 }
 
