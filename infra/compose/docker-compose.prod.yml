@@ -18,8 +18,11 @@ x-redis-url: &redis_url redis://:${KA_REDIS_PASSWORD:?set KA_REDIS_PASSWORD}@red
 services:
   db:
     image: timescale/timescaledb-ha:pg16
-    command: ["postgres", "-c", "shared_buffers=2GB", "-c", "effective_cache_size=6GB",
-              "-c", "maintenance_work_mem=256MB", "-c", "work_mem=16MB"]
+    # The defaults fit a 12 GB server. prod.env.example has values for a small one.
+    command: ["postgres", "-c", "shared_buffers=${KA_PG_SHARED_BUFFERS:-2GB}",
+              "-c", "effective_cache_size=${KA_PG_EFFECTIVE_CACHE_SIZE:-6GB}",
+              "-c", "maintenance_work_mem=${KA_PG_MAINTENANCE_WORK_MEM:-256MB}",
+              "-c", "work_mem=${KA_PG_WORK_MEM:-16MB}"]
     shm_size: 256m
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
@@ -37,7 +40,7 @@ services:
   redis:
     image: redis:7.4.12-alpine
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
-              "--maxmemory", "768mb", "--maxmemory-policy", "noeviction",
+              "--maxmemory", "${KA_REDIS_MAXMEMORY:-768mb}", "--maxmemory-policy", "noeviction",
               "--requirepass", "${KA_REDIS_PASSWORD:?set KA_REDIS_PASSWORD}"]
     environment:
       REDISCLI_AUTH: ${KA_REDIS_PASSWORD:?set KA_REDIS_PASSWORD} # D45: the healthcheck authenticates

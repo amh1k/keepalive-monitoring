@@ -21,6 +21,20 @@ describe("production compose", () => {
     expect(redis.ports ?? []).toEqual([]);
   });
 
+  it("the memory settings fit a 12 GB server unless .env says otherwise", async () => {
+    const flags = (c: ComposeConfig) => [...(c.services.db.command ?? []), ...(c.services.redis.command ?? [])];
+    expect(flags(cfg)).toEqual(expect.arrayContaining([
+      "shared_buffers=2GB", "effective_cache_size=6GB", "maintenance_work_mem=256MB", "work_mem=16MB", "768mb",
+    ]));
+    const small = await composeConfig({
+      KA_PG_SHARED_BUFFERS: "256MB", KA_PG_EFFECTIVE_CACHE_SIZE: "768MB", KA_PG_MAINTENANCE_WORK_MEM: "64MB",
+      KA_PG_WORK_MEM: "4MB", KA_REDIS_MAXMEMORY: "128mb",
+    });
+    expect(flags(small)).toEqual(expect.arrayContaining([
+      "shared_buffers=256MB", "effective_cache_size=768MB", "maintenance_work_mem=64MB", "work_mem=4MB", "128mb",
+    ]));
+  });
+
   it("only caddy and the expired-TLS port face the internet", () => {
     expect(cfg.services.caddy.network_mode).toBe("host");
     const ports = cfg.services.api.ports ?? [];

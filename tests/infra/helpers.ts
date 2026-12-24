@@ -28,11 +28,11 @@ export type Service = {
 export type ComposeConfig = { name: string; services: Record<string, Service>; volumes?: Record<string, unknown> };
 
 /** The production compose file as Docker resolves it, with the example env and every profile. */
-export async function composeConfig(): Promise<ComposeConfig> {
+export async function composeConfig(env: Record<string, string> = {}): Promise<ComposeConfig> {
   const { stdout } = await exec(
     "docker",
     ["compose", "-f", PROD_COMPOSE, "--env-file", PROD_ENV, "--profile", "tools", "config", "--format", "json"],
-    { env: { ...process.env, KA_IMAGE_TAG: "sha-test" }, maxBuffer: 16 * 1024 * 1024 },
+    { env: { ...process.env, ...env, KA_IMAGE_TAG: "sha-test" }, maxBuffer: 16 * 1024 * 1024 },
   );
   return JSON.parse(stdout) as ComposeConfig;
 }
