@@ -84,10 +84,10 @@ describe("production compose", () => {
     }
   });
 
-  it("the API trusts one proxy and only the v2 origin", () => {
+  it("the API trusts one proxy and only the web origin", () => {
     const env = cfg.services.api.environment ?? {};
     expect(env.KA_TRUST_PROXY).toBe("1");
-    expect(env.KA_WEB_ORIGIN).toBe("https://v2.example.org");
+    expect(env.KA_WEB_ORIGIN).toBe("https://example.org");
     for (const [name, svc] of Object.entries(cfg.services)) {
       expect(svc.environment ?? {}, name).not.toHaveProperty("KA_SSRF_ALLOW_CIDRS");
       expect(svc.environment ?? {}, name).not.toHaveProperty("KA_PROBE_ALLOW_CIDRS");
@@ -99,7 +99,7 @@ describe("production compose", () => {
     const notifier = cfg.services.notifier.environment ?? {};
     for (const env of [api, notifier]) {
       expect(env.KA_LINK_SECRET).toBeTruthy();
-      expect(env.KA_WEB_URL).toBe("https://v2.example.org");
+      expect(env.KA_WEB_URL).toBe("https://example.org");
     }
     expect(api.KA_DEMO_TARGET_URL).toBe("https://target.example.org");
     expect(api.KA_DEMO_EXPIRED_URL).toBe("https://expired.target.example.org:8443");
@@ -121,7 +121,7 @@ describe("production compose", () => {
     expect(api.KA_PORT_CHECKS).toBe("");
     expect(cfg.services.notifier.environment?.KA_EMAIL_FROM).toBe("Keepalive <alerts@mail.example.org>");
     for (const name of ["scheduler-a", "scheduler-b"]) {
-      expect(cfg.services[name].environment?.KA_INGEST_HEALTH_URL, name).toBe("https://api-v2.example.org/healthz");
+      expect(cfg.services[name].environment?.KA_INGEST_HEALTH_URL, name).toBe("https://api.example.org/healthz");
     }
     for (const name of ["evaluator-a", "evaluator-b"]) {
       expect(cfg.services[name].environment?.KA_DETECTION, name).toBe("shadow");

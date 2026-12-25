@@ -337,9 +337,9 @@ describe("the public route", () => {
     const get = (env: Record<string, string>, host: string, path = "/s/acme") =>
       request(setup(undefined, { NODE_ENV: "production", ...env }).app).get(path).set("Host", host).set("X-Forwarded-Host", "status.example.org");
     for (const host of ["status.example.org", "STATUS.example.org", "status.example.org:443"]) expect((await get({}, host)).status, host).toBe(200);
-    const other = answer(await get({}, "api-v2.example.org"));
+    const other = answer(await get({}, "api.example.org"));
     expect(other).toEqual(answer(await request(setup(async () => []).app).get("/s/nobody")));
-    for (const path of [`/s/_assets/${ASSETS.css}`, "/s/acme?x=1"]) expect(answer(await get({}, "api-v2.example.org", path))).toEqual(other);
+    for (const path of [`/s/_assets/${ASSETS.css}`, "/s/acme?x=1"]) expect(answer(await get({}, "api.example.org", path))).toEqual(other);
     // Switched off.
     expect((await get({ KA_STATUS_URL: "" }, "status.example.org")).status).toBe(404);
   });

@@ -17,9 +17,10 @@ describe("Caddyfile", () => {
     const cfg = JSON.parse(stdout);
     const server = Object.values(cfg.apps.http.servers)[0] as any;
     const text = JSON.stringify(cfg);
+    const route = server.routes.find((r: any) => r.match?.[0]?.host?.includes("api.example.org"));
 
-    expect(server.routes[0].match[0].host).toEqual(["api-v2.example.org"]);
-    expect(text).toContain('"dial":"127.0.0.1:3000"');
+    expect(route?.match[0].host).toEqual(["api.example.org"]);
+    expect(JSON.stringify(route)).toContain('"dial":"127.0.0.1:3000"');
     expect(text).toContain('"X-Forwarded-For":["{http.vars.client_ip}"]');
     expect(server.client_ip_headers).toEqual(["CF-Connecting-IP"]);
     expect(server.trusted_proxies.ranges).toEqual(["0.0.0.0/0", "::/0"]);
@@ -91,7 +92,7 @@ http://:3000 {
       for (const path of ["//api/v2/regions", "/../api/v2/regions", "/%2e%2e/api/v2/regions", "/..%2fapi/v2/regions"]) {
         expect(await get("status.example.org", path)).toMatch(/^GET status\.example\.org \/s\/|^$/);
       }
-      expect(await get("api-v2.example.org", "/api/v2/regions")).toBe("GET api-v2.example.org /api/v2/regions 203.0.113.7");
+      expect(await get("api.example.org", "/api/v2/regions")).toBe("GET api.example.org /api/v2/regions 203.0.113.7");
     } finally {
       await exec("docker", ["rm", "-f", name]).catch(() => {});
     }
@@ -135,9 +136,9 @@ http://:3000 {
       // Exactly this: with includeSubDomains, target.<domain> would cover expired.target.<domain>.
       const hsts = "max-age=2592000";
       for (const [host, path, status] of [
-        ["api-v2.example.org", "/", 200], ["status.example.org", "/", 200],
+        ["api.example.org", "/", 200], ["status.example.org", "/", 200],
         // Caddy's own answer when the server behind it doesn't give one.
-        ["api-v2.example.org", "/down", 502], ["status.example.org", "/down", 502], ["target.example.org", "/", 502],
+        ["api.example.org", "/down", 502], ["status.example.org", "/down", 502], ["target.example.org", "/", 502],
       ] as const) {
         // Its first certificates take a moment.
         await expect.poll(() => get(host, path).catch(() => null), { timeout: 60_000, interval: 500, message: host + path })
@@ -207,10 +208,10 @@ http://:3000 {
           req.on("close", () => session.close()).resume().end();
         });
       // Its first certificate takes a moment.
-      await expect.poll(() => status("api-v2.example.org", "/").catch(() => 0), { timeout: 60_000, interval: 500 }).toBe(502);
+      await expect.poll(() => status("api.example.org", "/").catch(() => 0), { timeout: 60_000, interval: 500 }).toBe(502);
 
       const headers = {
-        Referer: `https://api-v2.example.org/hb/${token}`, "X-Original-URL": `/hb/${token}`,
+        Referer: `https://api.example.org/hb/${token}`, "X-Original-URL": `/hb/${token}`,
         Cookie: `session=${token}`, Authorization: `Bearer ${token}`,
       };
       const paths = [
@@ -218,7 +219,7 @@ http://:3000 {
         `/%68b/${token}`, `/hb%2f${token}`, `/api/v2/%61ck/${token}`, `/x/../hb/${token}`, `/x?from=/hb/${token}`,
       ];
       let sent = 0;
-      for (const host of ["api-v2.example.org", "status.example.org"]) {
+      for (const host of ["api.example.org", "status.example.org"]) {
         for (const path of paths) {
           expect(await status(host, path, headers)).toBe(502);
           sent++;
@@ -237,7 +238,7 @@ http://:3000 {
         return stdout + stderr;
       };
       await expect.poll(async () => {
-        await status("api-v2.example.org", `/hb/${token}`, headers).catch(() => 0);
+        await status("api.example.org", `/hb/${token}`, headers).catch(() => 0);
         return await logs();
       }, { timeout: 20_000, interval: 300 }).toContain("aborting with incomplete response");
 
@@ -245,7 +246,7 @@ http://:3000 {
       const lines = text.trim().split("\n").map((l) => JSON.parse(l));
       const errors = lines.filter((l) => l.logger === "http.log.error" && l.status === 502);
       expect(errors.length).toBeGreaterThanOrEqual(sent);
-      for (const host of ["api-v2.example.org", "status.example.org"]) {
+      for (const host of ["api.example.org", "status.example.org"]) {
         expect(errors).toContainEqual(expect.objectContaining({
           level: "error", msg: expect.stringContaining("connection refused"), duration: expect.any(Number),
           request: expect.objectContaining({ method: "GET", host }),

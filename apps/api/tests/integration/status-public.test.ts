@@ -275,7 +275,7 @@ describeDb("the public status page", () => {
     const prod = createApp({ ...t.deps, config: { ...t.deps.config, nodeEnv: "production" } });
     expect((await visit(p.slug, prod).set("Host", "status.example.org")).status).toBe(200);
     for (const path of [p.slug, `_assets/${ASSETS.css}`, `${p.slug}?x=1`]) {
-      expect((await visit(path, prod).set("Host", "api-v2.example.org").set("X-Forwarded-Host", "status.example.org")).status).toBe(404);
+      expect((await visit(path, prod).set("Host", "api.example.org").set("X-Forwarded-Host", "status.example.org")).status).toBe(404);
     }
     const res = await visit(`${p.slug}?utm=1`).set("Host", "evil.test");
     expect([res.status, res.headers.location]).toEqual([301, `${STATUS_URL}/${p.slug}`]);

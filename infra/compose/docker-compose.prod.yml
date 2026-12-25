@@ -114,14 +114,14 @@ services:
       REDIS_URL: *redis_url
       KA_JWT_SECRET: ${KA_JWT_SECRET:?set KA_JWT_SECRET}
       KA_ENC_KEYS: ${KA_ENC_KEYS:?set KA_ENC_KEYS}
-      KA_WEB_ORIGIN: https://v2.${KA_DOMAIN:?set KA_DOMAIN}
+      KA_WEB_ORIGIN: https://${KA_DOMAIN:?set KA_DOMAIN}
       KA_TRUST_PROXY: "1" # Caddy, the one hop in front (D38)
       KA_MAX_MONITORS_TOTAL: ${KA_MAX_MONITORS_TOTAL:-300} # D46
       KA_TARGET_DENYLIST: ${KA_TARGET_DENYLIST:-}
       KA_LINK_SECRET: ${KA_LINK_SECRET:?set KA_LINK_SECRET}
-      KA_WEB_URL: https://v2.${KA_DOMAIN:?set KA_DOMAIN}
+      KA_WEB_URL: https://${KA_DOMAIN:?set KA_DOMAIN}
       # Sign in with GitHub and Google (Task 16): a provider is off while its two values are empty.
-      KA_API_URL: https://api-v2.${KA_DOMAIN:?set KA_DOMAIN}
+      KA_API_URL: https://api.${KA_DOMAIN:?set KA_DOMAIN}
       KA_GITHUB_CLIENT_ID: ${KA_GITHUB_CLIENT_ID:-}
       KA_GITHUB_CLIENT_SECRET: ${KA_GITHUB_CLIENT_SECRET:-}
       KA_GOOGLE_CLIENT_ID: ${KA_GOOGLE_CLIENT_ID:-}
@@ -162,7 +162,7 @@ services:
       KA_POLITENESS_EXEMPT_HOSTS: target.${KA_DOMAIN:?set KA_DOMAIN},expired.target.${KA_DOMAIN:?set KA_DOMAIN}
       KA_FAST_LANE_MONTHLY_CAP: ${KA_FAST_LANE_MONTHLY_CAP:-100000} # D60
       # The public address, as cron jobs reach it: tells our outage from a missed run (D84).
-      KA_INGEST_HEALTH_URL: https://api-v2.${KA_DOMAIN:?set KA_DOMAIN}/healthz
+      KA_INGEST_HEALTH_URL: https://api.${KA_DOMAIN:?set KA_DOMAIN}/healthz
       OTEL_EXPORTER_OTLP_ENDPOINT: *otel_endpoint
     depends_on:
       db: { condition: service_healthy }
@@ -207,7 +207,7 @@ services:
       REDIS_URL: *redis_url
       KA_ENC_KEYS: ${KA_ENC_KEYS:?set KA_ENC_KEYS}
       KA_LINK_SECRET: ${KA_LINK_SECRET:?set KA_LINK_SECRET}
-      KA_WEB_URL: https://v2.${KA_DOMAIN:?set KA_DOMAIN}
+      KA_WEB_URL: https://${KA_DOMAIN:?set KA_DOMAIN}
       KA_RESEND_API_KEY: ${KA_RESEND_API_KEY:-} # empty: email channels fail with "email not configured"
       KA_EMAIL_FROM: Keepalive <alerts@mail.${KA_DOMAIN:?set KA_DOMAIN}>
       KA_EMAIL_DAILY_CAP: ${KA_EMAIL_DAILY_CAP:-90} # D64

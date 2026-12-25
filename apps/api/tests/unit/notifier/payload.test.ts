@@ -28,7 +28,7 @@ describe("payload fixtures parse", () => {
     expect(testPayloadSchema.safeParse({ v: 1, event: "TEST", kind: "test", channelName: "Ops" }).success).toBe(true);
     expect(
       testPayloadSchema.safeParse({
-        v: 1, event: "TEST", kind: "verify_email", channelName: "Me", link: "https://v2.example.org/verify-email/x.y",
+        v: 1, event: "TEST", kind: "verify_email", channelName: "Me", link: "https://example.org/verify-email/x.y",
       }).success,
     ).toBe(true);
     expect(testPayloadSchema.safeParse({ v: 1, event: "TEST", kind: "other", channelName: "x" }).success).toBe(false);

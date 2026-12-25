@@ -145,8 +145,8 @@ Each feature lists: **what the user sees**, **behaviour rules**, and **the engin
 
 **Behaviour rules**
 - Redirects are **not** followed by default (keeps the SSRF guarantee). An option "follow up to 3 redirects" re-validates each hop against the SSRF rules and refuses a hop to port 25.
-- Each probe request sends `User-Agent: KeepaliveBot/2 (+https://v2.<domain>/bot)` and `X-Keepalive-Region: <region>`, so users can recognise or allowlist our traffic.
-- **Bot page (D30):** `KA_BOT_URL` is `https://v2.<domain>/bot`, a static page of the web app. It says what the bot is, that it runs from `fra`, `iad` and `sin`, how often it calls, and how a site owner asks for exclusion: the host is added to the target denylist (D34), so new monitors for it are refused and existing ones are paused.
+- Each probe request sends `User-Agent: KeepaliveBot/2 (+https://<domain>/bot)` and `X-Keepalive-Region: <region>`, so users can recognise or allowlist our traffic.
+- **Bot page (D30):** `KA_BOT_URL` is `https://<domain>/bot`, a static page of the web app. It says what the bot is, that it runs from `fra`, `iad` and `sin`, how often it calls, and how a site owner asks for exclusion: the host is added to the target denylist (D34), so new monitors for it are refused and existing ones are paused.
 - Response bodies are never stored, only the keyword verdict and the first 512 bytes of error bodies (truncated, for diagnosis).
 - TCP and TLS monitors need an account and `KA_PORT_CHECKS=on` (403 `GUEST_NOT_ALLOWED`, `TYPE_NOT_AVAILABLE`). They have no HTTP fields and no max latency. The target is stored in lower case with its port. A monitor's type can't be changed. With the switch off, existing ones keep running but can't get a new target.
 
@@ -191,7 +191,7 @@ The probe decides whether a check is up from every rule of its monitor (status r
 - **Metrics per incident:** time to detect (first failed check → opened; the site may have broken any time after the last good check, so the page shows that one too), time to acknowledge, duration.
 - **API (M4):** `GET /api/v2/incidents?status=open|all&monitorId=&limit=` (own incidents, newest first; `open` includes acknowledged), `GET /api/v2/incidents/:id` (the timeline from `incident_events`, oldest first, with `actor` `system`, `user` or `link`, plus the incident's alerts with channel names and delivery status, and `suspectedDeploy`, or null), `POST /api/v2/incidents/:id/ack`.
 - **Acknowledging (D63):** a conditional update (`WHERE status = 'OPEN'`) plus an `ACKNOWLEDGED` event in one transaction. Acknowledging an incident that is already acknowledged or resolved answers 200 with its current state and writes nothing; an acknowledged incident still resolves on its own.
-- **Ack links (D54):** alerts carry `https://v2.<domain>/ack/<token>`, a 7-day HMAC-signed link for that incident only. The link opens a web page; `GET /api/v2/ack/:token` only shows the monitor name, status, opened time and summary (chat apps prefetch links), and the page's button sends `POST /api/v2/ack/:token`, which acknowledges with no user (`data.via = "link"`). Bad tokens are 400 `LINK_INVALID`, expired ones 410 `LINK_EXPIRED`; the routes allow 20 requests per 15 minutes per IP.
+- **Ack links (D54):** alerts carry `https://<domain>/ack/<token>`, a 7-day HMAC-signed link for that incident only. The link opens a web page; `GET /api/v2/ack/:token` only shows the monitor name, status, opened time and summary (chat apps prefetch links), and the page's button sends `POST /api/v2/ack/:token`, which acknowledges with no user (`data.via = "link"`). Bad tokens are 400 `LINK_INVALID`, expired ones 410 `LINK_EXPIRED`; the routes allow 20 requests per 15 minutes per IP.
 
 ### 4.5 Latency intelligence
 - **Anomaly:** a check much slower than the recent pattern for *that region* (EWMA, section 8.2). Shown as a dot on the chart; optional notification (off by default, so we don't cry wolf).
@@ -1056,7 +1056,7 @@ The Oracle free tier is the biggest risk in this plan. Known issues from the res
 
 ### 12.5 Deployment mechanics
 - **Core:** Docker Compose with **Caddy**, behind Cloudflare. Postgres and Redis are internal (no published ports). **Network edge (M3 D38):**
-  - Caddy runs with `network_mode: host` and serves `api-v2.<domain>` with a Cloudflare **Origin CA** certificate (`/opt/keepalive/certs`), SSL mode Full (strict).
+  - Caddy runs with `network_mode: host` and serves `api.<domain>` with a Cloudflare **Origin CA** certificate (`/opt/keepalive/certs`), SSL mode Full (strict).
   - ufw allows 80/443 only from Cloudflare's published IP ranges, plus SSH (key only, no root). Docker-published ports bypass ufw, so only Caddy faces the internet; the API publishes only `127.0.0.1:3000`.
   - Caddy trusts every peer as a proxy (ufw admits only Cloudflare), takes the client IP from `CF-Connecting-IP` and sends it as `X-Forwarded-For`; the API sets `KA_TRUST_PROXY=1`.
   - Oracle's Ubuntu images ship iptables REJECT rules that would block 80/443 whatever ufw says; bootstrap removes them and only ufw is used. The Oracle VCN security list allows 22, 80 and 443.
@@ -1064,7 +1064,7 @@ The Oracle free tier is the biggest risk in this plan. Known issues from the res
 - **CI/CD (GitHub Actions, D39):** CI (lint, tests, `promtool` and `actionlint`) runs on every PR and push. After CI succeeds for a **push** to `v2`, `.github/workflows/deploy.yml` runs (also by hand via `workflow_dispatch`), one deploy at a time and never cancelled:
   1. **Images:** `keepalive-{api,go,backup}` are built natively on amd64 and arm64 runners, pushed to GHCR by digest, then merged into one manifest tagged `sha-<12>` and `v2` (never `latest`).
   2. **Probes:** `build-probe.sh`, then `tofu apply` of `infra/aws/probes` with an OIDC-assumed AWS role (no stored AWS keys); it prints `ka_probes`.
-  3. **VM:** the release files are rsynced to `/opt/keepalive/releases/<sha>/` and `deploy.sh` runs over SSH (pull, start db and redis, migrate, apply roles, then the rest); a `curl` of `https://api-v2.<domain>/healthz` is the smoke test. Rollback is `deploy.sh` with an older release.
+  3. **VM:** the release files are rsynced to `/opt/keepalive/releases/<sha>/` and `deploy.sh` runs over SSH (pull, start db and redis, migrate, apply roles, then the rest); a `curl` of `https://api.<domain>/healthz` is the smoke test. Rollback is `deploy.sh` with an older release.
   4. **Alerts:** `mimirtool rules sync` pushes the alert rules to Grafana Cloud.
   - A nightly workflow runs the Playwright browser tests against production (section 5.3). Cloudflare Pages builds the frontend from the repo automatically.
 - **Deploy trigger and releases (M3 D39):** the deploy runs after CI succeeds for a push to `v2`; images are built natively on amd64 and arm64 runners and tagged `sha-<12 hex>` (production never uses `latest`). Each release lives in `/opt/keepalive/releases/<sha>`, laid out like the repo, with a `current` symlink; the 5 newest are kept.
@@ -1073,7 +1073,7 @@ The Oracle free tier is the biggest risk in this plan. Known issues from the res
 - **Response headers:** the web build writes Cloudflare Pages' `_headers` file (`apps/web/headers.ts`), and `vite preview` sends the same, so the browser tests run under it.
   - Content-Security-Policy: everything from the app's own host only, no inline scripts or styles, and connections only to the origin of `VITE_API_URL`. A script that Cloudflare adds to pages, such as Web Analytics, is refused.
   - The API answers with `default-src 'none'; frame-ancestors 'none'` and `nosniff`; public status pages have their own policy.
-  - HSTS is `max-age=2592000` (30 days) on the web app and, through Caddy, on `api-v2`, `status` and `target`. Never `includeSubDomains`: `expired.target.<domain>` needs its expired certificate, and other hosts share the domain.
+  - HSTS is `max-age=2592000` (30 days) on the web app and, through Caddy, on `api`, `status` and `target`. Never `includeSubDomains`: `expired.target.<domain>` needs its expired certificate, and other hosts share the domain.
 - **Caddy's log** leaves out request addresses and headers. Its error log would otherwise hold ping and acknowledge tokens whenever the API doesn't answer, and the collector ships it.
 - **Status pages:** Caddy serves `status.<domain>` and rewrites every path to `/s/...`, so the rest of the API can't be reached there. Pages send `Cache-Control: public, max-age=30, stale-while-revalidate=30, stale-if-error=86400` (no `s-maxage`: it would switch off both stale rules), a 404 sends `max-age=10`, and a database failure is 503 with `no-store`. The API keeps a rendered page for 30 seconds and clears it when the owner changes something. Cloudflare needs a Cache Rule for this host (eligible for cache, use the origin's header, bypass without one), and Always Online must be off.
 

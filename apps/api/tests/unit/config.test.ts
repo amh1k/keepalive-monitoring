@@ -8,7 +8,7 @@ const valid = {
   KA_ENC_KEYS: `1:${Buffer.alloc(32, 1).toString("base64")}`,
   KA_WEB_ORIGIN: "http://localhost:5173, https://app.example.com/",
   KA_LINK_SECRET: "l".repeat(32),
-  KA_WEB_URL: "https://v2.example.org/",
+  KA_WEB_URL: "https://example.org/",
 };
 
 describe("config", () => {
@@ -67,7 +67,7 @@ describe("config", () => {
     expect(() => loadConfig({ ...valid, KA_LINK_SECRET: "x".repeat(31) })).toThrow(/KA_LINK_SECRET/);
     expect(() => loadConfig({ ...valid, KA_WEB_URL: "ftp://x" })).toThrow(/KA_WEB_URL/);
     const c = loadConfig(valid);
-    expect(c.webUrl).toBe("https://v2.example.org");
+    expect(c.webUrl).toBe("https://example.org");
     expect(c.demo).toEqual({ targetUrl: null, expiredUrl: null, publicUrl: "https://www.cloudflare.com/", maxSessions: 50, sessionsPerIp: 3 });
     expect(c.fastLaneMonthlyCap).toBe(100_000);
     const d = loadConfig({

@@ -20,7 +20,7 @@ variables {
     iad = "iad-0123456789abcdef0123456789abcdef"
     sin = "sin-0123456789abcdef0123456789abcdef"
   }
-  bot_url = "https://v2.example.com/bot"
+  bot_url = "https://example.com/bot"
 }
 
 run "three_regions_and_ka_probes" {

@@ -1,4 +1,4 @@
-# TLS edge for the API (D38) and the demo target (M4 D57). Cloudflare proxies api-v2.<domain> to this VM; ufw admits 80/443
+# TLS edge for the API (D38) and the demo target (M4 D57). Cloudflare proxies api.<domain> to this VM; ufw admits 80/443
 # only from Cloudflare's ranges, so every peer is a trusted proxy and the client IP comes from
 # CF-Connecting-IP. The API trusts exactly one hop (KA_TRUST_PROXY=1): this one.
 {
@@ -28,7 +28,7 @@
 	header Strict-Transport-Security "max-age=2592000"
 }
 
-api-v2.{$KA_DOMAIN} {
+api.{$KA_DOMAIN} {
 	# Cloudflare Origin CA certificate for <domain> and *.<domain> (SSL mode Full (strict)).
 	tls /certs/origin.pem /certs/origin.key
 	import hsts

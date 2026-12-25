@@ -25,7 +25,7 @@ describe("safeReturnTo", () => {
 describe("authorize URLs", () => {
   const deps = {
     config: {
-      apiUrl: "https://api-v2.kalive.dev",
+      apiUrl: "https://api.kalive.dev",
       oauth: { github: { clientId: "gh-id", clientSecret: "s" }, google: { clientId: "g-id", clientSecret: "s" } },
     },
   } as unknown as Deps;
@@ -36,7 +36,7 @@ describe("authorize URLs", () => {
     expect(u.origin + u.pathname).toBe(OAUTH_ENDPOINTS.github.authorize);
     expect(Object.fromEntries(u.searchParams)).toEqual({
       client_id: "gh-id",
-      redirect_uri: "https://api-v2.kalive.dev/api/v2/auth/oauth/github/callback",
+      redirect_uri: "https://api.kalive.dev/api/v2/auth/oauth/github/callback",
       scope: "read:user user:email",
       state: "st",
       code_challenge: "ch",
@@ -50,7 +50,7 @@ describe("authorize URLs", () => {
     expect(u.origin + u.pathname).toBe(OAUTH_ENDPOINTS.google.authorize);
     expect(Object.fromEntries(u.searchParams)).toEqual({
       client_id: "g-id",
-      redirect_uri: "https://api-v2.kalive.dev/api/v2/auth/oauth/google/callback",
+      redirect_uri: "https://api.kalive.dev/api/v2/auth/oauth/google/callback",
       response_type: "code",
       scope: "openid email",
       state: "st",
