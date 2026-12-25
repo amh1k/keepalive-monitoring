@@ -1,0 +1,28 @@
+{
+  "monitorId": "m-1",
+  "verdict": "VERDICT_DEGRADED",
+  "verdictSinceMs": "1765454400000",
+  "regions": {
+    "fra": { "ok": true, "ms": 95 },
+    "iad": { "ok": true, "ms": 0 },
+    "sin": { "ok": false }
+  },
+  "results": [
+    {
+      "result": {
+        "roundId": "m-1:1765454400000",
+        "monitorId": "m-1",
+        "region": "sin",
+        "probeId": "aws:ap-southeast-1",
+        "startedAtMs": "1765454400100",
+        "errorClass": "TCP_TIMEOUT",
+        "timings": { "dnsMs": 0 },
+        "resolvedIp": "203.0.113.10",
+        "probeVersion": "0.1.0",
+        "scheduledAtMs": "1765454400000"
+      },
+      "late": true
+    }
+  ],
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+}

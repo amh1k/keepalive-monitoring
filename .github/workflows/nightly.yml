@@ -1,0 +1,32 @@
+# Nightly browser check against production (M3 plan, Task 10; spec 5.3).
+name: Nightly
+
+# GitHub runs schedule only from the default branch: this cron starts once v2 becomes the
+# default at cutover (M3 plan, Task 11). Until then run it by hand with workflow_dispatch.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Browser tests against production
+        env:
+          KA_BROWSER_BASE_URL: https://${{ vars.KA_DOMAIN }}
+          KA_BROWSER_TARGET: https://example.com/
+          # No database access in production: guests (and their demo sessions) expire on their own.
+          KA_BROWSER_SKIP_CLEANUP: "1"
+        run: npm run test:browser # every spec, break-it.spec.ts included

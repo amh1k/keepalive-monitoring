@@ -1,0 +1,144 @@
+.map {
+  position: relative;
+  height: clamp(250px, 41vw, 600px);
+  margin-top: 18px;
+}
+
+/* On narrow screens the map stays wide enough to read and runs off both edges. */
+.mapIn {
+  position: absolute;
+  inset: 0;
+  left: 50%;
+  width: max(100%, 760px);
+  transform: translateX(-50%);
+}
+
+.mapIn canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+}
+
+.sq {
+  position: relative;
+  width: 12px;
+  height: 12px;
+  background: var(--text);
+  transition: background-color 0.2s;
+}
+
+.pin.ok .sq {
+  background: var(--good);
+}
+
+.pin.bad .sq {
+  background: var(--hatch);
+  background-color: var(--night);
+  box-shadow: inset 0 0 0 1px var(--alert);
+}
+
+.lab {
+  position: absolute;
+  left: 16px;
+  top: -13px;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.25;
+  background: color-mix(in srgb, var(--night) 88%, transparent);
+  border: 1px solid var(--line);
+  padding: 3px 7px;
+}
+
+.lab small {
+  display: block;
+  color: var(--muted);
+  font: 11px var(--mono);
+}
+
+.pin.l .lab {
+  left: auto;
+  right: 16px;
+  text-align: right;
+}
+
+.pin.target .sq {
+  width: 14px;
+  height: 14px;
+  background: var(--night);
+  border: 2px solid var(--text);
+}
+
+.pin.target.bad .sq {
+  border-color: var(--alert);
+  background: var(--alert);
+  box-shadow: none;
+}
+
+.cap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 14px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.wrap {
+  width: min(1240px, 100% - 48px);
+  margin-inline: auto;
+}
+
+@media (max-width: 640px) {
+  .map {
+    height: auto;
+  }
+
+  /* Centred between Virginia and Singapore, so all three cities are in view from 320 px. */
+  .mapIn {
+    position: relative;
+    height: 230px;
+    width: max(100%, 560px);
+    transform: translateX(-53.65%);
+  }
+
+  .lab {
+    top: -11px;
+    font-size: 12px;
+    padding: 2px 5px;
+  }
+
+  .lab small {
+    display: none;
+  }
+
+  .pin[data-pin="IAD"] .lab {
+    left: 14px;
+    right: auto;
+    text-align: left;
+  }
+
+  .pin.target .lab {
+    left: auto;
+    right: 16px;
+  }
+
+  .cap {
+    position: static;
+    padding-top: 10px;
+    text-align: left;
+  }
+
+  .wrap {
+    width: calc(100% - 32px);
+  }
+}

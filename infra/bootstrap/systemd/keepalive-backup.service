@@ -1,0 +1,13 @@
+# Nightly backup (D44): runs the one-shot `backup` compose service. Started by keepalive-backup.timer.
+[Unit]
+Description=keepalive nightly Postgres backup to R2
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=deploy
+Group=deploy
+WorkingDirectory=/opt/keepalive
+ExecStart=/usr/bin/docker compose -p keepalive -f /opt/keepalive/current/infra/compose/docker-compose.prod.yml --env-file /opt/keepalive/.env --env-file /opt/keepalive/release.env --profile tools run --rm backup
+TimeoutStartSec=1h

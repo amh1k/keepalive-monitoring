@@ -1,0 +1,19 @@
+.message {
+  height: auto;
+  padding-block: 10px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.text {
+  margin: 0;
+  max-width: 68ch;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.none {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+}

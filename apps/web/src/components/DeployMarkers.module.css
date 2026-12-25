@@ -1,0 +1,102 @@
+/* A deploy: a thin line at its time, its version above the chart, and the same deploys as text below it. */
+.svg {
+  pointer-events: none;
+}
+
+.svg line {
+  stroke: var(--text);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.svg text {
+  fill: var(--text);
+  font: 12px var(--mono);
+}
+
+.layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.line {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--text);
+}
+
+.across {
+  position: absolute;
+  height: 1px;
+  background: var(--text);
+}
+
+.label {
+  position: absolute;
+  padding: 0 4px;
+  font: 12px/18px var(--mono);
+  white-space: nowrap;
+}
+
+.flipped {
+  transform: translateX(-100%);
+}
+
+.list {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 12px 18px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.list h3 {
+  margin: 0;
+  font: 500 14px var(--sans);
+}
+
+.list ul {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 13px/1.5 var(--mono);
+}
+
+.list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 14px;
+}
+
+.list time,
+.commit {
+  color: var(--muted);
+}
+
+.what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.what b {
+  font-weight: 400;
+}
+
+.list a {
+  display: inline-block;
+  min-height: 24px;
+  line-height: 24px;
+}
+
+@media (max-width: 640px) {
+  .list {
+    padding-inline: 12px;
+  }
+}

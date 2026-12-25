@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "event": "RECOVERED",
+  "incidentId": "3f6c2a1e-8b4d-4c7a-9e21-5d0f6b7a8c90",
+  "monitor": {
+    "id": "7a1d9c3e-2f4b-4e8a-b6c5-0d1e2f3a4b5c",
+    "name": "Shop API",
+    "host": "api.shop.example"
+  },
+  "errorClass": "HTTP_5XX",
+  "failingRegions": ["fra", "iad", "sin"],
+  "expectedRegions": ["fra", "iad", "sin"],
+  "summary": "Recovered after 3 min 10 s. It was failing with HTTP_5XX.",
+  "firstFailureAt": "2026-12-22T10:00:00Z",
+  "openedAt": "2026-12-22T10:00:20Z",
+  "resolvedAt": "2026-12-22T10:03:30Z"
+}

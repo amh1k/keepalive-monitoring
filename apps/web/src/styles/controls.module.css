@@ -1,0 +1,121 @@
+/* Buttons and fields of the public pages: hard corners, one amber action. */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 48px;
+  padding: 0 20px;
+  border: 1px solid transparent;
+  border-radius: 0;
+  font: 500 16px/1 var(--sans);
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.line {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--edge);
+}
+
+.line:hover {
+  border-color: var(--muted);
+}
+
+.sm {
+  height: 36px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+.input {
+  width: 100%;
+  min-width: 0;
+  height: 48px;
+  padding: 0 14px;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 0;
+  color: var(--text);
+  font: 400 16px var(--sans);
+}
+
+.input::placeholder {
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+
+.input[aria-invalid="true"] {
+  border-color: var(--alert);
+}
+
+/* A URL field joined to its button. */
+.fieldRow {
+  display: flex;
+  max-width: 600px;
+}
+
+.url {
+  flex: 1;
+  min-width: 0;
+  height: 56px;
+  padding: 0 16px;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-right: 0;
+  border-radius: 0;
+  color: var(--text);
+  font: 400 16px var(--mono);
+}
+
+.url::placeholder {
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.url:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.fieldRow .btn {
+  height: 56px;
+}
+
+@media (max-width: 640px) {
+  .fieldRow {
+    flex-direction: column;
+  }
+
+  .url {
+    flex: none;
+    border-right: 1px solid var(--edge);
+    border-bottom: 0;
+  }
+}

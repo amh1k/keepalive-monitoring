@@ -1,0 +1,105 @@
+/* One round: the lanes of PhaseWaterfall, then the votes and the verdict. */
+.answer {
+  position: relative;
+}
+
+.vote {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 24px;
+  align-items: center;
+  min-height: 124px;
+  padding: 16px 18px;
+  border-top: 1px solid var(--line);
+}
+
+.slots {
+  display: flex;
+  gap: 8px;
+}
+
+.slot {
+  width: 30px;
+  height: 30px;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+.slot > i {
+  width: 100%;
+  height: 100%;
+  background-color: transparent;
+}
+
+.slot[data-state="pass"] > i {
+  background-color: var(--good);
+}
+
+.slot[data-state="fail"] > i {
+  background-color: var(--alert);
+}
+
+/* Shown once the flying square has arrived. */
+.cast {
+  animation: cast 380ms var(--e-land) 400ms backwards;
+}
+
+@keyframes cast {
+  from {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+}
+
+.flying {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+}
+
+.word {
+  min-height: 1.15em;
+  font-size: 42px;
+  line-height: 1.15;
+  transition: opacity 0.2s;
+}
+
+/* The last verdict is old news while the next one is being counted. */
+.word[data-counting] {
+  opacity: 0.38;
+}
+
+.noWord {
+  color: var(--muted);
+  font: var(--display-weight) 28px/1.15 var(--display);
+  letter-spacing: var(--display-track);
+}
+
+.means {
+  min-height: 3em;
+  margin: 2px 0 0;
+  max-width: 62ch;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.answer[data-still] .word {
+  transition: none;
+}
+
+@media (max-width: 640px) {
+  .vote {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 14px 12px;
+  }
+
+  .word {
+    font-size: 34px;
+  }
+}

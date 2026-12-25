@@ -1,0 +1,75 @@
+# OpenTelemetry Collector on the VM (D40). Metrics: the services' OTLP plus host metrics.
+# Grafana Cloud maps the OTLP resource to Prometheus labels: service.name -> job,
+# service.instance.id -> instance (scheduler-a, evaluator-b, ...; set in docker-compose.prod.yml).
+# Logs: every container's json-file log, tagged with its compose service. All to Grafana Cloud.
+extensions:
+  basicauth/grafana:
+    client_auth:
+      username: ${env:GRAFANA_OTLP_INSTANCE_ID}
+      password: ${env:GRAFANA_OTLP_TOKEN}
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+  hostmetrics:
+    collection_interval: 60s
+    root_path: /hostfs
+    scrapers:
+      cpu: {}
+      memory: {}
+      load: {}
+      filesystem:
+        metrics:
+          system.filesystem.utilization:
+            enabled: true
+  filelog:
+    include: [/var/lib/docker/containers/*/*-json.log]
+    start_at: end
+    operators:
+      # Docker's json-file line: {"log": "...", "stream": "...", "time": "...", "attrs": {...}}
+      - type: json_parser
+        id: docker
+        timestamp:
+          parse_from: attributes.time
+          layout_type: gotime
+          layout: "2006-01-02T15:04:05.999999999Z07:00"
+      - type: move
+        from: attributes.attrs["com.docker.compose.service"]
+        to: resource["service.name"]
+      - type: move
+        from: attributes.log
+        to: body
+      # The services log JSON (slog, pino); lift its fields when the line is an object.
+      - type: json_parser
+        id: app
+        parse_from: body
+        if: 'body matches "^\\s*\\{"'
+      - type: trace_parser
+        trace_id:
+          parse_from: attributes.trace_id
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 200
+  batch: {}
+
+exporters:
+  otlphttp/grafana:
+    endpoint: ${env:GRAFANA_OTLP_ENDPOINT}
+    auth:
+      authenticator: basicauth/grafana
+
+service:
+  extensions: [basicauth/grafana]
+  pipelines:
+    metrics:
+      receivers: [otlp, hostmetrics]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/grafana]
+    logs:
+      receivers: [filelog]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/grafana]

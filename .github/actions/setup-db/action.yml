@@ -1,0 +1,29 @@
+# Applies the migrations and creates the service logins on the job's `db` service
+# (timescale/timescaledb-ha:pg16 on localhost:5433). Shared by the go and node jobs.
+name: Set up the test database
+description: Run dbmate on migrations/ and create the service logins from infra/db/roles.sql.
+inputs:
+  database-url:
+    description: Owner connection URL.
+    default: postgres://postgres:postgres@localhost:5433/keepalive?sslmode=disable
+runs:
+  using: composite
+  steps:
+    - name: Apply the migrations
+      shell: bash
+      env:
+        DB_URL: ${{ inputs.database-url }}
+      run: >-
+        docker run --rm --network host -v "$PWD/migrations:/migrations:ro"
+        ghcr.io/amacneil/dbmate:2 --url "$DB_URL" --migrations-dir /migrations
+        --no-dump-schema --wait up
+    - name: Create the service logins
+      # psql from the database image (already pulled for the service), as in the dev stack.
+      shell: bash
+      env:
+        DB_URL: ${{ inputs.database-url }}
+      run: >-
+        docker run --rm --network host -v "$PWD/infra/db:/infra:ro" --entrypoint psql
+        timescale/timescaledb-ha:pg16 "$DB_URL" -v ON_ERROR_STOP=1
+        -v api_pw=ci_api -v scheduler_pw=ci_scheduler -v evaluator_pw=ci_evaluator
+        -v notifier_pw=ci_notifier -f /infra/roles.sql

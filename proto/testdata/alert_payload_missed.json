@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "event": "DOWN",
+  "incidentId": "3f6c2a1e-8b4d-4c7a-9e21-5d0f6b7a8c90",
+  "monitor": {
+    "id": "7a1d9c3e-2f4b-4e8a-b6c5-0d1e2f3a4b5c",
+    "name": "Nightly backup",
+    "host": ""
+  },
+  "errorClass": "HEARTBEAT_MISSED",
+  "failingRegions": ["hb"],
+  "expectedRegions": ["hb"],
+  "summary": "No ping by 03:05 UTC. The job may not have run, or it stopped before the ping.",
+  "firstFailureAt": "2026-12-22T03:05:00Z",
+  "openedAt": "2026-12-22T03:05:03Z",
+  "resolvedAt": null
+}

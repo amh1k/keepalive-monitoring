@@ -1,0 +1,100 @@
+/*
+ * Design tokens for the public pages (landing, KeepaliveBot, sign-in).
+ * Fonts are self-hosted through Fontsource, latin subset, only the weights in use.
+ * The palette is scoped to .sodium so the /app screens keep their own colours.
+ */
+@import "@fontsource/chakra-petch/latin-600.css";
+@import "@fontsource/funnel-sans/latin-400.css";
+@import "@fontsource/funnel-sans/latin-500.css";
+@import "@fontsource/funnel-sans/latin-600.css";
+@import "@fontsource/ibm-plex-mono/latin-400.css";
+
+:root {
+  --display: "Chakra Petch", system-ui, sans-serif;
+  --display-weight: 600;
+  --display-track: -0.012em;
+  --display-lh: 1.02;
+  --sans: "Funnel Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.sodium {
+  color-scheme: dark;
+  --night: #140e24;
+  --panel: #1b1431;
+  --line: #30264f;
+  --line-2: #4a3d73;
+  /* Borders of things you can press or type in: 3:1 against the page. */
+  --edge: #7c6db0;
+  --text: #f5efff;
+  --muted: #aea3cf;
+  --cell-off: #2a2047;
+  --map-night: #3a2e63;
+  --day: #f3ddaf;
+  --accent: #ffb224;
+  --on-accent: #1c1203;
+  --alert: #ff5d4d;
+  /* Passed, Up, recovered. Light enough to stand apart from --alert for colour-blind readers. */
+  --good: #6ee0ad;
+  /* The steps of a request, in order. Never used for a state. */
+  --ph-dns: #9085e9;
+  --ph-connect: #1ba39c;
+  --ph-tls: #c98500;
+  --ph-ttfb: #3987e5;
+  --hatch: repeating-linear-gradient(135deg, var(--alert) 0 2px, transparent 2px 4px);
+
+  /* Motion: four speeds (tap, land, roll, move) so every screen moves like one machine. */
+  --t-tap: 120ms;
+  --t-land: 420ms;
+  --t-roll: 460ms;
+  --t-move: 760ms;
+  --e-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --e-move: cubic-bezier(0.65, 0, 0.35, 1);
+  --e-land: linear(0, 0.12 6%, 0.47 15%, 0.82 25%, 1.02 34%, 1.075 42%, 1.06 50%, 1.015 62%, 0.994 74%, 1);
+
+  /* The shared names the rest of the app uses, mapped onto the palette. */
+  --bg: var(--night);
+  --surface: var(--panel);
+  --border: var(--line-2);
+  --danger: var(--alert);
+  --danger-bg: color-mix(in srgb, var(--alert) 12%, transparent);
+  --warn: var(--text);
+  --warn-bg: var(--panel);
+  --ok: var(--good);
+
+  background: var(--night);
+  color: var(--text);
+  font-family: var(--sans);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* No specificity, so a button class on a link keeps its own colour. */
+:where(.sodium a) {
+  color: var(--text);
+  text-decoration-color: var(--accent);
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1px;
+}
+
+.sodium :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* "Pause motion" also stops the CSS loops (blinking cells, caret). */
+.sodium[data-paused] *,
+.sodium[data-paused] *::before,
+.sodium[data-paused] *::after {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sodium *,
+  .sodium *::before,
+  .sodium *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,58 @@
+# TLS edge for the API (D38) and the demo target (M4 D57). Cloudflare proxies api.<domain> to this VM; ufw admits 80/443
+# only from Cloudflare's ranges, so every peer is a trusted proxy and the client IP comes from
+# CF-Connecting-IP. The API trusts exactly one hop (KA_TRUST_PROXY=1): this one.
+{
+	servers {
+		trusted_proxies static 0.0.0.0/0 ::/0
+		client_ip_headers CF-Connecting-IP
+	}
+	# Caddy logs the whole request when the API doesn't answer, and the collector ships that log. Addresses
+	# hold secrets (/hb/<token>, /api/v2/ack/<token>) and headers can repeat them, so neither is written.
+	log {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers delete
+				uri delete
+				headers delete
+				resp_headers delete
+			}
+		}
+	}
+}
+
+# HTTPS only, for 30 days. Never includeSubDomains: expired.target.<domain> must stay reachable with its expired certificate.
+(hsts) {
+	header Strict-Transport-Security "max-age=2592000"
+}
+
+api.{$KA_DOMAIN} {
+	# Cloudflare Origin CA certificate for <domain> and *.<domain> (SSL mode Full (strict)).
+	tls /certs/origin.pem /certs/origin.key
+	import hsts
+	reverse_proxy 127.0.0.1:3000 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+
+# Public status pages (M5 D90). Every path becomes /s/..., so the rest of the API can't be reached through this host.
+status.{$KA_DOMAIN} {
+	tls /certs/origin.pem /certs/origin.key
+	import hsts
+	rewrite * /s{uri}
+	reverse_proxy 127.0.0.1:3000 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+
+# The guests' demo target (the chaos target). expired.target.<domain> is not here: it is DNS-only
+# and served by the chaos target itself on :8443 with an expired certificate (D57).
+target.{$KA_DOMAIN} {
+	tls /certs/origin.pem /certs/origin.key
+	import hsts
+	reverse_proxy 127.0.0.1:3100 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}

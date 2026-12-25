@@ -1,0 +1,128 @@
+.form {
+  display: grid;
+  gap: 18px;
+  max-width: 44rem;
+  padding: 22px 18px;
+}
+
+/* One line of help or an error under a field must not push its neighbour's input down. */
+.row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.help {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.area {
+  height: auto;
+  padding-block: 10px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.cities {
+  border: 1px solid var(--line-2);
+  padding: 6px 14px 10px;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  min-width: 0;
+}
+
+.cities legend {
+  font-size: 13px;
+  color: var(--muted);
+  padding: 0 6px;
+  margin-left: -6px;
+}
+
+/* A square cell that fills when it is on, like the cells everywhere else. */
+.check {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  justify-self: start;
+  min-height: 34px;
+  cursor: pointer;
+}
+
+.check input {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1px solid var(--edge);
+  background: transparent;
+  cursor: pointer;
+}
+
+.check input:checked {
+  background: var(--day);
+  box-shadow: inset 0 0 0 3px var(--panel);
+}
+
+.advanced {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.advanced summary {
+  cursor: pointer;
+  font-weight: 500;
+  width: fit-content;
+  padding: 6px 0;
+}
+
+.advancedBody {
+  display: grid;
+  gap: 18px;
+  padding-top: 10px;
+}
+
+.headerNames {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.fieldError {
+  color: var(--alert);
+  font: 13px/1.45 var(--mono);
+  flex-basis: 100%;
+}
+
+.formError {
+  color: var(--text);
+  border: 1px solid var(--line-2);
+  border-left: 2px solid var(--alert);
+  padding: 12px 14px;
+  margin: 0;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+@media (max-width: 640px) {
+  .form {
+    padding-inline: 12px;
+  }
+}

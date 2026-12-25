@@ -1,0 +1,147 @@
+.cols,
+.line {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) 42px 170px 104px;
+  gap: 14px;
+  align-items: center;
+  padding: 0 18px;
+}
+
+.cols {
+  height: 34px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.cols span:nth-child(4),
+.cols span:nth-child(5) {
+  text-align: right;
+}
+
+.list {
+  position: relative;
+  overflow: hidden;
+  height: calc(7 * 48px);
+}
+
+.inner.shift {
+  transform: translateY(-48px);
+}
+
+.inner.slide {
+  transition: transform 0.38s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transform: none;
+}
+
+.line {
+  height: 48px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.line.new {
+  animation: hl 1.8s ease-out;
+}
+
+@keyframes hl {
+  from {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+.time {
+  font: 13px var(--mono);
+  color: var(--muted);
+}
+
+.host {
+  font: 13px var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cells {
+  display: flex;
+  gap: 3px;
+}
+
+.names {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.names i {
+  font-size: 11px;
+  font-style: normal;
+}
+
+.lat {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  text-align: right;
+  font: 13px var(--mono);
+  color: var(--muted);
+}
+
+.lat .bad {
+  color: var(--alert);
+}
+
+.v {
+  text-align: right;
+  font-weight: 500;
+  line-height: 1.2;
+}
+
+.v.deg,
+.v.down {
+  color: var(--alert);
+}
+
+.v small {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.liveDot {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.liveDot i {
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+  animation: blink 1.2s steps(2) infinite;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (max-width: 640px) {
+  .cols,
+  .line {
+    grid-template-columns: 62px minmax(0, 1fr) 40px 84px;
+    gap: 10px;
+    padding: 0 12px;
+  }
+
+  .lat,
+  .cols span:nth-child(4) {
+    display: none;
+  }
+}
