@@ -25,9 +25,11 @@
   <a href="https://kalive.dev"><img src="./docs/readme/demo.gif" alt="A site breaks, the cities vote, the verdict turns to Down and an incident opens" width="800"></a>
 </p>
 
-<!-- video -->
-
 The demo needs no account. Break a real test site and watch the outage get detected, reported and resolved.
+
+**The whole story in one minute** (no sound):
+
+https://github.com/user-attachments/assets/93e2efbd-552c-48aa-9505-5f6635b9f138
 
 ## When a site counts as down
 
