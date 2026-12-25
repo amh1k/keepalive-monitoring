@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Deps } from "../app.js";
 import { requireUser } from "../auth/middleware.js";
 import { HttpError } from "../lib/errors.js";
+import { apiMetrics } from "../lib/metrics.js";
 import type { LiveHub } from "./hub.js";
 
 export const MAX_UNSENT_BYTES = 256 * 1024;
@@ -68,12 +69,29 @@ export function liveRouter(deps: Deps, hub: LiveHub, heartbeatMs = 15_000): Rout
     const end = () => {
       if (!res.writableEnded) res.end();
     };
+    write("retry: 3000\n\n");
     const remove = hub.add(parsed.data, (json) => write(`event: live\ndata: ${json}\n\n`), end);
     const ping = setInterval(() => write(": ping\n\n"), heartbeatMs);
+    apiMetrics.sseOpened();
+    let cleaned = false;
     conn.cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       clearInterval(ping);
       remove();
+      apiMetrics.sseClosed();
     };
+    // Headers are already out; "ready" tells the client every channel is subscribed, so a REST
+    // reload from now on can miss nothing (D25).
+    try {
+      await hub.whenSubscribed(parsed.data);
+    } catch (err) {
+      deps.log.warn("live stream not subscribed, closing it", { requestId: req.id, err: String(err) });
+      conn.cleanup();
+      end();
+      return;
+    }
+    if (!conn.closed && !res.destroyed) write("event: ready\ndata: {}\n\n");
   });
   return router;
 }

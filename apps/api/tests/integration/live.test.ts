@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { create, fromJsonString, toJsonString } from "@bufbuild/protobuf";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { LiveUpdateSchema, Verdict } from "../../src/gen/keepalive/v1/events_pb.js";
+import { apiMetrics } from "../../src/lib/metrics.js";
 import { createRedis } from "../../src/lib/redis.js";
+import { LiveHub } from "../../src/live/hub.js";
 import { client, closeOwnerDb, makeApp, ownerDb, sessionCookies, type TestApp, uniqueEmail } from "./helpers.js";
 import { describeDb, env } from "./setup.js";
 
@@ -93,6 +95,44 @@ describeDb("live SSE", () => {
     expect(got.monitorId).toBe(m1);
     expect(got.verdict).toBe(Verdict.UP);
     s.close();
+  });
+
+  it("ready is sent only after SUBSCRIBE completed", async () => {
+    const u = await user();
+    const m = await monitor(u.id);
+    const s = await openStream(base, `/api/v2/live?monitors=${m}`, u.cookie);
+    await until(() => s.text().includes("event: ready\n"));
+    const frames = s.text().split("\n\n");
+    expect(frames[0]).toBe("retry: 3000");
+    expect(frames[1]).toBe("event: ready\ndata: {}");
+    // No sleep: once ready is out, the channel is subscribed.
+    const json = toJsonString(LiveUpdateSchema, create(LiveUpdateSchema, { monitorId: m, verdict: Verdict.UP }));
+    await pub.publish(`ka:live:${m}`, json);
+    await until(() => s.text().includes(`event: live\ndata: ${json}\n\n`));
+    s.close();
+  });
+
+  it("the stream ends without ready when SUBSCRIBE fails", async () => {
+    const u = await user();
+    const m = await monitor(u.id);
+    const spy = vi.spyOn(LiveHub.prototype, "whenSubscribed").mockRejectedValue(new Error("subscribe failed"));
+    const opened = vi.spyOn(apiMetrics, "sseOpened");
+    const closed = vi.spyOn(apiMetrics, "sseClosed");
+    try {
+      const s = await openStream(base, `/api/v2/live?monitors=${m}`, u.cookie);
+      await Promise.race([
+        s.ended,
+        new Promise((_, rej) => setTimeout(() => rej(new Error("stream stayed open")), 3000)),
+      ]);
+      expect(s.text()).toBe("retry: 3000\n\n");
+      // sse_connections is back to 0: opened and closed exactly once each.
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(closed).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+      opened.mockRestore();
+      closed.mockRestore();
+    }
   });
 
   it("sends : ping heartbeats", async () => {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
+	"github.com/amh1k/keepalive-monitoring/pkg/pipeline"
 	"github.com/amh1k/keepalive-monitoring/pkg/probeauth"
 )
 
@@ -29,6 +31,14 @@ const (
 	MaxTimeout   = 30 * time.Second
 	Transit      = 5 * time.Second
 	Grace        = 5 * time.Second
+)
+
+// Politeness (D31, D32).
+const (
+	DefaultConcurrency = 5
+	OutcomeSkipped     = "skipped"
+	DetailHostRate     = "skipped: per-host rate limit"
+	DetailConcurrency  = "skipped: probe concurrency limit"
 )
 
 // ErrorProbeUnavailable is the error_class of a PROBE_UNAVAILABLE entry.
@@ -78,15 +88,93 @@ type Dispatcher struct {
 	Sink   Sink
 	Now    func() time.Time
 	Log    *slog.Logger
+	// Report is called once per call, after its entries reach the Sink; nil = ignored. It must
+	// not block.
+	Report func(CallReport)
+	// Concurrency is the most calls in flight per region (D32); 0 = DefaultConcurrency.
+	Concurrency int
+	// Hosts caps requests per (region, host) (D31); nil = no host cap.
+	Hosts *HostLimiter
+	// Skipped is told how many entries politeness turned into PROBE_UNAVAILABLE; reason is
+	// "host_rate" or "concurrency". nil = ignored.
+	Skipped func(region, reason string, n int)
 
 	mu        sync.Mutex
-	lastProbe map[string]string // region → last probe_id seen
+	lastProbe map[string]string        // region → last probe_id seen
+	slots     map[string]chan struct{} // region → in-flight call slots
 }
 
 type call struct {
 	region string
 	checks []*kapb.CheckRequest
-	rounds []*Round // parallel to checks
+	rounds [][]*Round // parallel to checks: each check stands for one or more rounds
+}
+
+// entries is how many result entries the call stands for.
+func (c *call) entries() int {
+	n := 0
+	for _, rs := range c.rounds {
+		n += len(rs)
+	}
+	return n
+}
+
+// InFlight is how many calls to region are in flight.
+func (d *Dispatcher) InFlight(region string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.slots[region])
+}
+
+func (d *Dispatcher) slotsFor(region string) chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.slots == nil {
+		d.slots = map[string]chan struct{}{}
+	}
+	s, ok := d.slots[region]
+	if !ok {
+		n := d.Concurrency
+		if n <= 0 {
+			n = DefaultConcurrency
+		}
+		s = make(chan struct{}, n)
+		d.slots[region] = s
+	}
+	return s
+}
+
+// acquire takes one of region's call slots, waiting at most until limit. It returns false if no
+// slot was free by then or ctx ended.
+func (d *Dispatcher) acquire(ctx context.Context, region string, limit time.Time) bool {
+	s := d.slotsFor(region)
+	select {
+	case s <- struct{}{}:
+		return true
+	default:
+	}
+	wait := limit.Sub(d.now())
+	if wait <= 0 {
+		return false
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case s <- struct{}{}:
+		return true
+	case <-t.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (d *Dispatcher) release(region string) { <-d.slotsFor(region) }
+
+func (d *Dispatcher) skipped(region, reason string, n int) {
+	if d.Skipped != nil && n > 0 {
+		d.Skipped(region, reason, n)
+	}
 }
 
 // RoundID is "<monitorId>:<scheduledAtMs>".
@@ -97,14 +185,18 @@ func RoundID(monitorID string, scheduledAt time.Time) string {
 // Dispatch sends one tick's (or one fast-lane) rounds to every region in parallel and returns when
 // every call has finished or ctx is done.
 func (d *Dispatcher) Dispatch(ctx context.Context, rounds []Round, dispatchedAt, deadline time.Time) {
-	byRegion := map[string]*call{}
+	type regionChecks struct {
+		checks []*kapb.CheckRequest
+		rounds []*Round
+	}
+	byRegion := map[string]*regionChecks{}
 	var order []string
 	for i := range rounds {
 		r := &rounds[i]
 		for _, region := range r.Monitor.Regions {
 			c, ok := byRegion[region]
 			if !ok {
-				c = &call{region: region}
+				c = &regionChecks{}
 				byRegion[region] = c
 				order = append(order, region)
 			}
@@ -121,9 +213,24 @@ func (d *Dispatcher) Dispatch(ctx context.Context, rounds []Round, dispatchedAt,
 	var wg sync.WaitGroup
 	for _, region := range order {
 		c := byRegion[region]
-		for _, span := range splitCalls(c.checks) {
+		unique, members := dedupe(c.checks, c.rounds)
+		allowed := &call{region: region}
+		limited := &call{region: region}
+		for i, chk := range unique {
+			to := allowed
+			if host := HostOf(chk.GetSpec().GetTarget()); d.Hosts != nil && host != "" && !d.Hosts.Allow(region, host, dispatchedAt) {
+				to = limited
+			}
+			to.checks = append(to.checks, chk)
+			to.rounds = append(to.rounds, members[i])
+		}
+		if len(limited.checks) > 0 {
+			d.unavailable(limited, dispatchedAt, deadline, DetailHostRate)
+			d.skipped(region, "host_rate", limited.entries())
+		}
+		for _, span := range splitCalls(allowed.checks) {
 			start, end := span[0], span[1]
-			part := &call{region: region, checks: c.checks[start:end], rounds: c.rounds[start:end]}
+			part := &call{region: region, checks: allowed.checks[start:end], rounds: allowed.rounds[start:end]}
 			wg.Go(func() { d.run(ctx, part, dispatchedAt, deadline) })
 		}
 	}
@@ -178,34 +285,88 @@ func callTimeout(checks []*kapb.CheckRequest) time.Duration {
 }
 
 func (d *Dispatcher) run(ctx context.Context, c *call, dispatchedAt, deadline time.Time) {
+	rep := CallReport{Region: c.region, BatchID: newBatchID(), Checks: len(c.checks), Outcome: OutcomeUnavailable}
+	start := d.now()
 	probe, ok := d.Probes[c.region]
 	if !ok {
 		d.log().Warn("no probe for region", "region", c.region)
-		d.unavailable(c, dispatchedAt, deadline, "no probe configured for region")
+		rep.Detail = "no probe configured for region"
+		d.unavailable(c, dispatchedAt, deadline, rep.Detail)
+		d.report(c, rep, start)
 		return
 	}
 	timeout := callTimeout(c.checks)
-	res, err := d.send(ctx, probe, c, timeout)
-	if err != nil && ctx.Err() == nil && !d.now().Add(timeout).After(deadline) {
-		d.log().Warn("probe call failed, retrying", "region", c.region, "err", err)
-		res, err = d.send(ctx, probe, c, timeout)
+	if !d.acquire(ctx, c.region, deadline.Add(-timeout)) {
+		if ctx.Err() != nil {
+			return // leadership ended: the next leader re-sends these slots (D8)
+		}
+		rep.Outcome, rep.Detail = OutcomeSkipped, DetailConcurrency
+		d.unavailable(c, dispatchedAt, deadline, rep.Detail)
+		d.skipped(c.region, "concurrency", c.entries())
+		d.report(c, rep, start)
+		return
+	}
+	defer d.release(c.region)
+	res, err := d.send(ctx, probe, c, rep.BatchID, timeout)
+	// No retry after a client-side timeout: the first invocation may still be running
+	// in Lambda, and a second one would exceed the per-region cap (D32).
+	if err != nil && ctx.Err() == nil && !timedOut(err) && !d.now().Add(timeout).After(deadline) {
+		d.log().Warn("probe call failed, retrying", "region", c.region, "batch_id", rep.BatchID, "err", err)
+		res, err = d.send(ctx, probe, c, rep.BatchID, timeout)
 	}
 	if ctx.Err() != nil {
 		return // leadership ended: the next leader re-sends these slots (D8)
 	}
 	if err != nil {
 		d.log().Warn("probe unavailable", "region", c.region, "checks", len(c.checks), "err", err)
-		d.unavailable(c, dispatchedAt, deadline, err.Error())
+		rep.Detail = err.Error()
+		d.unavailable(c, dispatchedAt, deadline, rep.Detail)
+		d.report(c, rep, start)
 		return
 	}
+	rep.Outcome, rep.Version, rep.Health, rep.ColdStart = OutcomeOK, res.GetProbeVersion(), res.GetHealth(), res.GetProbeColdStart()
+	rep.Results = res.GetResults()
+	for _, r := range rep.Results {
+		if r.GetProbeId() != "" {
+			rep.ProbeID = r.GetProbeId()
+			break
+		}
+	}
 	d.deliver(c, res, dispatchedAt, deadline)
+	d.report(c, rep, start)
 }
 
-func (d *Dispatcher) send(ctx context.Context, probe Probe, c *call, timeout time.Duration) (*kapb.CheckBatchResult, error) {
+// timedOut reports whether a call gave up waiting rather than failing fast.
+func timedOut(err error) bool {
+	var ne net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
+}
+
+// report logs the call and hands it to Report.
+func (d *Dispatcher) report(c *call, rep CallReport, start time.Time) {
+	rep.At = d.now()
+	rep.Duration = rep.At.Sub(start)
+	if rep.ProbeID == "" {
+		d.mu.Lock()
+		rep.ProbeID = d.lastProbe[c.region]
+		d.mu.Unlock()
+	}
+	traceID := ""
+	if tp := c.traceparent(); tp != "" {
+		traceID = pipeline.TraceID(tp)
+	}
+	d.log().Info("probe call", "region", rep.Region, "batch_id", rep.BatchID, "checks", rep.Checks,
+		"outcome", rep.Outcome, "ms", rep.Duration.Milliseconds(), "trace_id", traceID)
+	if d.Report != nil {
+		d.Report(rep)
+	}
+}
+
+func (d *Dispatcher) send(ctx context.Context, probe Probe, c *call, batchID string, timeout time.Duration) (*kapb.CheckBatchResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	sentAt := d.now().UnixMilli()
-	body, err := proto.Marshal(&kapb.CheckBatch{BatchId: newBatchID(), Region: c.region, SentAtMs: sentAt, Checks: c.checks})
+	body, err := proto.Marshal(&kapb.CheckBatch{BatchId: batchID, Region: c.region, SentAtMs: sentAt, Checks: c.checks})
 	if err != nil {
 		return nil, err
 	}
@@ -216,8 +377,8 @@ func (d *Dispatcher) send(ctx context.Context, probe Probe, c *call, timeout tim
 	req.Header.Set("Content-Type", "application/x-protobuf")
 	req.Header.Set(probeauth.HeaderTimestamp, strconv.FormatInt(sentAt, 10))
 	req.Header.Set(probeauth.HeaderSignature, probeauth.Sign(probe.Secret, sentAt, body))
-	if len(c.rounds) > 0 && c.rounds[0].Traceparent != "" {
-		req.Header.Set("traceparent", c.rounds[0].Traceparent)
+	if tp := c.traceparent(); tp != "" {
+		req.Header.Set("traceparent", tp)
 	}
 	client := d.Client
 	if client == nil {
@@ -243,6 +404,14 @@ func (d *Dispatcher) send(ctx context.Context, probe Probe, c *call, timeout tim
 		return nil, errors.New("probe returned no results")
 	}
 	return out, nil
+}
+
+// traceparent is the first round's, which the call carries as its own.
+func (c *call) traceparent() string {
+	if len(c.rounds) > 0 && len(c.rounds[0]) > 0 {
+		return c.rounds[0][0].Traceparent
+	}
+	return ""
 }
 
 func meta(r *Round, deadline, dispatchedAt time.Time) (regions []string, quorum int32, deadlineMs, dispatchedMs int64) {
@@ -271,11 +440,19 @@ func (d *Dispatcher) deliver(c *call, res *kapb.CheckBatchResult, dispatchedAt, 
 			d.lastProbe[c.region] = r.GetProbeId()
 			d.mu.Unlock()
 		}
-		regions, q, dl, dp := meta(c.rounds[i], deadline, dispatchedAt)
-		entries = append(entries, Outgoing{Entry: &kapb.ResultEntry{
-			Result: r, ExpectedRegions: regions, Quorum: q, DeadlineMs: dl,
-			Source: kapb.ResultEntry_SOURCE_PROBE, ProbeHealth: res.GetHealth(), DispatchedAtMs: dp,
-		}, Traceparent: c.rounds[i].Traceparent})
+		// Fan out: each round the check stands for gets its own copy with its own identity (D31).
+		for j, rd := range c.rounds[i] {
+			one := r
+			if j > 0 {
+				one = proto.Clone(r).(*kapb.CheckResult)
+			}
+			one.RoundId, one.MonitorId, one.ScheduledAtMs = RoundID(rd.Monitor.ID, rd.ScheduledAt), rd.Monitor.ID, rd.ScheduledAt.UnixMilli()
+			regions, q, dl, dp := meta(rd, deadline, dispatchedAt)
+			entries = append(entries, Outgoing{Entry: &kapb.ResultEntry{
+				Result: one, ExpectedRegions: regions, Quorum: q, DeadlineMs: dl,
+				Source: kapb.ResultEntry_SOURCE_PROBE, ProbeHealth: res.GetHealth(), DispatchedAtMs: dp,
+			}, Traceparent: rd.Traceparent})
+		}
 	}
 	var missing []int
 	for i, ok := range seen {
@@ -311,17 +488,18 @@ func (d *Dispatcher) unavailableEntries(c *call, idx []int, dispatchedAt, deadli
 	detail = string(bytes.ToValidUTF8([]byte(detail), nil))
 	out := make([]Outgoing, 0, len(idx))
 	for _, i := range idx {
-		chk := c.checks[i]
-		regions, q, dl, dp := meta(c.rounds[i], deadline, dispatchedAt)
-		out = append(out, Outgoing{Traceparent: c.rounds[i].Traceparent, Entry: &kapb.ResultEntry{
-			Result: &kapb.CheckResult{
-				RoundId: chk.GetRoundId(), MonitorId: chk.GetMonitorId(), Region: c.region, ProbeId: probeID,
-				StartedAtMs: dp, Ok: false, ErrorClass: ErrorProbeUnavailable, ErrorDetail: detail,
-				ScheduledAtMs: chk.GetScheduledAtMs(),
-			},
-			ExpectedRegions: regions, Quorum: q, DeadlineMs: dl,
-			Source: kapb.ResultEntry_SOURCE_PROBE_UNAVAILABLE, DispatchedAtMs: dp,
-		}})
+		for _, rd := range c.rounds[i] {
+			regions, q, dl, dp := meta(rd, deadline, dispatchedAt)
+			out = append(out, Outgoing{Traceparent: rd.Traceparent, Entry: &kapb.ResultEntry{
+				Result: &kapb.CheckResult{
+					RoundId: RoundID(rd.Monitor.ID, rd.ScheduledAt), MonitorId: rd.Monitor.ID, Region: c.region, ProbeId: probeID,
+					StartedAtMs: dp, Ok: false, ErrorClass: ErrorProbeUnavailable, ErrorDetail: detail,
+					ScheduledAtMs: rd.ScheduledAt.UnixMilli(),
+				},
+				ExpectedRegions: regions, Quorum: q, DeadlineMs: dl,
+				Source: kapb.ResultEntry_SOURCE_PROBE_UNAVAILABLE, DispatchedAtMs: dp,
+			}})
+		}
 	}
 	return out
 }

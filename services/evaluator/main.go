@@ -3,14 +3,19 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel"
 
 	"github.com/amh1k/keepalive-monitoring/pkg/leader"
 	"github.com/amh1k/keepalive-monitoring/pkg/pipeline"
 	"github.com/amh1k/keepalive-monitoring/pkg/svc"
+	"github.com/amh1k/keepalive-monitoring/pkg/telemetry"
 	"github.com/amh1k/keepalive-monitoring/services/evaluator/internal/evaluator"
 )
 
@@ -23,6 +28,23 @@ func main() {
 	dbURL := os.Getenv("DATABASE_URL")
 	ctx, stop := svc.SignalContext()
 	defer stop()
+
+	shutdown, err := telemetry.Setup(ctx, "evaluator")
+	if err != nil {
+		log.Error("telemetry", "err", err)
+		os.Exit(1)
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdown(sctx)
+	}()
+	meter := otel.Meter("evaluator")
+	metrics, err := evaluator.NewMetrics(meter)
+	if err != nil {
+		log.Error("metrics", "err", err)
+		os.Exit(1)
+	}
 
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
@@ -40,6 +62,18 @@ func main() {
 
 	stream := &evaluator.Consumer{RDB: rdb, Stream: pipeline.ResultsStream, Group: pipeline.EvaluatorsGroup,
 		Name: evaluator.ConsumerName(), Dead: pipeline.DeadLetterStream}
-	s := evaluator.NewService(evaluator.Config{}, &evaluator.Store{Pool: pool}, stream, rdb, log)
-	_ = leader.New(dbURL, leader.EvaluatorLockKey, leader.Options{Logger: log}).Run(ctx, s.Lead)
+	s := evaluator.NewService(evaluator.Config{Metrics: metrics}, &evaluator.Store{Pool: pool}, stream, rdb, log)
+	elector := leader.New(dbURL, leader.EvaluatorLockKey, leader.Options{Logger: log})
+	// Every replica reports the stream gauges, so a dead or stuck leader's lag still shows (D41).
+	err = errors.Join(
+		telemetry.RegisterLeader(meter, elector.IsLeader),
+		evaluator.RegisterStreamGauges(meter, func(ctx context.Context) (evaluator.StreamStats, error) {
+			return evaluator.ReadStreamStats(ctx, rdb, pipeline.ResultsStream, pipeline.EvaluatorsGroup, time.Now())
+		}),
+	)
+	if err != nil {
+		log.Error("metrics", "err", err)
+		os.Exit(1)
+	}
+	_ = elector.Run(ctx, s.Lead)
 }

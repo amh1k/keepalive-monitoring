@@ -72,3 +72,43 @@ func NewTraceparent() string {
 	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails
 	return "00-" + hex.EncodeToString(b[:16]) + "-" + hex.EncodeToString(b[16:]) + "-01"
 }
+
+// ValidTraceparent reports whether tp is a version-00 W3C traceparent in lowercase hex with
+// non-zero trace and parent ids.
+func ValidTraceparent(tp string) bool {
+	if len(tp) != 55 || tp[2] != '-' || tp[35] != '-' || tp[52] != '-' || tp[:2] != "00" {
+		return false
+	}
+	for _, part := range []string{tp[3:35], tp[36:52], tp[53:]} {
+		if !lowerHex(part) {
+			return false
+		}
+	}
+	return !allZero(tp[3:35]) && !allZero(tp[36:52])
+}
+
+// TraceID returns the 32-hex trace id of a valid traceparent, else "".
+func TraceID(tp string) string {
+	if !ValidTraceparent(tp) {
+		return ""
+	}
+	return tp[3:35]
+}
+
+func lowerHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func allZero(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '0' {
+			return false
+		}
+	}
+	return true
+}

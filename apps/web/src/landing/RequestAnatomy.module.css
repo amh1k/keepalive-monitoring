@@ -1,0 +1,160 @@
+.tabs {
+  display: inline-flex;
+  border: 1px solid var(--line-2);
+}
+
+.tabs button {
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--line-2);
+  color: var(--muted);
+  padding: 7px 14px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 14px;
+}
+
+.tabs button:first-child {
+  border-left: 0;
+}
+
+.tabs button[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--night);
+}
+
+.rows {
+  display: grid;
+  gap: 14px;
+  margin-top: 24px;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 118px minmax(0, 1fr) 72px;
+  gap: 14px;
+  align-items: center;
+}
+
+.name {
+  font-size: 14px;
+}
+
+.track {
+  position: relative;
+  height: 22px;
+  background: linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 20% 100%;
+  border-right: 1px solid var(--line);
+}
+
+.bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  background: repeating-linear-gradient(90deg, var(--day) 0 6px, transparent 6px 8px);
+}
+
+.row:nth-child(1) .bar {
+  opacity: 0.4;
+}
+
+.row:nth-child(2) .bar {
+  opacity: 0.6;
+}
+
+.row:nth-child(3) .bar {
+  opacity: 0.8;
+}
+
+.bar.hot {
+  background: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 8px);
+  opacity: 1 !important;
+}
+
+.val {
+  text-align: right;
+  font: 14px var(--mono);
+  color: var(--muted);
+}
+
+.val.done {
+  color: var(--text);
+}
+
+.val.hot {
+  color: var(--accent);
+}
+
+.row.total {
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.row.total .name {
+  font-weight: 600;
+}
+
+.row.total .bar {
+  background: var(--day);
+  opacity: 1;
+  height: 4px;
+  top: 9px;
+}
+
+.axis {
+  display: grid;
+  grid-template-columns: 118px minmax(0, 1fr) 72px;
+  gap: 14px;
+  font: 11px var(--mono);
+  color: var(--muted);
+  margin-top: 8px;
+}
+
+.axis div {
+  display: flex;
+  justify-content: space-between;
+}
+
+.callout {
+  margin: 22px 0 0;
+  padding: 14px 16px;
+  border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  font-size: 15px;
+  min-height: 76px;
+  opacity: 0;
+  transform: translateY(4px);
+  transition:
+    opacity 0.3s,
+    transform 0.3s;
+}
+
+.callout.show {
+  opacity: 1;
+  transform: none;
+}
+
+@media (max-width: 640px) {
+  .anatomy > div:first-child {
+    flex-wrap: wrap;
+  }
+
+  .axis div span:nth-child(2),
+  .axis div span:nth-child(4) {
+    display: none;
+  }
+
+  .tabs button {
+    padding: 7px 10px;
+    font-size: 13px;
+  }
+
+  .row,
+  .axis {
+    grid-template-columns: 84px minmax(0, 1fr) 60px;
+    gap: 10px;
+  }
+}

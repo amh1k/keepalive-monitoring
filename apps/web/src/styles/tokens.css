@@ -1,0 +1,80 @@
+/*
+ * Design tokens for the public pages (landing, KeepaliveBot, sign-in).
+ * Fonts are self-hosted through Fontsource, latin subset, only the weights in use.
+ * The palette is scoped to .sodium so the /app screens keep their own colours.
+ */
+@import "@fontsource/chakra-petch/latin-600.css";
+@import "@fontsource/funnel-sans/latin-400.css";
+@import "@fontsource/funnel-sans/latin-500.css";
+@import "@fontsource/funnel-sans/latin-600.css";
+@import "@fontsource/ibm-plex-mono/latin-400.css";
+
+:root {
+  --display: "Chakra Petch", system-ui, sans-serif;
+  --display-weight: 600;
+  --display-track: -0.012em;
+  --display-lh: 1.02;
+  --sans: "Funnel Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.sodium {
+  color-scheme: dark;
+  --night: #140e24;
+  --panel: #1b1431;
+  --line: #30264f;
+  --line-2: #4a3d73;
+  --text: #f5efff;
+  --muted: #aea3cf;
+  --cell-off: #2a2047;
+  --map-night: #3a2e63;
+  --day: #f3ddaf;
+  --accent: #ffb224;
+  --on-accent: #1c1203;
+  --alert: #ff5d4d;
+
+  /* The shared names the rest of the app uses, mapped onto the palette. */
+  --bg: var(--night);
+  --surface: var(--panel);
+  --border: var(--line-2);
+  --danger: var(--alert);
+  --danger-bg: color-mix(in srgb, var(--alert) 12%, transparent);
+  --warn: var(--text);
+  --warn-bg: var(--panel);
+  --ok: var(--day);
+
+  background: var(--night);
+  color: var(--text);
+  font-family: var(--sans);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+.sodium a {
+  color: var(--text);
+  text-decoration-color: var(--accent);
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1px;
+}
+
+.sodium :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* "Pause motion" also stops the CSS loops (blinking cells, caret). */
+.sodium[data-paused] *,
+.sodium[data-paused] *::before,
+.sodium[data-paused] *::after {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sodium *,
+  .sodium *::before,
+  .sodium *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

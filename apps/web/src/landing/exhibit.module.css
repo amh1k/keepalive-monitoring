@@ -1,0 +1,137 @@
+/* The exhibit frame, its header, and the square cells every exhibit draws with. */
+
+.ex {
+  position: relative;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+/* Corner ticks */
+.ex::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  --tk: var(--muted);
+  background:
+    linear-gradient(var(--tk), var(--tk)) 0 0 / 12px 1px,
+    linear-gradient(var(--tk), var(--tk)) 0 0 / 1px 12px,
+    linear-gradient(var(--tk), var(--tk)) 100% 0 / 12px 1px,
+    linear-gradient(var(--tk), var(--tk)) 100% 0 / 1px 12px,
+    linear-gradient(var(--tk), var(--tk)) 0 100% / 12px 1px,
+    linear-gradient(var(--tk), var(--tk)) 0 100% / 1px 12px,
+    linear-gradient(var(--tk), var(--tk)) 100% 100% / 12px 1px,
+    linear-gradient(var(--tk), var(--tk)) 100% 100% / 1px 12px;
+  background-repeat: no-repeat;
+}
+
+.head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+  min-height: 46px;
+}
+
+.title {
+  font-weight: 500;
+}
+
+.meta {
+  color: var(--muted);
+  text-align: right;
+}
+
+.body {
+  padding: 18px;
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.linkbtn {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+
+/* Cells */
+.cell {
+  display: block;
+  width: 10px;
+  height: 10px;
+  flex: none;
+  background: var(--cell-off);
+}
+
+.ok {
+  background: var(--day);
+}
+
+.ok.p1 {
+  opacity: 0.32;
+}
+
+.ok.p2 {
+  opacity: 0.52;
+}
+
+.ok.p3 {
+  opacity: 0.76;
+}
+
+.err,
+.fail {
+  background: var(--alert);
+}
+
+.deg {
+  background: repeating-linear-gradient(135deg, var(--alert) 0 2px, transparent 2px 4px);
+  box-shadow: inset 0 0 0 1px var(--alert);
+}
+
+.wait {
+  background: var(--line-2);
+  animation: blink 0.5s steps(2) infinite;
+}
+
+.none {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (max-width: 640px) {
+  .hideSm {
+    display: none !important;
+  }
+}

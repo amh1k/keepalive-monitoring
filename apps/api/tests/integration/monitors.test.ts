@@ -3,6 +3,7 @@ import { Redis } from "ioredis";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { MonitorEvent_Op, MonitorEventSchema } from "../../src/gen/keepalive/v1/events_pb.js";
 import { AAD_MONITOR_HEADERS, decrypt } from "../../src/lib/secrets.js";
+import { parseTraceparent } from "../../src/lib/trace.js";
 import { MONITOR_EVENTS_CHANNEL } from "../../src/monitors/events.js";
 import {
   CLOSED_PORT, client, closeOwnerDb, makeApp, ownerDb, sessionCookies, type TestApp, uniqueEmail,
@@ -68,7 +69,7 @@ describeDb("monitors", () => {
     expect(m).toMatchObject({
       type: "HTTP", name: "Site", target: "https://example.com/", method: "GET", headerNames: ["Authorization", "X-Trace"],
       expectStatus: [[200, 399]], timeoutMs: 10000, intervalS: 60, regions: ["fra", "iad", "sin"], quorum: null,
-      failureThreshold: 2, recoveryThreshold: 2, tags: ["prod"], configVersion: 1, pausedAt: null, state: null,
+      failureThreshold: 2, recoveryThreshold: 2, tags: ["prod"], configVersion: 1, pausedAt: null, state: null, latest: [],
     });
     const { rows } = await ownerDb().query(`SELECT headers_enc, enc_key_id FROM monitors WHERE id = $1`, [m.id]);
     const plain = decrypt(t.deps.config.encKeys, rows[0].enc_key_id, rows[0].headers_enc, AAD_MONITOR_HEADERS);
@@ -195,6 +196,54 @@ describeDb("monitors", () => {
       ]);
     } finally {
       sub.disconnect();
+    }
+  });
+
+  it("monitor events carry the request's trace id", async () => {
+    const TRACE = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const SPAN = "00f067aa0ba902b7";
+    const sub = new Redis(env.redisUrl!);
+    const got: { monitorId: string; traceparent: string }[] = [];
+    sub.on("message", (_ch, msg) => {
+      const e = fromJsonString(MonitorEventSchema, msg);
+      got.push({ monitorId: e.monitorId, traceparent: e.traceparent });
+    });
+    await sub.subscribe(MONITOR_EVENTS_CHANNEL);
+    try {
+      const s = await member();
+      const res = await create(s).set("traceparent", `00-${TRACE}-${SPAN}-01`);
+      expect(res.status).toBe(201);
+      const id = res.body.monitor.id;
+      await vi.waitFor(() => expect(got.find((e) => e.monitorId === id)).toBeDefined());
+      const tc = parseTraceparent(got.find((e) => e.monitorId === id)!.traceparent)!;
+      expect(tc.traceId).toBe(TRACE);
+      expect(tc.spanId).not.toBe(SPAN);
+    } finally {
+      sub.disconnect();
+    }
+  });
+
+  it("create and update refuse a denied host", async () => {
+    const d = await makeApp({ KA_TARGET_DENYLIST: "denied.test", KA_MAX_MONITORS_TOTAL: "100000000" });
+    try {
+      const c = client(d.app);
+      const reg = await c.post("/api/v2/auth/register").send({ email: uniqueEmail("deny"), password: PASSWORD });
+      expect(reg.status).toBe(201);
+      const cookie = sessionCookies(reg);
+      const post = (target: string) =>
+        c.post("/api/v2/monitors").set("Cookie", cookie).send({ type: "HTTP", name: "Site", target });
+      const denied = await post("https://x.denied.test/");
+      expect(denied.status).toBe(400);
+      expect(denied.body.error.code).toBe("TARGET_DENIED");
+      const ok = await post("https://example.com/");
+      expect(ok.status).toBe(201);
+      const at = `/api/v2/monitors/${ok.body.monitor.id}`;
+      const patched = await c.patch(at).set("Cookie", cookie).send({ target: "https://x.denied.test/" });
+      expect(patched.status).toBe(400);
+      expect(patched.body.error.code).toBe("TARGET_DENIED");
+      expect((await c.patch(at).set("Cookie", cookie).send({ target: "https://example.org/" })).status).toBe(200);
+    } finally {
+      await d.close();
     }
   });
 

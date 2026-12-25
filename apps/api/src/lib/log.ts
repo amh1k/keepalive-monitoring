@@ -1,4 +1,6 @@
-/** JSON lines on stdout, no dependency. */
+import { requestContext } from "./trace.js";
+
+/** JSON lines on stdout, no dependency. Lines written inside a request carry its trace_id. */
 export type Logger = {
   info(msg: string, f?: object): void;
   warn(msg: string, f?: object): void;
@@ -7,7 +9,9 @@ export type Logger = {
 
 export function createLogger(base: object = {}, write: (line: string) => void = (l) => process.stdout.write(l)): Logger {
   const emit = (level: string, msg: string, f?: object) => {
-    write(JSON.stringify({ time: new Date().toISOString(), level, msg, ...base, ...f }) + "\n");
+    const traceId = requestContext.getStore()?.traceId;
+    const trace = traceId ? { trace_id: traceId } : {};
+    write(JSON.stringify({ time: new Date().toISOString(), level, msg, ...base, ...trace, ...f }) + "\n");
   };
   return {
     info: (msg, f) => emit("info", msg, f),

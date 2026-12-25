@@ -229,8 +229,18 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 └──────────────────────────────┘ └───────────────────┘ └────────────────┘
 ```
 
-- **Images:** multi-arch (amd64 + arm64) images built in GitHub Actions and pushed to GitHub Container Registry.
-- **Deploys:** the core is updated over SSH with `docker compose pull && docker compose up -d`; probes are deployed per region with SAM or OpenTofu; the frontend is built by Cloudflare Pages from the repository.
+- **Images:** multi-arch (amd64 + arm64) images built natively in GitHub Actions and pushed to GitHub Container Registry, tagged `sha-<12 hex>`; production pins the sha tag (M3 D39).
+- **Hostnames (D23):** the web app runs at `v2.<domain>` and the API at `api-v2.<domain>`. Both are first-level subdomains, because Cloudflare's Universal SSL covers only one level (`api.v2.<domain>` would have no certificate). The API host is Cloudflare-proxied. The two hosts are same-site, so the `SameSite=Strict` session cookies flow with credentialed `fetch` and `EventSource`. `*.pages.dev` previews are cross-site, so their cookies never flow: they show the landing page only.
+- **Cross-origin, everywhere (D24):** the web always calls the API cross-origin through `VITE_API_URL` (default `http://localhost:3000`), with `credentials: "include"`, in dev too. There is no Vite proxy. The dev server runs on `:5173`; browser tests serve the built app with `vite preview` on `:4173`, and the dev API's CORS allow list holds both origins. CORS and cookie bugs then show up on a laptop, not first in production.
+- **Network edge (M3 D38):** Cloudflare proxies `api-v2.<domain>` to Caddy, which runs on the host network with a Cloudflare Origin CA certificate (SSL Full (strict)). ufw admits 80/443 only from Cloudflare's IP ranges, plus SSH by key; Oracle's image iptables rules are removed so ufw is the only firewall. Docker-published ports bypass ufw, so the API publishes only `127.0.0.1:3000`. Caddy takes the client IP from `CF-Connecting-IP` and forwards it as `X-Forwarded-For`; the API trusts one hop (`KA_TRUST_PROXY=1`).
+- **Deploys (M3 D39):** after CI passes on a push to `v2`, the release is copied to `/opt/keepalive/releases/<sha>` and `infra/bootstrap/deploy.sh` runs over SSH: `up --wait db redis`, then `migrate` and `db-roles`, then `up -d --wait` for the rest. Rollback is `deploy.sh` with an older release. Probes are deployed per region with OpenTofu; the frontend is built by Cloudflare Pages.
+- **Probe infrastructure (`infra/aws`):**
+  - `modules/probe`: one region's probe. A `provided.al2023` arm64 Lambda `keepalive-probe` (128 MB, 40 s, reserved concurrency 5, or `-1` for unreserved when the account quota is too low), its log group `/aws/lambda/keepalive-probe` kept 3 days, and a function URL with auth `NONE` (batches are HMAC-signed and checked in code).
+  - `probes`: the root CI applies. Three provider aliases (`eu-central-1`, `us-east-1`, `ap-southeast-1`) each get the module; state is in S3. It outputs `ka_probes`, the `KA_PROBES` value for the VM.
+  - `bootstrap`: applied once by hand with local state: the state bucket, GitHub OIDC, the deploy and execution roles, and the $1 budget (section 9).
+  - `build-probe.sh` builds `dist/probe.zip` (an arm64 `bootstrap`); `test.sh` runs `tofu fmt`, `validate` and the mock-provider `tofu test`s.
+  - **Function URL permissions:** a URL with auth `NONE` needs two `aws_lambda_permission`s: `lambda:InvokeFunctionUrl` with `function_url_auth_type = "NONE"`, and `lambda:InvokeFunction` with `invoked_via_function_url = true`. Since October 2025 a public URL without the second returns 403; only the console and SAM add it automatically.
+- **Files:** `infra/compose/docker-compose.prod.yml`, `infra/compose/Caddyfile`, `infra/observability/otelcol.yaml` (OTLP metrics, host metrics and container logs to Grafana Cloud), `infra/bootstrap/{bootstrap,deploy}.sh`; secrets only in `/opt/keepalive/.env` (template `infra/compose/prod.env.example`).
 - **Migrations:** run as a one-off container before the new API version starts.
 - **Memory budget on the VM:** about 5–6 GB in use out of 12 GB (Postgres takes the largest share).
 
@@ -246,6 +256,8 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 | Probes → monitored sites | SSRF protection enforced at connection time (private, loopback, link-local, metadata and reserved ranges blocked after DNS resolution); redirects not followed by default; per-host rate caps |
 | Secrets in monitor headers | Encrypted at rest (AES-256-GCM); never returned in full or logged |
 | Outgoing webhooks | HMAC-SHA256 signatures so receivers can verify them. The notifier applies the probe's SSRF rules to webhook URLs, on save and at connection time (private, loopback, link-local, metadata and reserved ranges blocked after DNS resolution); HTTPS only, no redirects; Discord and Slack only on their official webhook hosts |
+| CI → AWS | GitHub OIDC, no stored AWS keys. The deploy role `keepalive-deploy` trusts only `repo:amh1k/keepalive-monitoring:environment:production` (a job that uses an environment gets that `sub`, not the ref; the environment is limited to branch `v2`). Least privilege: the `keepalive-probe` functions, their log groups, `iam:PassRole` on the execution role (to Lambda only) and the state bucket. A $1 AWS budget alerts on actual and forecasted cost |
+| Probe secrets | One per region, kept as GitHub secrets. OpenTofu puts each into its Lambda's env, so it is also in the S3 state, which is private, encrypted, versioned and reachable only by the deploy role and the account owner. The VM `.env` holds the same values as `KA_PROBE_SECRETS` |
 | Users | httpOnly SameSite cookies, hashed refresh tokens, rate-limited auth, guest limits. Google and GitHub sign-in use PKCE, a single-use `state` and a cookie that binds the flow to the browser that started it |
 
 ---
@@ -256,6 +268,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 - **Key metrics:** schedule drift, probe batch duration, results stream lag and pending entries, result-to-verdict latency, verdict counts, outbox backlog, alert delivery latency, SSE connections.
 - **Cardinality rule:** monitor IDs are never metric labels; per-monitor data lives in TimescaleDB.
 - **Public SLOs:** schedule drift, result-to-verdict latency, alert delivery time, and a ground-truth **accuracy meter** (false alerts and detection time measured against the chaos target).
+- **Local telemetry (opt-in):** `npm run dev:telemetry` starts the dev stack plus a collector, Prometheus (http://localhost:9090, OTLP receiver, `alerts.yaml` loaded) and Grafana (http://localhost:3001, anonymous admin, "Keepalive (dev)" dashboard); apps export every 10 s (`OTEL_METRIC_EXPORT_INTERVAL`). `npm run dev:telemetry:down` stops only those three. Files: `infra/compose/docker-compose.telemetry.yml`, `infra/observability/{otelcol.dev.yaml,prometheus.dev.yml,grafana/}`.
 
 ---
 

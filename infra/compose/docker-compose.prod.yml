@@ -1,0 +1,210 @@
+# Production stack on the VM (docs/PRODUCT_SPEC.md 12.2-12.5, ARCHITECTURE.md 8).
+# Run only through infra/bootstrap/deploy.sh, which passes `-p keepalive`, /opt/keepalive/.env
+# (secrets, see prod.env.example) and /opt/keepalive/release.env (KA_IMAGE_TAG).
+# Only Caddy faces the internet: nothing else publishes a port except the API on 127.0.0.1 (D38).
+name: keepalive
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+    labels: com.docker.compose.service
+
+x-otel: &otel_endpoint http://otel-collector:4318
+x-redis-url: &redis_url redis://:${KA_REDIS_PASSWORD:?set KA_REDIS_PASSWORD}@redis:6379
+
+services:
+  db:
+    image: timescale/timescaledb-ha:pg16
+    command: ["postgres", "-c", "shared_buffers=2GB", "-c", "effective_cache_size=6GB",
+              "-c", "maintenance_work_mem=256MB", "-c", "work_mem=16MB"]
+    shm_size: 256m
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: keepalive
+    volumes: [ka_pgdata:/home/postgres/pgdata]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "keepalive"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 30s
+    restart: unless-stopped
+    logging: *logging
+
+  redis:
+    image: redis:7.4.12-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
+              "--maxmemory", "768mb", "--maxmemory-policy", "noeviction",
+              "--requirepass", "${KA_REDIS_PASSWORD:?set KA_REDIS_PASSWORD}"]
+    environment:
+      REDISCLI_AUTH: ${KA_REDIS_PASSWORD:?set KA_REDIS_PASSWORD} # D45: the healthcheck authenticates
+    volumes: [ka_redis:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    logging: *logging
+
+  # One-shot (deploy.sh): applies the SQL migrations.
+  migrate:
+    image: ghcr.io/amacneil/dbmate:2
+    profiles: [tools]
+    environment:
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/keepalive?sslmode=disable
+      DBMATE_MIGRATIONS_DIR: /migrations
+      DBMATE_NO_DUMP_SCHEMA: "true"
+    command: ["--wait", "up"]
+    volumes: ["../../migrations:/migrations:ro"]
+    depends_on:
+      db: { condition: service_healthy }
+    logging: *logging
+
+  # One-shot (deploy.sh): creates or updates the per-service logins (infra/db/roles.sql).
+  db-roles:
+    image: timescale/timescaledb-ha:pg16
+    profiles: [tools]
+    entrypoint: ["psql", "-v", "ON_ERROR_STOP=1",
+                 "-v", "api_pw=${KA_API_DB_PASSWORD:?set KA_API_DB_PASSWORD}",
+                 "-v", "scheduler_pw=${KA_SCHEDULER_DB_PASSWORD:?set KA_SCHEDULER_DB_PASSWORD}",
+                 "-v", "evaluator_pw=${KA_EVALUATOR_DB_PASSWORD:?set KA_EVALUATOR_DB_PASSWORD}",
+                 "-v", "notifier_pw=${KA_NOTIFIER_DB_PASSWORD:?set KA_NOTIFIER_DB_PASSWORD}",
+                 "-f", "/infra/roles.sql"]
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      PGDATABASE: keepalive
+    volumes: ["../db/roles.sql:/infra/roles.sql:ro"]
+    depends_on:
+      db: { condition: service_healthy }
+    logging: *logging
+
+  # One-shot nightly backup (D44), run by the keepalive-backup systemd timer: pg_dump to R2.
+  backup:
+    image: ghcr.io/amh1k/keepalive-backup:${KA_IMAGE_TAG:?set KA_IMAGE_TAG}
+    profiles: [tools]
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      PGDATABASE: keepalive
+      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:?set R2_ACCOUNT_ID}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:?set R2_ACCESS_KEY_ID}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:?set R2_SECRET_ACCESS_KEY}
+      R2_BUCKET: ${R2_BUCKET:?set R2_BUCKET}
+      KA_BACKUP_KEEP: ${KA_BACKUP_KEEP:-14}
+      KA_METRICS_URL: http://otel-collector:4318/v1/metrics
+    depends_on:
+      db: { condition: service_healthy }
+    logging: *logging
+
+  api:
+    image: ghcr.io/amh1k/keepalive-api:${KA_IMAGE_TAG:?set KA_IMAGE_TAG}
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://ka_api_svc:${KA_API_DB_PASSWORD:?set KA_API_DB_PASSWORD}@db:5432/keepalive?sslmode=disable&application_name=api
+      REDIS_URL: *redis_url
+      KA_JWT_SECRET: ${KA_JWT_SECRET:?set KA_JWT_SECRET}
+      KA_ENC_KEYS: ${KA_ENC_KEYS:?set KA_ENC_KEYS}
+      KA_WEB_ORIGIN: https://v2.${KA_DOMAIN:?set KA_DOMAIN}
+      KA_TRUST_PROXY: "1" # Caddy, the one hop in front (D38)
+      KA_MAX_MONITORS_TOTAL: ${KA_MAX_MONITORS_TOTAL:-300} # D46
+      KA_TARGET_DENYLIST: ${KA_TARGET_DENYLIST:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: *otel_endpoint
+    ports: ["127.0.0.1:3000:3000"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+    logging: *logging
+
+  scheduler-a: &scheduler
+    image: ghcr.io/amh1k/keepalive-go:${KA_IMAGE_TAG:?set KA_IMAGE_TAG}
+    entrypoint: ["/usr/local/bin/scheduler"]
+    environment: &scheduler_env
+      DATABASE_URL: postgres://ka_scheduler_svc:${KA_SCHEDULER_DB_PASSWORD:?set KA_SCHEDULER_DB_PASSWORD}@db:5432/keepalive?sslmode=disable&application_name=scheduler-a
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=scheduler-a # Mimir's instance label
+      REDIS_URL: *redis_url
+      KA_ENC_KEYS: ${KA_ENC_KEYS:?set KA_ENC_KEYS}
+      KA_PROBES: ${KA_PROBES:?set KA_PROBES}
+      KA_PROBE_SECRETS: ${KA_PROBE_SECRETS:?set KA_PROBE_SECRETS}
+      KA_PROBE_CONCURRENCY: ${KA_PROBE_CONCURRENCY:-5}
+      OTEL_EXPORTER_OTLP_ENDPOINT: *otel_endpoint
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+    logging: *logging
+  scheduler-b:
+    <<: *scheduler
+    environment:
+      <<: *scheduler_env
+      DATABASE_URL: postgres://ka_scheduler_svc:${KA_SCHEDULER_DB_PASSWORD:?set KA_SCHEDULER_DB_PASSWORD}@db:5432/keepalive?sslmode=disable&application_name=scheduler-b
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=scheduler-b
+
+  evaluator-a: &evaluator
+    image: ghcr.io/amh1k/keepalive-go:${KA_IMAGE_TAG:?set KA_IMAGE_TAG}
+    entrypoint: ["/usr/local/bin/evaluator"]
+    environment: &evaluator_env
+      DATABASE_URL: postgres://ka_evaluator_svc:${KA_EVALUATOR_DB_PASSWORD:?set KA_EVALUATOR_DB_PASSWORD}@db:5432/keepalive?sslmode=disable&application_name=evaluator-a
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=evaluator-a # Mimir's instance label
+      REDIS_URL: *redis_url
+      OTEL_EXPORTER_OTLP_ENDPOINT: *otel_endpoint
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+    logging: *logging
+  evaluator-b:
+    <<: *evaluator
+    environment:
+      <<: *evaluator_env
+      DATABASE_URL: postgres://ka_evaluator_svc:${KA_EVALUATOR_DB_PASSWORD:?set KA_EVALUATOR_DB_PASSWORD}@db:5432/keepalive?sslmode=disable&application_name=evaluator-b
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=evaluator-b
+
+  # Receives the services' OTLP metrics, scrapes host metrics and tails every container's json-file
+  # log, then exports to Grafana Cloud. Root only to read /var/lib/docker/containers.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    user: "0"
+    command: ["--config", "/etc/otelcol/config.yaml"]
+    environment:
+      GRAFANA_OTLP_ENDPOINT: ${GRAFANA_OTLP_ENDPOINT:?set GRAFANA_OTLP_ENDPOINT}
+      GRAFANA_OTLP_INSTANCE_ID: ${GRAFANA_OTLP_INSTANCE_ID:?set GRAFANA_OTLP_INSTANCE_ID}
+      GRAFANA_OTLP_TOKEN: ${GRAFANA_OTLP_TOKEN:?set GRAFANA_OTLP_TOKEN}
+    volumes:
+      - ../observability/otelcol.yaml:/etc/otelcol/config.yaml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /:/hostfs:ro
+    restart: unless-stopped
+    logging: *logging
+
+  # TLS edge behind Cloudflare (Origin CA certificate, Full strict). Host network: ufw admits
+  # 80/443 only from Cloudflare, and Docker-published ports would bypass ufw (D38).
+  caddy:
+    image: caddy:2.11.9-alpine
+    network_mode: host
+    environment:
+      KA_DOMAIN: ${KA_DOMAIN:?set KA_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /opt/keepalive/certs:/certs:ro
+      - ka_caddy_data:/data
+      - ka_caddy_config:/config
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  ka_pgdata: {}
+  ka_redis: {}
+  ka_caddy_data: {}
+  ka_caddy_config: {}

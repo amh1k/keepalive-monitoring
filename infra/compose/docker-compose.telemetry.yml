@@ -1,0 +1,48 @@
+# Opt-in local telemetry, layered on the dev file: npm run dev:telemetry (D40).
+# Collector -> Prometheus (OTLP receiver, alerts.yaml loaded) -> Grafana on :3001. Local only.
+name: keepalive-dev
+
+x-otel-env: &otel_env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_METRIC_EXPORT_INTERVAL: "10000"
+
+services:
+  otel-collector:
+    profiles: [stack]
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["../observability/otelcol.dev.yaml:/etc/otelcol/config.yaml:ro"]
+    depends_on: [prometheus]
+
+  prometheus:
+    profiles: [stack]
+    image: prom/prometheus:v3.17.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--web.enable-otlp-receiver"]
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - "../observability/prometheus.dev.yml:/etc/prometheus/prometheus.yml:ro"
+      - "../observability/alerts.yaml:/etc/prometheus/alerts.yaml:ro"
+
+  grafana:
+    profiles: [stack]
+    image: grafana/grafana:12.3.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    ports: ["127.0.0.1:3001:3000"]
+    volumes: ["../observability/grafana/provisioning:/etc/grafana/provisioning:ro",
+              "../observability/grafana/dashboards:/var/lib/grafana/dashboards:ro"]
+    depends_on: [prometheus]
+
+  # Environment maps merge with the dev file's; service.instance.id becomes Prometheus' instance.
+  api:
+    environment: { <<: *otel_env, OTEL_RESOURCE_ATTRIBUTES: service.instance.id=api }
+  scheduler-a:
+    environment: { <<: *otel_env, OTEL_RESOURCE_ATTRIBUTES: service.instance.id=scheduler-a }
+  scheduler-b:
+    environment: { <<: *otel_env, OTEL_RESOURCE_ATTRIBUTES: service.instance.id=scheduler-b }
+  evaluator-a:
+    environment: { <<: *otel_env, OTEL_RESOURCE_ATTRIBUTES: service.instance.id=evaluator-a }
+  evaluator-b:
+    environment: { <<: *otel_env, OTEL_RESOURCE_ATTRIBUTES: service.instance.id=evaluator-b }
