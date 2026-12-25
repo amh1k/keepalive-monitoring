@@ -206,7 +206,8 @@ jobs:
           # promtool rejects the namespace key, so it is added only here (D43).
           mkdir -p "$RUNNER_TEMP/rules"
           { echo 'namespace: keepalive'; cat infra/observability/alerts.yaml; } > "$RUNNER_TEMP/rules/alerts.yaml"
-          docker run --rm -v "$RUNNER_TEMP/rules:/rules:ro" \
-            -e GRAFANA_RULES_URL -e GRAFANA_RULES_USER -e GRAFANA_RULES_TOKEN \
-            --entrypoint sh grafana/mimirtool:3.2.7 -c \
-            'mimirtool rules sync --rule-files=/rules/alerts.yaml --address="$GRAFANA_RULES_URL" --id="$GRAFANA_RULES_USER" --key="$GRAFANA_RULES_TOKEN"'
+          # The image has no shell: mimirtool reads the address, tenant and key from the environment.
+          MIMIR_ADDRESS="$GRAFANA_RULES_URL" MIMIR_TENANT_ID="$GRAFANA_RULES_USER" MIMIR_API_KEY="$GRAFANA_RULES_TOKEN" \
+            docker run --rm -v "$RUNNER_TEMP/rules:/rules:ro" \
+            -e MIMIR_ADDRESS -e MIMIR_TENANT_ID -e MIMIR_API_KEY \
+            grafana/mimirtool:3.2.7 rules sync /rules/alerts.yaml
