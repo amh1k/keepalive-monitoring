@@ -2,7 +2,7 @@
 
 > Companion to [`PRODUCT_SPEC.md`](PRODUCT_SPEC.md). This file covers **only the architecture**: the components, the technologies, how they connect and how data flows. Product features, the roadmap and hosting costs live in the spec.
 >
-> **Status:** planned design (2026-12-08). Nothing here is built yet.
+> **Status:** the original design (2026-12-08). It is built and live; the core VM runs on AWS Lightsail instead of Oracle Cloud, and the Lambdas are managed with OpenTofu.
 
 ## Contents
 1. [System overview](#1-system-overview)
