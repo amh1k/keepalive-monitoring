@@ -98,11 +98,14 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
+// insertMonitor inserts an HTTP monitor on a host of this test's own. The leader loads every monitor in
+// the database, also those of other packages' tests running at the same time, and with a 1 s tick the
+// per-host cap (D31) lets one request per second through: on a shared host theirs can take it.
 func (f *fixture) insertMonitor(id string, intervalS int32) {
 	f.t.Helper()
 	if _, err := f.owner.Exec(context.Background(),
-		`INSERT INTO monitors (id, user_id, type, name, target, interval_s, timeout_ms) VALUES ($1, $2, 'HTTP', 'svc', 'https://example.com', $3, 2000)`,
-		id, f.userID, intervalS); err != nil {
+		`INSERT INTO monitors (id, user_id, type, name, target, interval_s, timeout_ms) VALUES ($1, $2, 'HTTP', 'svc', $4, $3, 2000)`,
+		id, f.userID, intervalS, "https://"+f.userID+".example.com"); err != nil {
 		f.t.Fatal(err)
 	}
 }
