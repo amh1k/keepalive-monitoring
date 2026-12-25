@@ -10,6 +10,18 @@ type MonitorConfig struct {
 	UserID                              string
 	FailureThreshold, RecoveryThreshold int
 	Name, Target                        string // for alert payloads; Target is "" for HEARTBEAT
+	TLSWarnDays                         int
+	IsDemo                              bool
+	Type                                string // the database's monitor_type
+	Paused                              bool
+	IntervalS                           int
+	MaySleep                            bool
+	FollowRedirects                     bool
+}
+
+// watchesLatency reports whether the monitor's checks have a speed worth comparing.
+func (c MonitorConfig) watchesLatency() bool {
+	return !c.Paused && (c.Type == "HTTP" || c.Type == "KEYWORD")
 }
 
 // RegionChip is the latest eligible vote of one region.
@@ -53,6 +65,9 @@ func Apply(s MonitorState, cfg MonitorConfig, r *Round) (next MonitorState, eff 
 
 	next.Regions = make(map[string]RegionChip, len(r.ExpectedRegions))
 	for _, reg := range r.ExpectedRegions {
+		if reg == heartbeatRegion {
+			continue // not a city: a cron job has no chips
+		}
 		if c, ok := s.Regions[reg]; ok {
 			next.Regions[reg] = c
 		}
@@ -74,6 +89,9 @@ func Apply(s MonitorState, cfg MonitorConfig, r *Round) (next MonitorState, eff 
 	if r.Verdict != s.Verdict {
 		next.Verdict = r.Verdict
 		next.VerdictSince = at
+		if r.UnjudgedAtMs > 0 { // the run failed at its deadline, not at the second look
+			next.VerdictSince = time.UnixMilli(r.UnjudgedAtMs)
+		}
 	}
 
 	switch {

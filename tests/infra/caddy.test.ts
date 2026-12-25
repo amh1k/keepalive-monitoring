@@ -17,9 +17,10 @@ describe("Caddyfile", () => {
     const cfg = JSON.parse(stdout);
     const server = Object.values(cfg.apps.http.servers)[0] as any;
     const text = JSON.stringify(cfg);
+    const route = server.routes.find((r: any) => r.match?.[0]?.host?.includes("api.example.org"));
 
-    expect(server.routes[0].match[0].host).toEqual(["api-v2.example.org"]);
-    expect(text).toContain('"dial":"127.0.0.1:3000"');
+    expect(route?.match[0].host).toEqual(["api.example.org"]);
+    expect(JSON.stringify(route)).toContain('"dial":"127.0.0.1:3000"');
     expect(text).toContain('"X-Forwarded-For":["{http.vars.client_ip}"]');
     expect(server.client_ip_headers).toEqual(["CF-Connecting-IP"]);
     expect(server.trusted_proxies.ranges).toEqual(["0.0.0.0/0", "::/0"]);
@@ -44,6 +45,108 @@ describe("Caddyfile", () => {
     expect(cfg.apps.tls.certificates.load_files).toEqual([
       expect.objectContaining({ certificate: "/certs/origin.pem", key: "/certs/origin.key" }),
     ]);
+  });
+
+  it("the status host reaches only status pages", async () => {
+    // The real Caddyfile with its own certificates, in front of a stand-in API that says what it was asked.
+    const dir = mkdtempSync(join(tmpdir(), "ka-caddy-"));
+    const file = join(dir, "Caddyfile");
+    const real = readFileSync(`${ROOT}/infra/compose/Caddyfile`, "utf8");
+    writeFileSync(
+      file,
+      `${real.replaceAll("tls /certs/origin.pem /certs/origin.key", "tls internal")}
+http://:3000 {
+	respond "{method} {host} {uri} {header.X-Forwarded-For}"
+}
+`,
+    );
+    const name = `ka-caddy-${randomUUID().slice(0, 8)}`;
+    await exec("docker", [
+      "run", "-d", "--rm", "--name", name, "-e", "KA_DOMAIN=example.org", "-p", "127.0.0.1::443",
+      "-v", `${file}:/etc/caddy/Caddyfile:ro`, CADDY_IMAGE,
+    ]);
+    try {
+      const port = Number((await exec("docker", ["port", name, "443/tcp"])).stdout.trim().split(":").pop());
+      const get = (host: string, path: string) =>
+        new Promise<string>((resolve, reject) => {
+          const req = request(
+            {
+              host: "127.0.0.1", port, path, servername: host, rejectUnauthorized: false, agent: false,
+              headers: { Host: host, "CF-Connecting-IP": "203.0.113.7", "X-Forwarded-For": "198.51.100.1" },
+            },
+            (res) => {
+              let body = "";
+              res.on("data", (d) => (body += d)).on("end", () => resolve(body));
+            },
+          );
+          req.setTimeout(5000, () => req.destroy(new Error("no answer")));
+          req.on("error", reject).end();
+        });
+      // Its first certificate takes a moment.
+      await expect.poll(() => get("status.example.org", "/shop").catch(() => ""), { timeout: 60_000, interval: 500 })
+        .toBe("GET status.example.org /s/shop 203.0.113.7");
+      for (const path of ["/", "/shop?x=1", "/api/v2/regions", "/healthz", "/hb/token", "/s/shop", "/_assets/page.css"]) {
+        expect(await get("status.example.org", path)).toBe(`GET status.example.org /s${path} 203.0.113.7`);
+      }
+      // However dots and slashes are written, nothing gets out of /s.
+      for (const path of ["//api/v2/regions", "/../api/v2/regions", "/%2e%2e/api/v2/regions", "/..%2fapi/v2/regions"]) {
+        expect(await get("status.example.org", path)).toMatch(/^GET status\.example\.org \/s\/|^$/);
+      }
+      expect(await get("api.example.org", "/api/v2/regions")).toBe("GET api.example.org /api/v2/regions 203.0.113.7");
+    } finally {
+      await exec("docker", ["rm", "-f", name]).catch(() => {});
+    }
+  });
+
+  it("asks browsers for https on every host, for that host only", async () => {
+    // The real Caddyfile with its own certificates. The API stands in on 3000; nothing answers on 3100.
+    const dir = mkdtempSync(join(tmpdir(), "ka-caddy-"));
+    const file = join(dir, "Caddyfile");
+    const real = readFileSync(`${ROOT}/infra/compose/Caddyfile`, "utf8");
+    writeFileSync(
+      file,
+      `${real.replaceAll("tls /certs/origin.pem /certs/origin.key", "tls internal")}
+http://:3000 {
+	@down path /down /s/down
+	handle @down {
+		abort
+	}
+	respond "ok"
+}
+`,
+    );
+    const name = `ka-caddy-${randomUUID().slice(0, 8)}`;
+    await exec("docker", [
+      "run", "-d", "--rm", "--name", name, "-e", "KA_DOMAIN=example.org", "-p", "127.0.0.1::443",
+      "-v", `${file}:/etc/caddy/Caddyfile:ro`, CADDY_IMAGE,
+    ]);
+    try {
+      const port = Number((await exec("docker", ["port", name, "443/tcp"])).stdout.trim().split(":").pop());
+      const get = (host: string, path: string) =>
+        new Promise<[number | undefined, string | undefined]>((resolve, reject) => {
+          const req = request(
+            { host: "127.0.0.1", port, path, servername: host, rejectUnauthorized: false, agent: false, headers: { Host: host } },
+            (res) => {
+              res.on("end", () => resolve([res.statusCode, res.headers["strict-transport-security"]])).resume();
+            },
+          );
+          req.setTimeout(5000, () => req.destroy(new Error("no answer")));
+          req.on("error", reject).end();
+        });
+      // Exactly this: with includeSubDomains, target.<domain> would cover expired.target.<domain>.
+      const hsts = "max-age=2592000";
+      for (const [host, path, status] of [
+        ["api.example.org", "/", 200], ["status.example.org", "/", 200],
+        // Caddy's own answer when the server behind it doesn't give one.
+        ["api.example.org", "/down", 502], ["status.example.org", "/down", 502], ["target.example.org", "/", 502],
+      ] as const) {
+        // Its first certificates take a moment.
+        await expect.poll(() => get(host, path).catch(() => null), { timeout: 60_000, interval: 500, message: host + path })
+          .toEqual([status, hsts]);
+      }
+    } finally {
+      await exec("docker", ["rm", "-f", name]).catch(() => {});
+    }
   });
 
   it("has one logger, and it leaves out addresses and headers", async () => {
@@ -105,37 +208,37 @@ describe("Caddyfile", () => {
           req.on("close", () => session.close()).resume().end();
         });
       // Its first certificate takes a moment.
-      await expect.poll(() => status("api-v2.example.org", "/").catch(() => 0), { timeout: 60_000, interval: 500 }).toBe(502);
+      await expect.poll(() => status("api.example.org", "/").catch(() => 0), { timeout: 60_000, interval: 500 }).toBe(502);
 
       const headers = {
-        Referer: `https://api-v2.example.org/api/v2/ack/${token}`, "X-Original-URL": `/api/v2/ack/${token}`,
+        Referer: `https://api.example.org/hb/${token}`, "X-Original-URL": `/hb/${token}`,
         Cookie: `session=${token}`, Authorization: `Bearer ${token}`,
       };
       const paths = [
-        `/api/v2/ack/${token}`, `/Api/V2/Ack/${token}`, `//api/v2/ack/${token}`, `/api/v2/%61ck/${token}`,
-        `/api/v2/ack%2f${token}`, `/x/../api/v2/ack/${token}`, `/x?from=/api/v2/ack/${token}`,
+        `/hb/${token}`, `/HB/${token}/fail`, `/api/v2/ack/${token}`, `/Api/V2/Ack/${token}`, `//hb/${token}`,
+        `/%68b/${token}`, `/hb%2f${token}`, `/api/v2/%61ck/${token}`, `/x/../hb/${token}`, `/x?from=/hb/${token}`,
       ];
       let sent = 0;
-      for (const host of ["api-v2.example.org", "target.example.org"]) {
+      for (const host of ["api.example.org", "status.example.org"]) {
         for (const path of paths) {
           expect(await status(host, path, headers)).toBe(502);
           sent++;
         }
-        expect(await statusH2(host, `/api/v2/ack/${token}`, { referer: headers.Referer })).toBe(502);
+        expect(await statusH2(host, `/hb/${token}`, { referer: headers.Referer })).toBe(502);
         sent++;
-        await status(host, `/api/v2/ack/${token}`, headers, true);
+        await status(host, `/hb/${token}`, headers, true);
       }
       // An API that stops in the middle of its answer: Caddy warns, with the request again.
       await exec("docker", [
         "exec", "-d", name, "sh", "-c",
-        `printf 'HTTP/1.1 200 OK\\r\\nLocation: /api/v2/ack/${token}\\r\\nContent-Length: 1000\\r\\n\\r\\nabc' | nc -l -p 3000 -w 2`,
+        `printf 'HTTP/1.1 200 OK\\r\\nLocation: /hb/${token}\\r\\nContent-Length: 1000\\r\\n\\r\\nabc' | nc -l -p 3000 -w 2`,
       ]);
       const logs = async () => {
         const { stdout, stderr } = await exec("docker", ["logs", name], { maxBuffer: 16 * 1024 * 1024 });
         return stdout + stderr;
       };
       await expect.poll(async () => {
-        await status("api-v2.example.org", `/api/v2/ack/${token}`, headers).catch(() => 0);
+        await status("api.example.org", `/hb/${token}`, headers).catch(() => 0);
         return await logs();
       }, { timeout: 20_000, interval: 300 }).toContain("aborting with incomplete response");
 
@@ -143,7 +246,7 @@ describe("Caddyfile", () => {
       const lines = text.trim().split("\n").map((l) => JSON.parse(l));
       const errors = lines.filter((l) => l.logger === "http.log.error" && l.status === 502);
       expect(errors.length).toBeGreaterThanOrEqual(sent);
-      for (const host of ["api-v2.example.org", "target.example.org"]) {
+      for (const host of ["api.example.org", "status.example.org"]) {
         expect(errors).toContainEqual(expect.objectContaining({
           level: "error", msg: expect.stringContaining("connection refused"), duration: expect.any(Number),
           request: expect.objectContaining({ method: "GET", host }),

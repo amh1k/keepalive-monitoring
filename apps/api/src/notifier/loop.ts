@@ -15,12 +15,20 @@ export type NotifierDeps = {
   resolve(ch: ChannelRow): ResolvedChannel;
   metrics: NotifierMetrics;
   log: Logger;
-  /** Opens the sealed address of account mail (a row without a channel). */
-  accountAddress?(row: OutboxRow): string | null;
+  /** Opens the sealed address, and a reset's sealed link, of account mail (a row without a channel). */
+  accountMail?(row: OutboxRow): { to: string; link?: string } | null;
 };
 
 const isVerifyEmail = (row: OutboxRow) =>
   row.eventType === "TEST" && (row.payload as { kind?: unknown } | null)?.kind === "verify_email";
+
+/** Keeps an opened link out of last_error, the delivery record and the log, whatever the error text quotes. */
+function withoutLink(outcome: Outcome, link: string | undefined): Outcome {
+  if (!link || !("error" in outcome)) return outcome;
+  // The start of the token is enough: errors are cut to a maximum length.
+  const token = link.slice(link.lastIndexOf("/") + 1).slice(0, 16);
+  return token && !outcome.error.includes(token) ? outcome : { ...outcome, error: "email send failed" };
+}
 
 /** Runs fn over items with at most `limit` in flight. */
 async function pool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -91,22 +99,24 @@ export class Notifier {
     return { outcome, type, attempted: true };
   }
 
-  /** Account confirmation mail: the EMAIL sender at the sealed address. */
+  /** Account mail: the EMAIL sender at the sealed address. */
   private async decideAccountMail(row: OutboxRow): Promise<{ outcome: Outcome | null; type: string; attempted: boolean }> {
-    const to = this.deps.accountAddress?.(row) ?? null;
-    if (!to) return { outcome: { kind: "failed", error: "invalid account mail" }, type: "EMAIL", attempted: false };
+    const mail = this.deps.accountMail?.(row) ?? null;
+    if (!mail) return { outcome: { kind: "failed", error: "invalid account mail" }, type: "EMAIL", attempted: false };
     if (!(await this.deps.store.renew(row))) return { outcome: null, type: "EMAIL", attempted: false };
     const channel: ResolvedChannel = {
       id: "account", userId: row.userId, type: "EMAIL", name: "account", enabled: true, isDemoFeed: false,
-      verifiedAt: null, encKeyId: 0, config: { to },
+      verifiedAt: null, encKeyId: 0, config: { to: mail.to },
     };
+    // Only the sender sees the opened link: everything else keeps the original row.
+    const toSend = mail.link ? { ...row, payload: { ...(row.payload as object), link: mail.link } } : row;
     let outcome: Outcome;
     try {
-      outcome = await this.deps.senders.EMAIL.send(row, channel, AbortSignal.timeout(SEND_TIMEOUT_MS));
+      outcome = await this.deps.senders.EMAIL.send(toSend, channel, AbortSignal.timeout(SEND_TIMEOUT_MS));
     } catch (e) {
       outcome = { kind: "retry", error: e instanceof Error ? e.message || e.name : String(e) };
     }
-    return { outcome, type: "EMAIL", attempted: true };
+    return { outcome: withoutLink(outcome, mail.link), type: "EMAIL", attempted: true };
   }
 
   private async process(row: OutboxRow): Promise<void> {

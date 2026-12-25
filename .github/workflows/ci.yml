@@ -176,7 +176,7 @@ jobs:
   e2e:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45 # takes about 28
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -188,7 +188,17 @@ jobs:
         run: npm run dev:stack
       - run: npm run test:e2e
       - run: npx playwright install --with-deps chromium
-      - run: npm run build -w @keepalive/web
+      - name: Build the web app with every feature on
+        run: npm run build -w @keepalive/web
+        env:
+          VITE_PASSWORD_RESET: "on"
+          VITE_CERTIFICATES: "on"
+          VITE_HEARTBEATS: "on"
+          VITE_PORT_CHECKS: "on"
+          VITE_STATUS_PAGES: "on"
+          VITE_DEPLOYS: "on"
+          VITE_DETECTION: "on"
+          VITE_ACCURACY: "on"
       - run: npm run test:browser
       - name: Playwright report
         if: failure()

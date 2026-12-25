@@ -6,13 +6,14 @@ export type RegionStatus = Record<string, { ok: boolean; ms?: number }>;
 
 export type MonitorState = { verdict: VerdictName; verdictSince: string; regionStatus: RegionStatus } | null;
 
-export type MonitorType = "HTTP" | "KEYWORD";
+export type MonitorType = "HTTP" | "KEYWORD" | "TCP" | "TLS" | "HEARTBEAT";
 
 export type MonitorSummary = {
   id: string;
   name: string;
   type: MonitorType;
-  target: string;
+  /** A URL, or host:port for TCP and TLS. Null for a cron job: it calls us. */
+  target: string | null;
   pausedAt: string | null;
   state: MonitorState;
 };
@@ -47,7 +48,8 @@ export type MonitorConfig = {
   id: string;
   type: MonitorType;
   name: string;
-  target: string;
+  /** A URL, or host:port for TCP and TLS. Null for a cron job. */
+  target: string | null;
   method: "GET" | "HEAD" | "POST";
   body: string | null;
   headerNames: string[];
@@ -62,14 +64,49 @@ export type MonitorConfig = {
   quorum: number | null;
   failureThreshold: number;
   recoveryThreshold: number;
+  /** Days before expiry of the first certificate warning. An older API leaves it out. */
+  tlsWarnDays?: number;
   tags: string[];
+  /** Services whose deploys belong to this monitor. An older API leaves it out. */
+  services?: string[];
   configVersion: number;
   pausedAt: string | null;
   createdAt: string;
   updatedAt: string;
 };
 
-export type MonitorDetail = MonitorConfig & { state: MonitorState; latest: LatestResult[] };
+/** The certificate the last checks saw: null for http:// targets and until a check has seen one. */
+export type MonitorTls = { notAfter: string; issuer: string | null };
+
+/** A cron job's own fields. The ping URL is not among them: only creating and replacing it answer with one. */
+export type Heartbeat = {
+  /** Null when the schedule is a cron expression. */
+  periodS: number | null;
+  cronExpr: string | null;
+  timezone: string;
+  graceS: number;
+  tokenPrefix: string;
+  lastPingAt: string | null;
+  lastPingOk: boolean | null;
+  lastRunMs: number | null;
+  /** A run that has called /start and not finished. */
+  startedAt: string | null;
+  /**
+   * When the next ping is expected, before the grace time. Out of date while the monitor is paused. With an
+   * expression it is set before the first ping too; null with no error means the scheduler hasn't read it yet.
+   */
+  nextDueAt: string | null;
+  /** Why the expression can't be used. There is no deadline then. */
+  scheduleError: string | null;
+};
+
+export type MonitorDetail = MonitorConfig & {
+  state: MonitorState;
+  latest: LatestResult[];
+  tls?: MonitorTls | null;
+  /** Null for every other type; an older API leaves it out. */
+  heartbeat?: Heartbeat | null;
+};
 
 export type CheckPoint = {
   scheduledAt: string;
@@ -97,12 +134,19 @@ export type RoundRow = {
   failures: number;
   closedAt: string | null;
   closeReason: string | null;
+  /** Why a cron job's run failed; null for every other type. An older API leaves it out. */
+  errorClass?: string | null;
 };
 
 export type LatencyPoint = { bucket: string; region: string; p50: number; p95: number };
 
 /** Guest monitors that didn't fit into the account, waiting for the member to pick (guest-to-account design). */
-export type PendingMerge = { room: number; monitors: { id: string; name: string; type: string; target: string | null }[] };
+export type PendingMerge = {
+  room: number;
+  /** How many of the kept monitors may be cron jobs. An older API leaves it out. */
+  cronRoom?: number;
+  monitors: { id: string; name: string; type: string; target: string | null }[];
+};
 
 export type User = {
   id: string; email: string | null; isGuest: boolean; guestExpiresAt: string | null; hasPassword?: boolean;
@@ -121,9 +165,9 @@ export type SignInMethods = {
 
 export type Region = { code: string; displayName: string; latitude: number; longitude: number };
 
-/** The body of createMonitorSchema (apps/api/src/monitors/schemas.ts); optional fields take the API's defaults. */
-export type CreateMonitorInput = {
-  type: MonitorType;
+/** The bodies of createMonitorSchema (apps/api/src/monitors/schemas.ts); optional fields take the API's defaults. */
+export type CreateHttpInput = {
+  type: "HTTP" | "KEYWORD";
   name: string;
   target: string;
   method?: "GET" | "HEAD" | "POST";
@@ -140,8 +184,32 @@ export type CreateMonitorInput = {
   recoveryThreshold?: number;
   followRedirects?: boolean;
   maxLatencyMs?: number | null;
+  tlsWarnDays?: number;
   tags?: string[];
+  services?: string[];
 };
+
+/** It has no HTTP field and no latency limit: the API refuses them. */
+export type CreatePortInput = Pick<
+  CreateHttpInput, "name" | "timeoutMs" | "intervalS" | "regions" | "quorum" | "failureThreshold" | "recoveryThreshold" | "tags" | "services"
+> & {
+  type: "TCP" | "TLS";
+  /** host:port, with an IPv6 address in brackets. */
+  target: string;
+  /** TLS only. */
+  tlsWarnDays?: number;
+};
+
+export type CreateMonitorInput = CreateHttpInput | CreatePortInput;
+/** A period, or an expression that always comes with its time zone. */
+export type CronSchedule = { periodS: number } | { cronExpr: string; timezone: string };
+type CronFields = { name: string; graceS?: number; services?: string[] };
+export type CreateCronInput = { type: "HEARTBEAT" } & CronFields & CronSchedule;
+/** The type can't change. */
+export type UpdateMonitorInput =
+  | Partial<Omit<CreateHttpInput, "type">>
+  | Partial<Omit<CreatePortInput, "type">>
+  | (Partial<CronFields> & (CronSchedule | { periodS?: never; cronExpr?: never; timezone?: never }));
 
 /* ---------- M4: incidents (apps/api/src/incidents/views.ts) ---------- */
 
@@ -179,7 +247,12 @@ export type IncidentAlert = {
   deliveredAt: string | null;
 };
 
-export type IncidentDetail = Incident & { timeline: TimelineEvent[]; alerts: IncidentAlert[] };
+export type IncidentDetail = Incident & {
+  timeline: TimelineEvent[];
+  alerts: IncidentAlert[];
+  /** The deploy named in the summary. Null without one, or when it has been deleted; an older API leaves it out. */
+  suspectedDeploy?: { id: string; service: string; version: string; deployedAt: string } | null;
+};
 
 /** GET /ack/:token: only what the link may show (D54). */
 export type LinkIncident = Pick<Incident, "id" | "monitorName" | "status" | "openedAt" | "summary">;
@@ -207,7 +280,7 @@ export type CreateChannelInput =
 export type Alert = {
   id: string;
   channelId: string;
-  event: "DOWN" | "RECOVERED" | "TEST";
+  event: "DOWN" | "RECOVERED" | "TEST" | "CERT_EXPIRY" | "REGRESSION";
   status: AlertStatus;
   attempts: number;
   lastError: string | null;
@@ -226,7 +299,7 @@ export type Delivery = {
   at: string;
 };
 
-export type PolicyEvent = "DOWN" | "RECOVERED";
+export type PolicyEvent = "DOWN" | "RECOVERED" | "CERT_EXPIRY" | "REGRESSION";
 export type Policy = { channelId: string; events: PolicyEvent[] };
 
 /* ---------- M4: the guest demo (apps/api/src/demo/views.ts) ---------- */
@@ -258,4 +331,59 @@ export type DemoState = {
   feed: DemoFeedRow[];
   limits: { nextClickAt: string | null; clicksLeftThisHour: number };
   fastLane: boolean;
+  /** The demo deploy that came with the current mode. An older API leaves it out. */
+  deploy?: { service: string; version: string; deployedAt: string } | null;
+  /** What is known about finding a slowdown in this demo. An older API leaves it out. */
+  detection?: {
+    /** Normal checks that ran before the demo's first slow one, at most the 5 that are needed. */
+    normalChecks: number;
+    slowSeen: boolean;
+    /** A slowdown was found before the current mode was set. */
+    foundBefore: boolean;
+    /** The one found since then. */
+    slowdown: { detectedAt: string; deploy: { service: string; version: string } | null } | null;
+  };
 };
+
+/* ---------- M5: status pages (apps/api/src/status) ---------- */
+
+export type StatusPageMonitor = { monitorId: string; displayName: string };
+
+export type StatusPage = {
+  id: string;
+  slug: string;
+  title: string;
+  published: boolean;
+  /** Where visitors read it. Null when the server has no address for status pages. */
+  url: string | null;
+  updatedAt: string;
+  monitors: (StatusPageMonitor & { position: number })[];
+};
+
+/* ---------- M5: deploys (apps/api/src/deploys) ---------- */
+
+export type Deploy = {
+  id: string;
+  service: string;
+  version: string;
+  commit: string | null;
+  /** From the user's CI: check it again before it becomes a link. */
+  url: string | null;
+  source: string;
+  deployedAt: string;
+};
+
+/** A lasting slowdown in one city. Rows with the same `group` are one slowdown. */
+export type Regression = {
+  id: string;
+  group: string;
+  region: string;
+  changepointAt: string;
+  detectedAt: string;
+  beforeMs: number;
+  afterMs: number;
+  deploy: { service: string; version: string; deployedAt: string } | null;
+};
+
+/** A token as the list shows it. The token itself is only in the answer that creates it. */
+export type ApiToken = { id: string; name: string; tokenPrefix: string; createdAt: string; lastUsedAt: string | null };

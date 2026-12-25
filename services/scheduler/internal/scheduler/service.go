@@ -38,20 +38,29 @@ type Config struct {
 	ExemptHosts []string
 	// FollowUpEvery is the gap between break-it follow-ups; 0 = pipeline.FollowUpEvery.
 	FollowUpEvery time.Duration
+	// IngestHealthURL answers when cron job pings can reach us (KA_INGEST_HEALTH_URL, D84); "" = always.
+	IngestHealthURL string
+	HeartbeatPoll   time.Duration // default 2 s
+	MissSettle      time.Duration // default 2 s: how long after its deadline a miss is judged
+	HeartbeatEvents string        // default pipeline.HeartbeatEvents
+	IngestOKKey     string        // default pipeline.IngestOKKey
+	IngestGapsKey   string        // default pipeline.IngestGapsKey
 }
 
 // Service is the scheduler's leader work.
 type Service struct {
 	cfg    Config
 	store  *Store
+	beats  HeartbeatStore // store; tests replace it
 	rdb    redis.UniversalClient
 	client *http.Client
 	log    *slog.Logger
 
-	// The current leadership's dispatcher, fleet and schedule size, for the gauges.
-	disp  atomic.Pointer[Dispatcher]
-	fleet atomic.Pointer[Fleet]
-	size  atomic.Int64
+	// The current leadership's dispatcher, fleet, ping address checks and schedule size, for the gauges.
+	disp   atomic.Pointer[Dispatcher]
+	fleet  atomic.Pointer[Fleet]
+	ingest atomic.Pointer[Ingest]
+	size   atomic.Int64
 }
 
 // InFlight is the number of probe calls in flight to region; 0 when not leading.
@@ -67,6 +76,15 @@ func (s *Service) InFlight(region string) int {
 func (s *Service) Health(region string) (healthy, known bool) {
 	if f := s.fleet.Load(); f != nil {
 		return f.Health(region)
+	}
+	return false, false
+}
+
+// IngestUp reports whether the ping address answered the last check; known is false when not leading
+// or before the first check.
+func (s *Service) IngestUp() (up, known bool) {
+	if g := s.ingest.Load(); g != nil {
+		return g.Up()
 	}
 	return false, false
 }
@@ -91,16 +109,25 @@ func NewService(cfg Config, store *Store, rdb redis.UniversalClient, client *htt
 	if cfg.Events == "" {
 		cfg.Events = pipeline.MonitorEvents
 	}
+	if cfg.HeartbeatEvents == "" {
+		cfg.HeartbeatEvents = pipeline.HeartbeatEvents
+	}
+	if cfg.HeartbeatPoll <= 0 {
+		cfg.HeartbeatPoll = DefaultHeartbeatPoll
+	}
+	if cfg.MissSettle <= 0 {
+		cfg.MissSettle = DefaultMissSettle
+	}
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &Service{cfg: cfg, store: store, rdb: rdb, client: client, log: log}
+	return &Service{cfg: cfg, store: store, beats: store, rdb: rdb, client: client, log: log}
 }
 
-// leaderRun is the state of one Lead call; only Lead's goroutine touches it.
+// leaderRun is the state of one Lead call; only Lead's goroutine touches it. hb has its own.
 type leaderRun struct {
 	*Service
 	ctx      context.Context
@@ -110,6 +137,7 @@ type leaderRun struct {
 	budget   *FastLaneBudget
 	follow   followUps
 	deferred []Round // fast-lane rounds over the budget, sent with the next tick
+	hb       *heartbeats
 }
 
 // Lead runs while this replica holds the lock: load monitors, subscribe to events, dispatch on every
@@ -134,20 +162,27 @@ func (s *Service) Lead(ctx context.Context) {
 			Skipped:     s.cfg.Metrics.Skipped,
 		},
 	}
+	ingest := NewIngest(IngestConfig{URL: s.cfg.IngestHealthURL, OKKey: s.cfg.IngestOKKey,
+		GapsKey: s.cfg.IngestGapsKey, Log: s.log}, s.rdb)
+	r.hb = newHeartbeats(ctx, s.beats, pub, s.cfg.MissSettle, s.cfg.Metrics, s.log)
 	s.disp.Store(r.disp)
 	s.fleet.Store(fleet)
+	s.ingest.Store(ingest)
 	defer func() {
 		s.disp.Store(nil)
 		s.fleet.Store(nil)
+		s.ingest.Store(nil)
 		s.size.Store(0)
 	}()
 	defer r.wg.Wait()
 	defer r.follow.stop() // leadership ends: pending follow-ups are dropped
 	r.wg.Go(func() { pub.Run(ctx) })
 	r.wg.Go(func() { fleet.Run(ctx, 5*time.Second) })
+	r.wg.Go(func() { ingest.Run(ctx) })
+	r.wg.Go(func() { r.hb.judge(ctx, ingest.Blames) })
 
 	// Subscribe before loading, so no change between the load and the subscription is missed.
-	sub := s.rdb.Subscribe(ctx, s.cfg.Events)
+	sub := s.rdb.Subscribe(ctx, s.cfg.Events, s.cfg.HeartbeatEvents)
 	defer sub.Close()
 	events := sub.Channel()
 
@@ -162,6 +197,7 @@ func (s *Service) Lead(ctx context.Context) {
 	nominal := nextTick(time.Now(), s.cfg.Tick)
 	tick := time.NewTimer(time.Until(nominal))
 	defer tick.Stop()
+	r.wg.Go(func() { r.hb.run(s.cfg.HeartbeatPoll) })
 	for {
 		s.size.Store(int64(r.schedule.Len()))
 		select {
@@ -182,9 +218,14 @@ func (s *Service) Lead(ctx context.Context) {
 			if !ok {
 				return
 			}
-			r.onEvent(msg.Payload)
+			if msg.Channel != s.cfg.HeartbeatEvents {
+				r.onEvent(msg.Payload)
+			} else {
+				r.hb.postNudge(msg.Payload)
+			}
 		case <-resync.C:
 			r.resync()
+			r.hb.postResync()
 		case <-r.follow.C():
 			r.onFollowUps(time.Now())
 		}
@@ -274,12 +315,15 @@ func (r *leaderRun) onEvent(payload string) {
 		r.log.Warn("reloading a monitor failed; the re-sync will repair it", "monitor_id", id, "err", err)
 		return
 	}
+	old, known := r.schedule.Get(id)
 	if !found {
 		r.schedule.Remove(id)
+		if !known { // not a check: maybe a cron job
+			r.hb.postReload(id)
+		}
 		return
 	}
 	now := time.Now()
-	old, known := r.schedule.Get(id)
 	if ev.GetOp() == kapb.MonitorEvent_OP_FAST_LANE {
 		// Break-it (D59): the round uses the monitor as just reloaded (a TLS swap changes its target).
 		r.upsertChanged(m, now)

@@ -61,6 +61,25 @@ describe("email confirmation", () => {
     await waitFor(() => expect(body).toEqual({ email: "ada@example.com", password: "correct horse" }));
   });
 
+  it("shows how long a limited account waits, at sign-in and at the resend", async () => {
+    const limited = (min: number) =>
+      apiError(429, "ACCOUNT_LIMITED", `Too many failed sign-ins for this address. Try again in ${min} minutes, or reset your password.`);
+    let tries = 0;
+    server.use(
+      ...signedOut,
+      http.post(url("/api/v2/auth/login"), () => (tries++ ? limited(12) : apiError(403, "EMAIL_NOT_CONFIRMED"))),
+      http.post(url("/api/v2/auth/confirm-email/resend"), () => limited(9)),
+    );
+    renderApp("/login");
+    await userEvent.type(await screen.findByLabelText("Email"), "ada@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "correct horse");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Send the link again" }));
+    expect(await screen.findByText(/Try again in 9 minutes, or reset your password\./)).toHaveAttribute("role", "alert");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText(/Try again in 12 minutes, or reset your password\./)).toHaveAttribute("role", "alert");
+  });
+
   it("the link page confirms on a press and signs in", async () => {
     let token: unknown;
     let confirmed = false;
@@ -85,6 +104,24 @@ describe("email confirmation", () => {
     renderApp("/confirm-account/abc.def");
     await userEvent.click(await screen.findByRole("button", { name: "Confirm my email" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("This link has expired");
+  });
+
+  it("a used link says so and leads to the sign-in page, or to the app when signed in", async () => {
+    server.use(...signedOut, http.post(url("/api/v2/auth/confirm-email"), () => apiError(409, "ALREADY_CONFIRMED")));
+    const { unmount } = renderApp("/confirm-account/abc.def");
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm my email" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("This address is already confirmed. Sign in");
+    expect(within(alert).getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+    unmount();
+
+    for (const [user, name, href] of [[member, "Open the dashboard", "/app"], [guest, "Sign in", "/login"]] as const) {
+      server.use(http.get(url("/api/v2/auth/me"), () => HttpResponse.json({ user })));
+      const page = renderApp("/confirm-account/abc.def");
+      await userEvent.click(await screen.findByRole("button", { name: "Confirm my email" }));
+      expect(within(await screen.findByRole("alert")).getByRole("link", { name })).toHaveAttribute("href", href);
+      page.unmount();
+    }
   });
 
   it("a guest waiting on its link sees where it went and can resend", async () => {

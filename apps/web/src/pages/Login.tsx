@@ -11,6 +11,7 @@ import { appReturnTo, oauthMessage } from "../auth/oauth";
 import { ProviderButtons } from "../auth/ProviderButtons";
 import { ResendLink } from "../auth/ResendLink";
 import { safeNext } from "../auth/session";
+import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
 import styles from "./Auth.module.css";
 
@@ -52,6 +53,11 @@ export function Login() {
         />
         {unconfirmed && <ResendLink credentials={unconfirmed} />}
       </div>
+      {features.passwordReset && (
+        <p className={styles.alt}>
+          <Link to="/forgot-password">Forgot your password?</Link>
+        </p>
+      )}
       <p className={styles.alt}>
         No account? <Link to={`/register${params.size ? `?${params}` : ""}`}>Create one</Link>
       </p>

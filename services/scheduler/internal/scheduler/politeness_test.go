@@ -20,6 +20,20 @@ func TestHostOf(t *testing.T) {
 		"http://[::1]:80/":               "::1",
 		"https://example.com./":          "example.com",
 		"nonsense":                       "",
+		"":                               "",
+		"DB.example.com.:5432":           "db.example.com",
+		"example.com:443":                "example.com",
+		"8.8.8.8:53":                     "8.8.8.8",
+		"[2001:db8::1]:443":              "2001:db8::1",
+		"http:443":                       "http", // a host may be called http
+		"example.com":                    "",
+		"example.com:":                   "",
+		"example.com:https":              "",
+		"https:example.com":              "", // no "//": the probe can't request it
+		"//example.com/x":                "example.com",
+		// One address has one bucket, however it is written.
+		"http://[2001:DB8:0::0001]/": "2001:db8::1",
+		"http://[::ffff:8.8.8.8]/":   "8.8.8.8",
 	} {
 		if got := HostOf(in); got != want {
 			t.Errorf("HostOf(%q) = %q, want %q", in, got, want)
@@ -180,6 +194,36 @@ func TestHostCapMarksExcessUnavailable(t *testing.T) {
 		t.Fatalf("%d probe entries, %d limited", probe, limited)
 	}
 	if len(k.got) != 1 || k.got[0] != "fra/host_rate/3" {
+		t.Fatalf("Skipped calls %v", k.got)
+	}
+}
+
+// An HTTP monitor and TCP monitors on different ports of one host share its bucket.
+func TestHostLimitCoversTCP(t *testing.T) {
+	p := &fakeProbe{region: "fra"}
+	d, s := setup(t, p)
+	d.Hosts = NewHostLimiter(1, 3)
+	var k skips
+	d.Skipped = k.add
+	rs := rounds(1, "fra") // https://example.com/0
+	for i := range 10 {
+		m := Monitor{ID: fmt.Sprintf("tcp%d", i), Type: "TCP", Target: fmt.Sprintf("example.com:%d", 5000+i),
+			TimeoutMs: 1000, IntervalS: 60, Regions: []string{"fra"}}
+		spec, err := BuildSpec(m, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs = append(rs, Round{Monitor: m, ScheduledAt: rs[0].ScheduledAt, Spec: spec})
+	}
+	now := time.Now()
+	d.Dispatch(context.Background(), rs, now, TickDeadline(now))
+	if len(p.batches) != 1 || len(p.batches[0].GetChecks()) != 3 {
+		t.Fatalf("the probe received %d calls", len(p.batches))
+	}
+	if n := len(s.all()); n != 11 {
+		t.Fatalf("%d entries", n)
+	}
+	if len(k.got) != 1 || k.got[0] != "fra/host_rate/8" {
 		t.Fatalf("Skipped calls %v", k.got)
 	}
 }

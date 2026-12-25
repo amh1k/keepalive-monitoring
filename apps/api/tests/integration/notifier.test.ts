@@ -102,6 +102,54 @@ describeDb("notifier", () => {
     expect((await outbox(id)).status).toBe("DELIVERED");
   });
 
+  it("a warning already delivered is not sent again", async () => {
+    const w = await makeWorld();
+    const ch = await makeChannel(w);
+    const key = `cert:${w.monitorId}:1799143920:14:${ch}`;
+    const first = await addRow(w, ch, { event: "CERT_EXPIRY", key });
+    const s = fakeSender();
+    await notifier(newStore(), s).runOnce();
+    expect(s.calls).toHaveLength(1);
+    expect(await outbox(first.id)).toMatchObject({ status: "DELIVERED", incident_id: null, last_error: null });
+    expect(await deliveries(key)).toMatchObject([{ outbox_id: first.id, channel_id: ch, attempt: 1, delivered: true }]);
+
+    // Housekeeping deletes delivered outbox rows after 7 days, and the evaluator queues the warning again.
+    await ownerDb().query("DELETE FROM outbox WHERE id = $1", [first.id]);
+    const again = await addRow(w, ch, { event: "CERT_EXPIRY", key });
+    await notifier(newStore(), s).runOnce();
+    expect(s.calls).toHaveLength(1);
+    const r = await outbox(again.id);
+    expect(r).toMatchObject({ status: "DELIVERED", last_error: "skipped: already delivered" });
+    expect(r.delivered_at).not.toBeNull();
+    expect(await deliveries(key)).toHaveLength(1);
+
+    // The next step of the same certificate is another warning.
+    await addRow(w, ch, { event: "CERT_EXPIRY", key: `cert:${w.monitorId}:1799143920:3:${ch}` });
+    await notifier(newStore(), s).runOnce();
+    expect(s.calls).toHaveLength(2);
+  });
+
+  it("a notice is retried, fails and leaves the incident alone", async () => {
+    const w = await makeWorld();
+    const ch = await makeChannel(w);
+    const { id, key } = await addRow(w, ch, { event: "CERT_EXPIRY" });
+    const s = fakeSender(() => ({ kind: "retry", httpStatus: 503, error: "HTTP 503" }));
+    await notifier(newStore(), s).runOnce();
+    expect(await outbox(id)).toMatchObject({ status: "PENDING", attempts: 1, last_error: "HTTP 503" });
+
+    await ownerDb().query("UPDATE outbox SET attempts = $2 WHERE id = $1", [id, MAX_ATTEMPTS - 1]);
+    await expireLease(id);
+    await notifier(newStore(), s).runOnce();
+    expect(await outbox(id)).toMatchObject({ status: "FAILED", attempts: MAX_ATTEMPTS, last_error: "HTTP 503" });
+    expect((await deliveries(key)).map((d) => [d.outbox_id, d.attempt, d.delivered])).toEqual([[id, 1, false], [id, MAX_ATTEMPTS, false]]);
+
+    // As the app's "retry" leaves it.
+    await ownerDb().query("UPDATE outbox SET status = 'PENDING', attempts = 0, next_attempt_at = now(), last_error = NULL WHERE id = $1", [id]);
+    await notifier(newStore(), fakeSender()).runOnce();
+    expect(await outbox(id)).toMatchObject({ status: "DELIVERED", attempts: 1 });
+    for (const kind of ["ALERT_DELIVERED", "ALERT_FAILED"]) expect(await events(w.incidentId, kind)).toHaveLength(0);
+  });
+
   it("a stale worker cannot overwrite a newer claim", async () => {
     const w = await makeWorld();
     const ch = await makeChannel(w);

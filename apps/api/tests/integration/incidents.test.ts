@@ -91,6 +91,29 @@ describeDb("incidents", () => {
     expect(d.durationMs).toBe(Date.parse(d.resolvedAt) - Date.parse(d.openedAt));
   });
 
+  it("detail names the suspected deploy until it is deleted", async () => {
+    const s = await signUp(t.app, "inc-dep");
+    const other = await signUp(t.app, "inc-dep");
+    const { incidentId } = await seedIncident(s.id);
+    const url = `/api/v2/incidents/${incidentId}`;
+    const detail = async () => (await s.c.get(url).set("Cookie", s.cookie)).body.incident;
+    expect((await detail()).suspectedDeploy).toBeNull();
+
+    const at = "2026-12-22T10:00:00.000Z";
+    const deployId = (await ownerDb().query(
+      `INSERT INTO deploys (user_id, service, version, deployed_at) VALUES ($1, 'api', '1.4.2', $2) RETURNING id`,
+      [s.id, at])).rows[0].id;
+    const summary = "All regions get 5xx api 1.4.2 was deployed 3 minutes before the first failure and may be related.";
+    await ownerDb().query("UPDATE incidents SET suspected_deploy_id = $2, summary = $3 WHERE id = $1", [incidentId, deployId, summary]);
+    expect(await detail()).toMatchObject({
+      summary, suspectedDeploy: { id: deployId, service: "api", version: "1.4.2", deployedAt: at },
+    });
+    expect((await other.c.get(url).set("Cookie", other.cookie)).status).toBe(404);
+
+    await ownerDb().query("DELETE FROM deploys WHERE id = $1", [deployId]);
+    expect(await detail()).toMatchObject({ summary, suspectedDeploy: null });
+  });
+
   it("acknowledge sets the columns and the event", async () => {
     const s = await signUp(t.app, "inc");
     const { incidentId } = await seedIncident(s.id);
@@ -135,5 +158,77 @@ describeDb("incidents", () => {
       `UPDATE incidents SET status = 'RESOLVED', resolved_at = now() WHERE id = $1 AND status <> 'RESOLVED'`, [incidentId]);
     expect(rowCount).toBe(1);
     expect((await incident(incidentId)).status).toBe("RESOLVED");
+  });
+
+  it("an update is public and append-only", async () => {
+    const s = await signUp(t.app, "inc-upd");
+    const { incidentId } = await seedIncident(s.id);
+    const url = `/api/v2/incidents/${incidentId}`;
+    const post = (body: object) => s.c.post(`${url}/updates`).set("Cookie", s.cookie).send(body);
+    const res = await post({ message: "  We found the cause.\nA fix is on its way. " });
+    expect(res.status).toBe(201);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    const body = "We found the cause.\nA fix is on its way.";
+    expect(res.body.update).toEqual({
+      id: expect.any(String), at: expect.any(String), kind: "STATUS_UPDATE", actor: "user", data: { body },
+    });
+    const { rows } = await ownerDb().query(
+      "SELECT id::text AS id, kind::text AS kind, is_public, actor_user_id, data FROM incident_events WHERE incident_id = $1", [incidentId]);
+    expect(rows).toEqual([{ id: res.body.update.id, kind: "STATUS_UPDATE", is_public: true, actor_user_id: s.id, data: { body } }]);
+    // The owner sees it in the timeline.
+    const detail = await s.c.get(url).set("Cookie", s.cookie);
+    expect(detail.headers["cache-control"]).toBe("no-store");
+    expect(detail.body.incident.timeline).toEqual([res.body.update]);
+    expect(detail.body.incident.status).toBe("OPEN");
+
+    for (const bad of [{}, { message: "" }, { message: " \n " }, { message: "x".repeat(1001) }, { message: "a\u0000b" }, { message: "x", isPublic: false }]) {
+      const r = await post(bad);
+      expect(r.status, JSON.stringify(bad).slice(0, 40)).toBe(400);
+      expect(r.body.error.code).toBe("VALIDATION_FAILED");
+    }
+    // No route changes or removes one, and the API's role may not.
+    const id = res.body.update.id;
+    expect((await s.c.patch(`${url}/updates/${id}`).set("Cookie", s.cookie).send({ message: "x" })).status).toBe(404);
+    expect((await s.c.delete(`${url}/updates/${id}`).set("Cookie", s.cookie)).status).toBe(404);
+    await expect(t.deps.prisma.$executeRaw`UPDATE incident_events SET data = '{}' WHERE incident_id = ${incidentId}::uuid`).rejects.toThrow();
+    await expect(t.deps.prisma.$executeRaw`DELETE FROM incident_events WHERE incident_id = ${incidentId}::uuid`).rejects.toThrow();
+    expect(await events(incidentId)).toHaveLength(1);
+    // A resolved incident still takes one: "what happened".
+    const old = await seedIncident(s.id, { status: "RESOLVED" });
+    expect((await s.c.post(`/api/v2/incidents/${old.incidentId}/updates`).set("Cookie", s.cookie).send({ message: "x".repeat(1000) })).status).toBe(201);
+  });
+
+  it("updates are for the owner of the incident, not for guests", async () => {
+    const a = await signUp(t.app, "inc-upd");
+    const b = await signUp(t.app, "inc-upd");
+    const g = await signInGuest(t.app);
+    const own = await seedIncident(a.id);
+    const guests = await seedIncident(g.id);
+    const post = (s: typeof a, id: string) => s.c.post(`/api/v2/incidents/${id}/updates`).set("Cookie", s.cookie).send({ message: "Hello" });
+    for (const id of [own.incidentId, guests.incidentId, "not-a-uuid"]) {
+      const r = await post(b, id);
+      expect(r.status).toBe(404);
+      expect(r.body.error.code).toBe("NOT_FOUND");
+    }
+    const r = await post(g, guests.incidentId);
+    expect(r.status).toBe(403);
+    expect(r.body.error.code).toBe("GUEST_NOT_ALLOWED");
+    expect(await events(own.incidentId)).toEqual([]);
+    expect(await events(guests.incidentId)).toEqual([]);
+  });
+
+  it("an incident takes at most 20 updates, also in parallel", async () => {
+    const s = await signUp(t.app, "inc-upd");
+    const { incidentId } = await seedIncident(s.id);
+    // Other events don't count.
+    await ownerDb().query("INSERT INTO incident_events (incident_id, kind) VALUES ($1, 'OPENED'), ($1, 'ALERT_QUEUED')", [incidentId]);
+    await ownerDb().query(
+      `INSERT INTO incident_events (incident_id, kind, is_public, data)
+       SELECT $1::uuid, 'STATUS_UPDATE', true, '{"body":"x"}' FROM generate_series(1, 18)`, [incidentId]);
+    const res = await Promise.all(Array.from({ length: 6 }, () =>
+      s.c.post(`/api/v2/incidents/${incidentId}/updates`).set("Cookie", s.cookie).send({ message: "Still working on it" })));
+    expect(res.map((r) => r.status).sort()).toEqual([201, 201, 409, 409, 409, 409]);
+    for (const r of res.filter((r) => r.status === 409)) expect(r.body.error.code).toBe("STATUS_UPDATE_LIMIT");
+    expect((await events(incidentId)).filter((e) => e.kind === "STATUS_UPDATE")).toHaveLength(20);
   });
 });

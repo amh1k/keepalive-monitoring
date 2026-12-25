@@ -5,7 +5,7 @@ variables {
   probe_zip          = "main.tf"
   secret             = "0123456789abcdef0123456789abcdef"
   execution_role_arn = "arn:aws:iam::123456789012:role/keepalive-probe-exec"
-  bot_url            = "https://v2.example.com/bot"
+  bot_url            = "https://example.com/bot"
 }
 
 run "lambda_shape" {

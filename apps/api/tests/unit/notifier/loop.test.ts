@@ -88,12 +88,62 @@ describe("account mail (no channel)", () => {
     (store as unknown as { channel: () => never }).channel = () => { throw new Error("no channel lookup"); };
     const n = new Notifier({
       store, senders: { DISCORD: other, SLACK: other, EMAIL: email, WEBHOOK: other },
-      resolve: () => { throw new Error("no resolve"); }, accountAddress: () => "me@example.io",
+      resolve: () => { throw new Error("no resolve"); }, accountMail: () => ({ to: "me@example.io" }),
       metrics: { finished() {} }, log: silent,
     });
     await n.runOnce();
     expect(sent).toEqual(["me@example.io"]);
     expect(finished[0]![1]).toMatchObject({ kind: "delivered" });
+  });
+
+  describe("a password reset", () => {
+    const LINK = "http://x/reset-password/abc.def";
+    async function run(send: Sender["send"]) {
+      const r: OutboxRow = {
+        ...row(3, "x"), channelId: null,
+        payload: { v: 1, event: "TEST", kind: "reset_password", channelName: "account", toEnc: "sealed", linkEnc: "sealed", keyId: 1 },
+      };
+      const before = structuredClone(r);
+      const finished: Array<[OutboxRow, Outcome]> = [];
+      const logged: unknown[] = [];
+      const line = (...args: unknown[]) => void logged.push(args);
+      const other: Sender = { async send() { throw new Error("wrong sender"); } };
+      const store = {
+        ...fakeStore([r], []),
+        finish: async (rw: OutboxRow, o: Outcome) => (finished.push([rw, o]), "applied" as const),
+      } as unknown as OutboxStore;
+      const n = new Notifier({
+        store, senders: { DISCORD: other, SLACK: other, EMAIL: { send }, WEBHOOK: other },
+        resolve: () => { throw new Error("no resolve"); }, accountMail: () => ({ to: "me@example.io", link: LINK }),
+        metrics: { finished() {} }, log: { info: line, warn: line, error: line },
+      });
+      await n.runOnce();
+      expect(r).toEqual(before);
+      expect(finished).toHaveLength(1);
+      expect(finished[0]![0]).toBe(r);
+      expect(JSON.stringify([finished, logged])).not.toContain("abc.def");
+      return { outcome: finished[0]![1], logged };
+    }
+
+    it("a reset row is sent to the opened address with its link", async () => {
+      const sent: unknown[] = [];
+      const { outcome } = await run(async (r, ch) => {
+        sent.push([ch.config.to, (r.payload as { link?: string }).link]);
+        return { kind: "delivered", latencyMs: 1 };
+      });
+      expect(sent).toEqual([["me@example.io", LINK]]);
+      expect(outcome.kind).toBe("delivered");
+    });
+
+    it("an error that quotes the link is replaced; any other is kept", async () => {
+      const thrown = await run(async () => { throw new Error(`bad body: ${LINK}`); });
+      expect(thrown.outcome).toEqual({ kind: "retry", error: "email send failed" });
+      expect(thrown.logged).toHaveLength(1);
+      const returned = await run(async () => ({ kind: "failed", httpStatus: 422, error: "HTTP 422: /abc.def" }));
+      expect(returned.outcome).toEqual({ kind: "failed", httpStatus: 422, error: "email send failed" });
+      const plain = await run(async () => ({ kind: "failed", error: "EMAIL_RESET_DAILY_CAP" }));
+      expect(plain.outcome).toEqual({ kind: "failed", error: "EMAIL_RESET_DAILY_CAP" });
+    });
   });
 
   it("fails without a send when the address can't be opened", async () => {
@@ -102,7 +152,7 @@ describe("account mail (no channel)", () => {
     const s: Sender = { async send() { throw new Error("sent"); } };
     const n = new Notifier({
       store: fakeStore([r], finished), senders: { DISCORD: s, SLACK: s, EMAIL: s, WEBHOOK: s },
-      resolve: () => { throw new Error("no resolve"); }, accountAddress: () => null, metrics: { finished() {} }, log: silent,
+      resolve: () => { throw new Error("no resolve"); }, accountMail: () => null, metrics: { finished() {} }, log: silent,
     });
     await n.runOnce();
     expect(finished[0]![1]).toEqual({ kind: "failed", error: "invalid account mail" });

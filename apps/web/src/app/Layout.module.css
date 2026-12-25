@@ -143,7 +143,13 @@
     font-size: 13px;
   }
 
-  .nav a {
+  .nav a,
+  .nav .linkButton {
+    padding-block: 12px;
+  }
+
+  /* With a second row of links the bar has no spare height left above the brand. */
+  .brand {
     padding-block: 12px;
   }
 }

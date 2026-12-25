@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+// Zod tries `new Function` otherwise, which the Content-Security-Policy refuses and reports.
+z.config({ jitless: true });
+
 /** Mirrors the API's credentialsSchema (passwords are 8–72 UTF-8 bytes for bcrypt). */
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 

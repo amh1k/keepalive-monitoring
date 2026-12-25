@@ -4,6 +4,7 @@ import type { HistoryRound } from "../api/types";
 import ex from "../landing/exhibit.module.css";
 import { cx, useMotion } from "../landing/motion";
 import s from "./HistoryWeave.module.css";
+import { CRON_REGION } from "./cron";
 import { columnsOf, mergeHistory, summarize, type Column, type LiveRounds } from "./historyRounds";
 import { useCityName } from "./regions";
 import { utcWhen } from "./when";
@@ -27,6 +28,7 @@ const LOOK: Record<string, string> = {
   _: cx(ex.cell, s.unasked),
 };
 const SAYS: Record<string, string> = { p: "passed", f: "failed", s: "did not answer", w: "no answer yet" };
+const RUN_SAYS: Record<string, string> = { p: "the run succeeded", f: "the run was missed or failed", s: "the run was not judged" };
 
 /**
  * One round. Its props are plain values, so a message draws only the round it is about. A closed round
@@ -35,7 +37,10 @@ const SAYS: Record<string, string> = { p: "passed", f: "failed", s: "did not ans
  */
 const Round = memo(function Round({ at, cells, closed, lanes, city }: Column & { lanes: string; city: (code: string) => string }) {
   const codes = lanes.split(",");
-  const answers = [...cells].flatMap((c, i) => (SAYS[c] ? [`${city(codes[i]!)} ${SAYS[c]}`] : []));
+  const answers = [...cells].flatMap((c, i) => {
+    if (codes[i] === CRON_REGION) return RUN_SAYS[c] ?? [];
+    return SAYS[c] ? [`${city(codes[i]!)} ${SAYS[c]}`] : [];
+  });
   const title = `${utcWhen(new Date(at).toISOString())} UTC: ${answers.join(", ")}`;
   const plain = closed && /^p+$/.test(cells);
   return (
@@ -109,7 +114,7 @@ type Props = {
   /** Closed rounds from the history call; undefined until it has answered. */
   past: HistoryRound[] | undefined;
   live: LiveRounds | undefined;
-  /** Every city there is, a lane each, in the order of the labels. */
+  /** Every city there is, a lane each, in the order of the labels. A cron job has one lane, its runs. */
   lanes: string[];
   /** The cities this monitor is checked from. */
   current: string[];
@@ -141,7 +146,7 @@ export function HistoryWeave({ to, past, live, lanes, current, fill, dim }: Prop
           ))}
         </span>
       </Link>
-      {(loaded || columns.length > 0) && <span className={ex.vh}>{summarize(columns, ROUNDS)}</span>}
+      {(loaded || columns.length > 0) && <span className={ex.vh}>{summarize(columns, ROUNDS, lanes[0] === CRON_REGION)}</span>}
     </>
   );
 }

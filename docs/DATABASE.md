@@ -528,7 +528,7 @@ CREATE TYPE notify_event        AS ENUM ('DOWN', 'RECOVERED', 'DEGRADED', 'ANOMA
                                          'CERT_EXPIRY', 'TEST');
 CREATE TYPE outbox_status       AS ENUM ('PENDING', 'SENDING', 'DELIVERED', 'FAILED');
 CREATE TYPE deploy_source       AS ENUM ('WEBHOOK', 'GITHUB', 'DEMO');
-CREATE TYPE accuracy_kind       AS ENUM ('DETECTION', 'FALSE_ALERT', 'MISSED_OUTAGE', 'RECOVERY');
+CREATE TYPE accuracy_kind       AS ENUM ('DETECTION', 'FALSE_ALERT', 'MISSED_OUTAGE', 'RECOVERY', 'HELD_BACK');
 ```
 
 ### 4.2 Accounts and access
@@ -712,6 +712,12 @@ CREATE TABLE heartbeats (
   last_run_ms   integer,                                  -- /start → ping, when both arrived
   published_ping_at timestamptz,                          -- the last ping the scheduler put on the stream
   processed_ping_at timestamptz,                          -- the last ping the evaluator committed
+  failed_ping_at    timestamptz,                          -- a /fail ping replaced before the evaluator confirmed it
+  failed_run_ms     integer,
+  unjudged_at       timestamptz,                          -- the last deadline an outage of ours left unjudged, looked at again
+  armed_at          timestamptz  NOT NULL DEFAULT now(),  -- misses count from the later of the last ping and this
+  next_due_at       timestamptz,                          -- written by the scheduler, for display
+  schedule_error    text         CHECK (length(schedule_error) <= 200),  -- written by the scheduler
   FOREIGN KEY (monitor_id, monitor_type) REFERENCES monitors (id, type) ON DELETE CASCADE,
   CONSTRAINT heartbeats_schedule CHECK ((period_s IS NULL) <> (cron_expr IS NULL))
 );
@@ -775,6 +781,8 @@ CREATE INDEX status_page_monitors_monitor_idx ON status_page_monitors (monitor_i
 - The **position** constraint is `DEFERRABLE`, so reordering a status page (swapping two positions) works in one transaction.
 - No index on `tags`: users have at most 20 monitors, so tag filtering happens in memory.
 - **When `probes` is written (M3 D33):** only the scheduler leader writes it. Successful calls are coalesced per `probe_id` (`aws:<AWS region>`) and upserted every 5 s, plus once more when leadership ends: `version`, `health` and `last_batch_at` come from the newest batch, and `last_cold_start_at` is set only by a batch that was a cold start (otherwise the old value is kept). Failed or skipped calls don't touch the row: the probe didn't answer, so there is no version or health to record. A failed flush keeps its rows for the next one.
+- **Deploys (M5):** only the API writes `deploys`. The same version and commit as the service's newest deploy, within 10 minutes, is one row; an advisory lock per user and service makes parallel repeats wait. `url` is stored encoded, `http` or `https` only, without credentials. `monitor_deploy_links` holds at most 5 services per monitor (the API checks this). Changing them doesn't write `monitors`, so `config_version` stays.
+- **`api_tokens`:** `token_hash` is the SHA-256 of `ka_` plus 43 base64url characters. At most 5 unrevoked per member, none for guests. `last_used_at` is written at most once a minute. Revoking sets `revoked_at`.
 
 ### 4.4 Evaluation and time series
 
@@ -788,11 +796,11 @@ CREATE TABLE monitor_state (
   consecutive_down integer     NOT NULL DEFAULT 0 CHECK (consecutive_down >= 0),
   consecutive_up   integer     NOT NULL DEFAULT 0 CHECK (consecutive_up >= 0),
   last_round_at    timestamptz,                          -- scheduled_at of the last closed round
-  region_status    jsonb       NOT NULL DEFAULT '{}',    -- {"fra": {"ok": true, "ms": 182}, ...}
+  region_status    jsonb       NOT NULL DEFAULT '{}',    -- {"fra": {"ok": true, "ms": 182}, ...}; {} for cron jobs
   tls_not_after    timestamptz,
   tls_issuer       text,
-  ewma             jsonb       NOT NULL DEFAULT '{}',    -- per region: mean, var, n
-  cusum            jsonb       NOT NULL DEFAULT '{}',    -- per region: mu, sigma, S
+  ewma             jsonb       NOT NULL DEFAULT '{}',    -- per region: mean, variance and count of ln(total_ms)
+  cusum            jsonb       NOT NULL DEFAULT '{}',    -- per region: baseline, sum, last values, hash of the target
   models_saved_at  timestamptz,
   updated_at       timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT monitor_state_counters CHECK (consecutive_down = 0 OR consecutive_up = 0)
@@ -954,7 +962,8 @@ SELECT add_retention_policy('uptime_1h',  drop_after => INTERVAL '1 year');
 - **No `round_id` column.** A round *is* `(monitor_id, scheduled_at)`, so storing `monitorId:scheduledAtMs` as text (~50 bytes) on every row would only repeat the key. Stream entries can still carry it as a string.
 - **Heartbeats use the same tables.** A ping becomes a `check_results` row with `region = 'hb'` and `source = 'HEARTBEAT_PING'` (or `HEARTBEAT_MISSED` with `ok = false`), plus a one-vote round. Uptime bars, incidents and charts then work for heartbeats with no special cases.
 - `PROBE_UNAVAILABLE` results are stored (`ok = false`, `error_class = 'PROBE_UNAVAILABLE'`) for the under-the-hood page, but they never count as votes, and the latency roll-ups only read `source = 'PROBE'`.
-- **When flags are set:** `late` and `probe_unhealthy` come from the stream entry. `is_anomaly` is set at insert time: the evaluator scores the latency in memory before inserting. `is_cold_start` needs the *next* check, so it's set by a later `UPDATE` (always on a recent, uncompressed chunk).
+- **When flags are set:** `late` and `probe_unhealthy` come from the stream entry. `is_anomaly` is set at insert time: the evaluator scores the latency in memory before inserting. A check that waited to be a possible cold start is judged one check later, so it is never marked slow. `is_cold_start` is set by an `UPDATE` when another city or the next check was normal, only on rows of the last 2 days. Both are written only with `KA_DETECTION=on`.
+- **Latency models:** the evaluator's leader keeps them in memory and saves the changed ones once a minute and when it stops (`shadow` and `on`). They learn only from results that their own commit inserted: `PROBE`, ok, on time, from a healthy probe, for HTTP and keyword monitors that aren't paused. After a failover, the checks since the last save are missing from them.
 - **Uptime % = (up + degraded) / (up + degraded + down).** `UNKNOWN` rounds (not enough votes) are left out instead of counted as downtime. Whether `DEGRADED` counts as up is open question Q3.
 - `uptime_1h` has real-time aggregation on (`materialized_only = false`), so status pages include the current hour. The latency roll-ups don't need it: the live chart reads raw rows for the last few minutes.
 - The TimescaleDB 2.18+ names for these functions are `add_columnstore_policy` and `timescaledb.enable_columnstore` / `segmentby` / `orderby`. The classic `compress` names above still work and are what the image currently accepts without warnings about removed features. Switch when the deprecation becomes a removal.
@@ -1048,9 +1057,10 @@ CREATE INDEX system_events_at_idx ON system_events (at DESC);
 
 **Notes**
 - **Two writers, separate columns:** the evaluator opens and resolves incidents; the API only acknowledges them. Column grants (section 4.8) enforce that, and both writes are conditional: acknowledging uses `WHERE status = 'OPEN'`, resolving uses `WHERE status IN ('OPEN', 'ACKNOWLEDGED')`. An acknowledgement racing a resolution therefore can't corrupt the state, and an acknowledged incident still resolves.
+- **`regressions`** has one row per city of a confirmed slowdown, written in the batch's transaction and only with `KA_DETECTION=on`. `changepoint_at` and `detected_at` are scheduled times of checks. The owner is read from `monitors` at insert. `deploy_id` is looked up before the insert, from 15 minutes before the changepoint to the first slow check.
 - **Same-owner links everywhere:** the monitor, the group and the suspected deploy of an incident must all belong to the incident's `user_id`, enforced by composite foreign keys, as for regressions and outbox rows.
 - `incidents.user_id` duplicates `monitors.user_id` on purpose. The composite foreign key keeps it correct, and it makes "my open incidents" a single index lookup.
-- `incident_events.data` holds kind-specific details: the region set for `REGIONS_CHANGED`, the channel and HTTP status for `ALERT_DELIVERED`, `{status, body}` for a public `STATUS_UPDATE` shown on status pages.
+- `incident_events.data` holds kind-specific details: the region set for `REGIONS_CHANGED`, the channel and HTTP status for `ALERT_DELIVERED`, `{body}` for a public `STATUS_UPDATE` shown on status pages.
 - Incident groups are per user. Cross-user patterns (a whole region failing) are fleet problems and go to `system_events` instead, so no user ever sees another user's data.
 - **Scheduler `system_events` (M3 D33):** the scheduler leader writes a row only when a region **changes** state, never once per batch. `PROBE_UNHEALTHY`: a batch came back with failing canaries. `PROBE_UNAVAILABLE`: the call failed (error, timeout, non-200), **not** a check skipped by the per-host or per-region limits (spec 6.7). Returning to healthy writes nothing. `data` is `{"probe_id": ..., "detail": ...}`; `probe_id` is the region's last known probe and is left out if none was ever seen. Rows are written with the 5 s `probes` flush. State is held in memory, so a new leader may write one repeat event for a region that is still bad.
 
@@ -1116,7 +1126,8 @@ CREATE TABLE outbox (
   FOREIGN KEY (channel_id, user_id)  REFERENCES notification_channels (id, user_id) ON DELETE CASCADE,
   FOREIGN KEY (incident_id, user_id) REFERENCES incidents (id, user_id)             ON DELETE CASCADE,
   CONSTRAINT outbox_delivered CHECK ((status = 'DELIVERED') = (delivered_at IS NOT NULL)),
-  CONSTRAINT outbox_channel_or_account CHECK (channel_id IS NOT NULL OR payload->>'kind' = 'confirm_account')
+  CONSTRAINT outbox_channel_or_account CHECK (channel_id IS NOT NULL OR coalesce(payload->>'kind', '') IN
+    ('confirm_account', 'reset_password', 'reset_provider_only', 'password_changed'))
 );
 -- The notifier's only hot query. The partial index holds just the rows still in flight, so it stays
 -- tiny while DELIVERED rows accumulate.
@@ -1153,12 +1164,16 @@ the email sender under the same daily caps as alert-address confirmations. Since
 cascade from, every outbox row now also cascades from its user. The claim query spreads rows by
 `coalesce(channel_id, id)`, so account mail is never throttled as one "channel".
 
+**Password reset mail** uses the same kind of row. `reset_password` has `linkEnc`, the link sealed with the same key ring
+(AAD `ka:outbox.payload.linkEnc`); `reset_provider_only` has `providers`; `password_changed` has the address and, when something still gives access, `providers`, `apiTokens` (a number) and `link` (Settings).
+
 **Idempotency keys** (the `outbox.idempotency_key` and the `X-Keepalive-Idempotency-Key` header on webhooks):
 
 | Event | Key | Distinct per |
 |---|---|---|
 | Incident alerts (DOWN, RECOVERED, escalation) | `inc:<incidentId>:<event>:<occurrence>:<channelId>` | incident, event, reminder, channel |
 | Regression | `reg:<regressionId>:<channelId>` | regression, channel |
+| Certificate warning | `cert:<monitorId>:<notAfterUnix>:<days>:<channelId>` | certificate, step, channel |
 | Certificate expiry | `cert:<monitorId>:<notAfterDate>:<daysLeft>:<channelId>` | certificate, warning step, channel |
 | DEGRADED notice | `deg:<monitorId>:<scheduledAtMs>:<channelId>` | first degraded round, channel |
 | Test send | `test:<uuid>` | click |
@@ -1194,14 +1209,14 @@ CREATE TABLE chaos_truth (
 );
 
 -- Written by the accuracy job (evaluator leader, every minute). No foreign keys: the numbers on the
--- public page cover 30 days, much longer than a guest and its incidents live.
+-- public page cover 90 days, much longer than a guest and its incidents live.
 CREATE TABLE accuracy_measurements (
   id          bigint        GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   kind        accuracy_kind NOT NULL,
   session_id  uuid          NOT NULL,
   monitor_id  uuid          NOT NULL,
   truth_at    timestamptz   NOT NULL,                     -- when the mode changed
-  observed_at timestamptz,                                -- when Keepalive reacted; NULL for MISSED_OUTAGE
+  observed_at timestamptz,                                -- when Keepalive reacted; the period's end for HELD_BACK; NULL for MISSED_OUTAGE
   delay_ms    integer       GENERATED ALWAYS AS
                 ((extract(epoch FROM (observed_at - truth_at)) * 1000)::integer) STORED,
   incident_id uuid,
@@ -1216,6 +1231,7 @@ Writers (M4): the API inserts a `chaos_sessions` row (expiring in 24 h) and a `h
 **Notes**
 - The API writes `chaos_truth` in the same request that sets the mode in Redis, so the chaos target itself never needs database access.
 - `UNIQUE NULLS NOT DISTINCT` (PostgreSQL 15+) makes the accuracy job idempotent even for rows without an incident (`MISSED_OUTAGE`): re-running it can't double-count.
+- The evaluator leader writes `accuracy_measurements` once a minute from the last 48 hours of clicks. Demos whose monitor is deleted or paused are skipped.
 
 ### 4.8 Roles and permissions
 
@@ -1225,7 +1241,7 @@ Each service connects as its own login role, a member of one of these group role
 |---|---|---|---|---|
 | `users`, `user_identities`, `refresh_tokens`, `api_tokens` | read/write | – | – | – |
 | `monitors` | read/write | read | read | – |
-| `heartbeats` | read/write | read, update `published_ping_at` | read, update `processed_ping_at` | – |
+| `heartbeats` | read/write | read, update `published_ping_at`, `next_due_at`, `schedule_error`, `unjudged_at` | read, update `processed_ping_at` | – |
 | `regions` | read | read | read | – |
 | `probes` | read | read/write | – | – |
 | `notification_channels` | read/write | – | read | read |
@@ -1236,7 +1252,7 @@ Each service connects as its own login role, a member of one of these group role
 | `rounds` | read | – | read, insert, update | – |
 | `regressions`, `accuracy_measurements` | read | – | read, insert | – |
 | `check_results` | read | – | read, insert, update `is_cold_start` | – |
-| roll-ups (`latency_1m`, `latency_1h`, `uptime_1h`) | read | – | – | – |
+| roll-ups (`latency_1m`, `latency_1h`, `uptime_1h`) | read | – | read `latency_1h` | – |
 | `incidents` | read, update **ack columns only**, delete (with their monitor) | – | read/write | read `id`, `status` (escalation check) |
 | `incident_events` (append-only; rows go only when their incident is deleted with its monitor) | read, insert | – | read, insert | insert |
 | `outbox` | read, insert (tests), update **retry columns only** | – | read, insert | read, update, delete |
@@ -1275,7 +1291,7 @@ GRANT UPDATE (status, attempts, next_attempt_at, last_error) ON outbox TO ka_api
 
 -- scheduler
 GRANT SELECT ON monitors, heartbeats, regions TO ka_scheduler;
-GRANT UPDATE (published_ping_at) ON heartbeats TO ka_scheduler;
+GRANT UPDATE (published_ping_at, next_due_at, schedule_error, unjudged_at) ON heartbeats TO ka_scheduler;
 GRANT UPDATE (processed_ping_at) ON heartbeats TO ka_evaluator;
 GRANT SELECT, INSERT, UPDATE ON probes TO ka_scheduler;
 GRANT INSERT ON system_events TO ka_scheduler;
@@ -1288,6 +1304,7 @@ GRANT SELECT, INSERT, UPDATE ON rounds TO ka_evaluator;
 GRANT SELECT, INSERT ON regressions, system_events, incident_events, outbox,
   accuracy_measurements, cagg_backfill TO ka_evaluator;
 GRANT SELECT, INSERT, UPDATE (is_cold_start) ON check_results TO ka_evaluator;
+GRANT SELECT ON latency_1h TO ka_evaluator;
 
 -- notifier
 GRANT SELECT ON notification_channels TO ka_notifier;
@@ -1344,14 +1361,17 @@ INSERT INTO cagg_backfill (from_at, to_at) SELECT $1, $2 WHERE $1 < now() - INTE
 INSERT INTO monitor_state (monitor_id, verdict, verdict_since, consecutive_down, consecutive_up, last_round_at, region_status)
 VALUES (...)
 ON CONFLICT (monitor_id) DO UPDATE SET verdict = EXCLUDED.verdict, ... ;
+-- tls_not_after and tls_issuer change together, and only when the round saw a certificate.
 
 -- 4. only when the failure threshold is crossed
-INSERT INTO incidents (monitor_id, user_id, first_failure_at, error_class, failing_regions, summary)
+INSERT INTO incidents (monitor_id, user_id, first_failure_at, error_class, failing_regions, summary, suspected_deploy_id)
 VALUES (...)
 ON CONFLICT (monitor_id) WHERE status <> 'RESOLVED' DO NOTHING      -- the partial unique index
 RETURNING id;
 
 INSERT INTO incident_events (incident_id, kind, data) VALUES ($1, 'OPENED', ...);
+-- With a suspected deploy: also one DEPLOY_DETECTED event. The lookup runs before the insert, in a
+-- savepoint with a 250 ms statement_timeout: if it fails, the incident opens without a deploy.
 
 -- 5. outbox (D49), only when the INSERT above returned a row (DOWN), and for each incident the
 --    resolve CTE returned (RECOVERED). summary = Diagnose(...) or RecoveredSummary(...);
@@ -1370,6 +1390,16 @@ INSERT INTO incident_events (incident_id, kind, data)
 SELECT $3::uuid, 'ALERT_QUEUED', jsonb_build_object('outbox_id', q.id, 'channel_id', q.channel_id, 'event', $4)
 FROM q;
 -- DEGRADED never queues anything (M4).
+
+-- 6. monitor notices (D79), e.g. a certificate warning: no incident, no incident_events row
+INSERT INTO outbox (idempotency_key, user_id, channel_id, incident_id, event_type, payload, traceparent)
+SELECT $3::text || ':' || c.id, $2::uuid, c.id, NULL, $4::notify_event, $5::jsonb, $6
+FROM notification_policies p
+JOIN notification_channels c ON c.id = p.channel_id AND c.enabled
+                            AND (c.type <> 'EMAIL' OR c.verified_at IS NOT NULL)
+WHERE p.monitor_id = $1::uuid AND $4::notify_event = ANY (p.events)
+  AND EXISTS (SELECT 1 FROM monitors m WHERE m.id = $1::uuid AND m.deleted_at IS NULL AND m.paused_at IS NULL)
+ON CONFLICT (idempotency_key) DO NOTHING;
 COMMIT;
 -- then: XACK the entries, PUBLISH ka:live:<monitorId>, and ka:events:outbox (an OutboxEvent) when rows were written
 ```
@@ -1467,31 +1497,50 @@ GROUP BY day ORDER BY day;
 ### 5.7 API: heartbeat ping
 
 ```sql
-UPDATE heartbeats
-SET last_ping_at = date_trunc('milliseconds', now()), last_ping_ok = $2,
-    last_run_ms  = CASE WHEN last_start_at IS NOT NULL
-                        THEN (extract(epoch FROM now() - last_start_at) * 1000)::integer END
-WHERE token_hash = sha256($1::bytea)                                 -- heartbeats_token_hash_key
-RETURNING monitor_id;
+-- a success or /fail ($2 = false); heartbeats_token_hash_key. A deleted monitor's token is unknown.
+UPDATE heartbeats h SET
+  -- a failure the evaluator hasn't confirmed is kept beside the ping that replaces it (failed_run_ms likewise)
+  failed_ping_at = CASE WHEN NOT h.last_ping_ok AND h.last_ping_at > coalesce(h.processed_ping_at, '-infinity')
+                        THEN h.last_ping_at ELSE h.failed_ping_at END,
+  -- always later than the one before: two pings with one time would share a round
+  last_ping_at  = greatest(date_trunc('milliseconds', now()), h.last_ping_at + INTERVAL '1 millisecond'), last_ping_ok = $2,
+  last_run_ms   = CASE WHEN h.last_start_at > now() - INTERVAL '24 days'        -- fits an integer
+                       THEN (extract(epoch FROM now() - h.last_start_at) * 1000)::int END,
+  last_start_at = NULL
+FROM monitors m
+WHERE h.token_hash = $1 AND m.id = h.monitor_id AND m.deleted_at IS NULL
+RETURNING h.monitor_id;
+-- /start
+UPDATE heartbeats h SET last_start_at = now() FROM monitors m
+WHERE h.token_hash = $1 AND m.id = h.monitor_id AND m.deleted_at IS NULL
+RETURNING h.monitor_id;
 ```
-One indexed write, then a `ka:events:heartbeat` nudge. The ping time is stored at **millisecond** precision because stream entries carry milliseconds: the evaluator's `processed_ping_at` then equals `last_ping_at` exactly, and a Redis restart republishes only pings that weren't processed. The API never writes to the stream. The **scheduler** publishes recorded pings:
+One indexed write, then a `ka:events:heartbeat` nudge (`/start` sends none). The ping time is stored at **millisecond** precision because stream entries carry milliseconds: the evaluator's `processed_ping_at` then equals `last_ping_at` exactly, and a Redis restart republishes only pings that weren't processed. The API never writes to the stream. The **scheduler** publishes recorded pings:
 
 ```sql
-SELECT monitor_id, last_ping_at, last_ping_ok, last_run_ms
-FROM heartbeats
-WHERE last_ping_at > coalesce(published_ping_at, '-infinity');      -- heartbeats_unpublished_idx
--- for each row: XADD a HEARTBEAT_PING entry, then
-UPDATE heartbeats SET published_ping_at = $2 WHERE monitor_id = $1;
+-- the scheduler, every 2 s and after a nudge; live monitors only
+SELECT h.monitor_id, h.last_ping_at, h.last_ping_ok, h.last_run_ms, h.failed_ping_at, h.failed_run_ms
+FROM heartbeats h JOIN monitors m ON m.id = h.monitor_id
+WHERE m.paused_at IS NULL AND m.deleted_at IS NULL
+  AND h.last_ping_at > coalesce(h.published_ping_at, '-infinity')   -- heartbeats_unpublished_idx
+ORDER BY h.last_ping_at, h.monitor_id LIMIT 1000;
+-- after handing the entries to the publisher (one statement for all of them; never moves a row back):
+UPDATE heartbeats SET published_ping_at = $2
+WHERE monitor_id = $1 AND $2 > coalesce(published_ping_at, '-infinity');
 
 -- the evaluator, in the transaction that stores the ping's result:
 UPDATE heartbeats SET processed_ping_at = greatest(processed_ping_at, $2)   -- greatest() ignores NULL
 WHERE monitor_id = $1;
 
--- the scheduler, when Redis's run_id changes (Redis restarted and may have lost the last ~1 s):
+-- the scheduler, on taking the lead and on every 5-minute re-sync (D103):
 UPDATE heartbeats SET published_ping_at = processed_ping_at
-WHERE published_ping_at > coalesce(processed_ping_at, '-infinity');   -- republished by the next poll
+WHERE published_ping_at > coalesce(processed_ping_at, '-infinity') AND published_ping_at < now() - INTERVAL '2 minutes';
 ```
-If Redis rejects the append, `published_ping_at` isn't updated and the next poll (every 2 s) retries. If Redis accepted it but then lost it in a crash, the `run_id` check rewinds `published_ping_at` and the ping is published again; a duplicate hits the `check_results` unique key. A ping stored in Postgres always reaches the evaluator, which writes the history.
+`published_ping_at` only means that the leader handed the ping to its publisher. If the leader dies first, or Redis loses the entry, the ping stays unconfirmed and the rewind publishes it again. A duplicate hits the `check_results` unique key. When `failed_ping_at > processed_ping_at`, the failure is published first and the last ping after it, so a `/fail` followed by a success before the poll is not lost.
+
+`unjudged_at` is written by the scheduler before it publishes a run as UNKNOWN because of its own outage (PRODUCT_SPEC.md 6.5.1). It equals a deadline only until the next ping, edit or deadline, so nothing clears it.
+
+Resuming a paused monitor or changing its schedule sets `armed_at = now()` and both `published_ping_at` and `processed_ping_at` to `last_ping_at`, so a ping that came during the pause isn't published later.
 
 ---
 
@@ -1511,11 +1560,13 @@ If Redis rejects the append, `published_ping_at` isn't updated and the next poll
 | `regressions` | 1 year | housekeeping job |
 | `chaos_sessions`, `chaos_truth` | 30 days after the session expires | housekeeping job |
 | `system_events`, `accuracy_measurements` | 90 days | housekeeping job |
+| `deploys` | 180 days | housekeeping job |
+| `api_tokens`, also revoked ones | as long as the user | cascades from `users` |
 
 The housekeeping deletes run **inside Postgres** on TimescaleDB's built-in job scheduler, so no service needs delete rights for cleanup, and nothing can run twice in parallel:
 
 ```sql
-CREATE PROCEDURE ka_housekeeping(job_id integer, config jsonb)
+CREATE OR REPLACE PROCEDURE ka_housekeeping(job_id integer, config jsonb)
 LANGUAGE plpgsql AS $$
 BEGIN
   DELETE FROM users                 WHERE is_guest AND guest_expires_at < now();
@@ -1528,6 +1579,7 @@ BEGIN
   DELETE FROM chaos_sessions        WHERE expires_at < now() - INTERVAL '30 days';
   DELETE FROM system_events         WHERE at < now() - INTERVAL '90 days';
   DELETE FROM accuracy_measurements WHERE measured_at < now() - INTERVAL '90 days';
+  DELETE FROM deploys               WHERE deployed_at < now() - INTERVAL '180 days';
 END $$;
 
 SELECT add_job('ka_housekeeping', INTERVAL '10 minutes');

@@ -1,0 +1,75 @@
+.sample,
+.few,
+.times {
+  margin: 0;
+  padding: 14px 18px;
+  font-size: 14px;
+}
+
+.sample {
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+
+.few {
+  padding-block: 28px;
+  font-size: 16px;
+}
+
+.rows {
+  margin: 0;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 24px;
+  align-items: center;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.row dt {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  align-self: end;
+  font-weight: 500;
+}
+
+.row dd {
+  margin: 0;
+}
+
+/* The same size for good and bad results. */
+.n {
+  grid-area: 1 / 2 / span 2;
+  font-family: var(--display);
+  font-weight: var(--display-weight);
+  letter-spacing: var(--display-track);
+  font-size: 36px;
+  line-height: 1;
+  text-align: right;
+}
+
+.note {
+  grid-area: 2 / 1;
+  align-self: start;
+  padding-left: 20px;
+  color: var(--muted);
+  font-size: 14px;
+  text-wrap: pretty;
+}
+
+.limits {
+  margin-top: 20px;
+  max-width: 52ch;
+  font-size: 16px;
+  text-wrap: pretty;
+}
+
+@media (max-width: 640px) {
+  .n {
+    font-size: 30px;
+  }
+}

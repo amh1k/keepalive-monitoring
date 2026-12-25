@@ -36,17 +36,19 @@ type Sources = {
   intervalS: number;
   /** Nothing before this time (ms) is shown: its checks are not loaded. */
   since: number;
+  /** Nothing is looked up for an IP address, but the probe reports the empty step as 0 ms. */
+  noDns?: boolean;
 };
 
 /** Joins checks, the newest full results and closed rounds by scheduled time, oldest first. */
-export function buildRounds({ checks, latest, rows, regions, intervalS, since }: Sources): Round[] {
+export function buildRounds({ checks, latest, rows, regions, intervalS, since, noDns = false }: Sources): Round[] {
   const answers = new Map<number, Record<string, Answer>>();
   for (const a of [...checks, ...latest] as Answer[]) {
     const t = Date.parse(a.scheduledAt);
     if (t < since) continue;
     const round = answers.get(t) ?? {};
     // A full result has everything its check has, and it comes last.
-    round[a.region] = a;
+    round[a.region] = noDns ? { ...a, dnsMs: null } : a;
     answers.set(t, round);
   }
   const closed = new Map(rows.map((r) => [Date.parse(r.scheduledAt), r]));
@@ -95,7 +97,7 @@ export type Phase = (typeof PHASES)[number][0] | "rest";
 export const PHASE_ORDER: Phase[] = ["dns", "connect", "tls", "ttfb", "rest"];
 export type Segment = { phase: Phase; name: string; ms: number };
 
-/** The phases that happened. What is left of the total is transfer time only when the first byte arrived. */
+/** The phases that happened. What is left of the total is transfer time only when the first byte arrived: a TCP or TLS check has none. */
 export function segments(a: Answer, restName = "Transfer"): Segment[] {
   const out: Segment[] = [];
   for (const [phase, key, name] of PHASES) {
@@ -103,7 +105,7 @@ export function segments(a: Answer, restName = "Transfer"): Segment[] {
     if (ms != null) out.push({ phase, name, ms });
   }
   const used = sum(out);
-  if (a.totalMs != null && a.totalMs > used && (a.ok || a.ttfbMs != null)) out.push({ phase: "rest", name: restName, ms: a.totalMs - used });
+  if (a.totalMs != null && a.totalMs > used && a.ttfbMs != null) out.push({ phase: "rest", name: restName, ms: a.totalMs - used });
   return out;
 }
 

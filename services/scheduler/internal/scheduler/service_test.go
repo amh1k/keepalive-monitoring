@@ -98,11 +98,14 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
+// insertMonitor inserts an HTTP monitor on a host of this test's own. The leader loads every monitor in
+// the database, also those of other packages' tests running at the same time, and with a 1 s tick the
+// per-host cap (D31) lets one request per second through: on a shared host theirs can take it.
 func (f *fixture) insertMonitor(id string, intervalS int32) {
 	f.t.Helper()
 	if _, err := f.owner.Exec(context.Background(),
-		`INSERT INTO monitors (id, user_id, type, name, target, interval_s, timeout_ms) VALUES ($1, $2, 'HTTP', 'svc', 'https://example.com', $3, 2000)`,
-		id, f.userID, intervalS); err != nil {
+		`INSERT INTO monitors (id, user_id, type, name, target, interval_s, timeout_ms) VALUES ($1, $2, 'HTTP', 'svc', $4, $3, 2000)`,
+		id, f.userID, intervalS, "https://"+f.userID+".example.com"); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -320,15 +323,17 @@ func TestStopsWhenLeadershipEnds(t *testing.T) {
 	}
 }
 
-func TestOnlyLiveHTTPMonitorsAreLoaded(t *testing.T) {
+func TestOnlyLiveProbedMonitorsAreLoaded(t *testing.T) {
 	f := newFixture(t)
-	live, kw, paused, deleted, tcp := newUUID(), newUUID(), newUUID(), newUUID(), newUUID()
+	live, kw, paused, deleted, tcp, tls, cron := newUUID(), newUUID(), newUUID(), newUUID(), newUUID(), newUUID(), newUUID()
 	f.insertMonitor(live, 60)
 	f.insertMonitor(paused, 60)
 	f.insertMonitor(deleted, 60)
 	f.exec(`INSERT INTO monitors (id, user_id, type, name, target, keyword, keyword_mode, max_latency_ms, expect_status, quorum)
 	        VALUES ($1, $2, 'KEYWORD', 'kw', 'https://example.com', 'ok', 'NOT_CONTAINS', 800, '[[200, 204], [301, 302]]', 3)`, kw, f.userID)
-	f.exec(`INSERT INTO monitors (id, user_id, type, name, target) VALUES ($1, $2, 'TCP', 'tcp', 'example.com:443')`, tcp, f.userID)
+	f.exec(`INSERT INTO monitors (id, user_id, type, name, target) VALUES ($1, $2, 'TCP', 'tcp', 'example.com:5432')`, tcp, f.userID)
+	f.exec(`INSERT INTO monitors (id, user_id, type, name, target) VALUES ($1, $2, 'TLS', 'tls', 'example.com:993')`, tls, f.userID)
+	f.exec(`INSERT INTO monitors (id, user_id, type, name, regions) VALUES ($1, $2, 'HEARTBEAT', 'cron', '{}')`, cron, f.userID)
 	f.exec(`UPDATE monitors SET paused_at = now() WHERE id = $1`, paused)
 	f.exec(`UPDATE monitors SET deleted_at = now() WHERE id = $1`, deleted)
 
@@ -341,7 +346,7 @@ func TestOnlyLiveHTTPMonitorsAreLoaded(t *testing.T) {
 	for _, m := range ms {
 		got[m.ID] = m
 	}
-	for _, id := range []string{paused, deleted, tcp} {
+	for _, id := range []string{paused, deleted, cron} {
 		if _, ok := got[id]; ok {
 			t.Fatalf("loaded %s", id)
 		}
@@ -351,6 +356,17 @@ func TestOnlyLiveHTTPMonitorsAreLoaded(t *testing.T) {
 	}
 	if _, ok := got[live]; !ok {
 		t.Fatal("live HTTP monitor not loaded")
+	}
+	for id, want := range map[string][2]string{tcp: {"TCP", "example.com:5432"}, tls: {"TLS", "example.com:993"}} {
+		one, found, err := st.LoadMonitor(context.Background(), id)
+		if err != nil || !found {
+			t.Fatalf("%s monitor: %v %v", want[0], found, err)
+		}
+		for _, m := range []Monitor{got[id], one} {
+			if m.Type != want[0] || m.Target != want[1] {
+				t.Fatalf("%s monitor %+v", want[0], m)
+			}
+		}
 	}
 	m, found, err := st.LoadMonitor(context.Background(), kw)
 	if err != nil || !found {

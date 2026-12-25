@@ -3,12 +3,15 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../api/client";
 import {
+  DEMO_SERVICE,
   keys,
   useChecks,
+  useDeploys,
   useIncidents,
   useDeleteMonitor,
   useLatency,
   useMonitor,
+  useRegressions,
   usePauseMonitor,
   useResumeMonitor,
   useRounds,
@@ -17,7 +20,11 @@ import type { CheckPoint, MonitorDetail, MonitorSummary, VerdictName } from "../
 import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import app from "../components/app.module.css";
+import { CertificateLine } from "../components/CertificateLine";
 import parts from "../components/components.module.css";
+import { scheduleText } from "../components/cron";
+import { isPortType, PORT_TYPES } from "../components/hostPort";
+import { CRON_CHECK_MINUTES, HeartbeatPanel, Runs } from "../components/HeartbeatPanel";
 import { Loading, LoadError } from "../components/LoadState";
 import { PolicyPicker } from "../components/PolicyPicker";
 import { formatDuration, StatusCell } from "../components/StatusCell";
@@ -27,10 +34,12 @@ import { RoundAnswer } from "../components/RoundAnswer";
 import { checkMinutes, MAX_ROUNDS, scaleOf } from "../components/rounds";
 import { RoundsTable } from "../components/RoundsTable";
 import { RoundTimeline } from "../components/RoundTimeline";
+import { groupSlowdowns, SlowdownList } from "../components/Slowdowns";
 import { useFit, useRoundTimeline } from "../components/useRoundTimeline";
 import { VerdictAnnouncer } from "../components/VerdictAnnouncer";
 import { usePreviousVerdict, VERDICT, VerdictBadge } from "../components/VerdictBadge";
 import { utcWhen } from "../components/when";
+import { features } from "../features";
 import type { LiveUpdate } from "../gen/keepalive/v1/events_pb";
 import ex from "../landing/exhibit.module.css";
 import { cx, useMotion } from "../landing/motion";
@@ -42,10 +51,23 @@ import styles from "./MonitorPage.module.css";
 const TABLE_ROWS = 20;
 const IS: Record<VerdictName, string> = { UP: "is up", DEGRADED: "is degraded", DOWN: "is down", UNKNOWN: "" };
 
+/** Under the verdict, how long it has been so, or what it waits for. */
+function Since({ m }: { m: MonitorDetail }) {
+  const was = usePreviousVerdict(m.state?.verdict);
+  const cron = m.type === "HEARTBEAT";
+  if (m.pausedAt) return `since ${utcWhen(m.pausedAt)} UTC, ${cron ? "pings are not judged" : "no checks are sent"}`;
+  if (cron && (!m.state || m.state.verdict === "UNKNOWN")) return `Waiting for the ${m.heartbeat?.lastPingAt ? "next" : "first"} ping`;
+  if (!m.state) return "Waiting for the first round";
+  return (
+    <>
+      since {utcWhen(m.state.verdictSince)} UTC
+      {was && was !== "UNKNOWN" && <span>, was {VERDICT[was]} until then</span>}
+    </>
+  );
+}
+
 /** The name, and the one word that matters: the verdict, or "Paused" while nothing is checked. */
 function Header({ m, children }: { m: MonitorDetail; children: ReactNode }) {
-  const verdict = m.state?.verdict;
-  const was = usePreviousVerdict(verdict);
   return (
     <header className={styles.header}>
       <div className={styles.title}>
@@ -53,22 +75,22 @@ function Header({ m, children }: { m: MonitorDetail; children: ReactNode }) {
           <Link to="/app">Dashboard</Link> / {m.name}
         </span>
         <h1>{m.name}</h1>
-        <a href={m.target} className={styles.target} rel="noreferrer noopener" target="_blank">
-          {m.target}
-        </a>
+        {m.target !== null &&
+          (isPortType(m.type) ? (
+            <span className={styles.target}>{`${PORT_TYPES[m.type]}, ${m.target}`}</span>
+          ) : (
+            <a href={m.target} className={styles.target} rel="noreferrer noopener" target="_blank">
+              {m.target}
+            </a>
+          ))}
+        {m.type === "HEARTBEAT" && <span className={styles.target}>Cron job{m.heartbeat && `, ${scheduleText(m.heartbeat)}`}</span>}
+        {features.certificates && <CertificateLine m={m} />}
       </div>
       <div className={styles.verdict}>
-        {m.pausedAt ? <span className={styles.paused}>Paused</span> : <VerdictBadge verdict={verdict} />}
-        {m.pausedAt ? (
-          <span className={styles.since}>since {utcWhen(m.pausedAt)} UTC, no checks are sent</span>
-        ) : m.state ? (
-          <span className={styles.since}>
-            since {utcWhen(m.state.verdictSince)} UTC
-            {was && was !== "UNKNOWN" && <span>, was {VERDICT[was]} until then</span>}
-          </span>
-        ) : (
-          <span className={styles.since}>Waiting for the first round</span>
-        )}
+        {m.pausedAt ? <span className={styles.paused}>Paused</span> : <VerdictBadge verdict={m.state?.verdict} />}
+        <span className={styles.since}>
+          <Since m={m} />
+        </span>
       </div>
       {children}
     </header>
@@ -102,12 +124,27 @@ function loadState(q: { data: unknown; isError: boolean; refetch(): unknown }, w
   );
 }
 
+const YOUNG_MS = 10 * 60_000;
+/** Everything we check ourselves has a response time to compare with what is usual. */
+const measuresLatency = (m: MonitorDetail) => m.type !== "HEARTBEAT";
+
 /** The rounds of the last hour on one line, the one the marker is on in full, and the newest ones as a table. */
 function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; isMember: boolean }) {
   const [view, setView] = useState<"rounds" | "day">("rounds");
   const checks = useChecks(m.id, minutes);
   const rounds = useRounds(m.id, MAX_ROUNDS);
-  const latency = useLatency(m.id, 24, view === "day");
+  const services = m.services ?? [];
+  const often = !isMember && services.includes(DEMO_SERVICE) ? "demo" : "usual";
+  const pace = features.deploys && services.length > 0 && often;
+  const deploys = useDeploys(m.id, pace).data;
+  const shown = pace ? deploys : undefined;
+  const watched = features.detection && measuresLatency(m);
+  const regressions = useRegressions(m.id, watched && often).data;
+  const slowdowns = useMemo(() => (watched && regressions ? groupSlowdowns(regressions) : []), [watched, regressions]);
+  // The chart of a new monitor is empty for its first minutes: keep asking until there is something.
+  const young = Date.now() - Date.parse(m.createdAt) < YOUNG_MS;
+  const marked = (shown !== undefined && shown.length > 0) || slowdowns.length > 0;
+  const latency = useLatency(m.id, 24, view === "day", (marked || young) && often);
   const city = useCityName();
   const still = useMotion().paused;
   const line = useRef<HTMLDivElement>(null);
@@ -159,7 +196,7 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
           }
         >
           {view === "day" ? (
-            <LatencyChart latency={latency.data ?? []} />
+            <LatencyChart latency={latency.data ?? []} deploys={shown} slowdowns={slowdowns} checks={watched ? checks.data : undefined} young={young} />
           ) : t.view.length === 0 ? (
             <p className={parts.empty}>{empty}</p>
           ) : (
@@ -176,8 +213,11 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
               goTo={t.goTo}
               follow={t.follow}
               trackRef={trackRef}
+              deploys={shown}
+              intervalS={m.intervalS}
             />
           )}
+          {view === "rounds" && t.view[0] && <SlowdownList slowdowns={slowdowns.filter((d) => d.foundAt >= t.view[0]!.t)} />}
         </Panel>
       </div>
 
@@ -201,7 +241,7 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
             top={scaleOf(t.view).top}
           />
         </Panel>
-        {isMember && <PolicyPicker monitorId={m.id} monitorName={m.name} />}
+        {isMember && <PolicyPicker monitorId={m.id} monitorName={m.name} certificate={m.type !== "TCP"} latencyCities={measuresLatency(m) ? m.regions.length : 0} />}
       </div>
 
       <Panel
@@ -216,12 +256,25 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
   );
 }
 
+/** A cron job calls us: it has no cities, no request phases and no latency, only pings and runs. */
+function CronJob({ m, isMember }: { m: MonitorDetail; isMember: boolean }) {
+  return (
+    <>
+      <div className={cx(styles.top, isMember && styles.two)}>
+        {m.heartbeat && <HeartbeatPanel m={m} h={m.heartbeat} />}
+        {isMember && <PolicyPicker monitorId={m.id} monitorName={m.name} cron />}
+      </div>
+      <Runs m={m} />
+    </>
+  );
+}
+
 export function MonitorPage() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const monitor = useMonitor(id);
-  const minutes = checkMinutes(monitor.data?.intervalS);
+  const minutes = monitor.data?.type === "HEARTBEAT" ? CRON_CHECK_MINUTES : checkMinutes(monitor.data?.intervalS);
   const pause = usePauseMonitor(id);
   const resume = useResumeMonitor(id);
   const del = useDeleteMonitor(id);
@@ -307,7 +360,11 @@ export function MonitorPage() {
         </p>
       ))}
 
-      <Rounds key={`rounds-${m.id}`} m={m} minutes={minutes} isMember={isMember} />
+      {m.type === "HEARTBEAT" ? (
+        <CronJob key={`runs-${m.id}`} m={m} isMember={isMember} />
+      ) : (
+        <Rounds key={`rounds-${m.id}`} m={m} minutes={minutes} isMember={isMember} />
+      )}
     </article>
   );
 }

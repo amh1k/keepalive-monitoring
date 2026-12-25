@@ -81,6 +81,22 @@ func TestEvaluatorMetricsAreNilSafe(t *testing.T) {
 	m.Committed(time.Now(), 1, []Applied{{Round: &Round{}}})
 	m.PublishFailed("ka:live")
 	m.DeadLettered()
+	m.AccuracyMeasured(kindDetection, 1)
+	m.AccuracyExcluded(1)
+}
+
+func TestAccuracyMetrics(t *testing.T) {
+	met, collect := newTestMetrics(t)
+	met.AccuracyMeasured(kindDetection, 2)
+	met.AccuracyMeasured(kindRecovery, 0)
+	met.AccuracyExcluded(3)
+	rm := collect()
+	if n := counter(t, rm, "accuracy_measurements_total", attribute.String("kind", kindDetection)); n != 2 {
+		t.Fatalf("accuracy_measurements_total DETECTION = %d", n)
+	}
+	if n := counter(t, rm, "accuracy_excluded_total"); n != 3 {
+		t.Fatalf("accuracy_excluded_total = %d", n)
+	}
 }
 
 // ackStream accepts Ack and Trim and nothing else.

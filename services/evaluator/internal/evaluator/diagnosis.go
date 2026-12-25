@@ -94,6 +94,63 @@ func RecoveredSummary(openedAt, resolvedAt time.Time, errorClass string) string 
 	return truncate(s, maxSummary)
 }
 
+// heartbeatMissed is the error class of a missed run (stream.proto). The other one a cron job has is
+// HEARTBEAT_FAILED.
+const heartbeatMissed = "HEARTBEAT_MISSED"
+
+func clock(t time.Time) string { return t.UTC().Format("15:04 UTC") }
+
+// DiagnoseHeartbeat is Diagnose for a cron job. at is the round's time: the deadline that passed, or
+// when the job reported the failure.
+func DiagnoseHeartbeat(errorClass string, at time.Time) string {
+	if errorClass == heartbeatMissed {
+		return "No ping by " + clock(at) + ". The job may not have run, or it stopped before the ping."
+	}
+	return "The job reported a failure at " + clock(at) + "."
+}
+
+// DiagnoseUnjudged is DiagnoseHeartbeat for a missed run that couldn't be judged at its deadline.
+func DiagnoseUnjudged(deadline time.Time) string {
+	return "No ping by " + clock(deadline) + ". We couldn't receive pings around that time, so one may have been lost. None has come since."
+}
+
+// RecoveredHeartbeat is RecoveredSummary for a cron job. errorClass is the incident's: what opened
+// it, and so what the DOWN message said. since is its first failure, the deadline of a missed run.
+func RecoveredHeartbeat(errorClass string, since, pingAt time.Time) string {
+	if errorClass == heartbeatMissed {
+		return "Pinged again at " + clock(pingAt) + ", after " + outageLength(since, pingAt) + "."
+	}
+	return "The job succeeded at " + clock(pingAt) + "."
+}
+
+// outageLength says how long from until to lasted: "36 minutes", "1 hour 40 minutes", "3 days". It
+// counts between the minutes that clock shows, so that it agrees with the times in the messages.
+func outageLength(from, to time.Time) string {
+	count := func(n int64, unit string) string {
+		if n == 1 {
+			return "1 " + unit
+		}
+		return fmt.Sprintf("%d %ss", n, unit)
+	}
+	pair := func(n int64, unit string, rest int64, small string) string {
+		if rest == 0 {
+			return count(n, unit)
+		}
+		return count(n, unit) + " " + count(rest, small)
+	}
+	m := int64(to.Truncate(time.Minute).Sub(from.Truncate(time.Minute)) / time.Minute)
+	switch {
+	case m < 1:
+		return "less than a minute"
+	case m < 60:
+		return count(m, "minute")
+	case m < 24*60:
+		return pair(m/60, "hour", m%60, "minute")
+	}
+	h := (m + 30) / 60
+	return pair(h/24, "day", h%24, "hour")
+}
+
 func humanDuration(d time.Duration) string {
 	sec := int64(max(d, 0).Round(time.Second) / time.Second)
 	switch {

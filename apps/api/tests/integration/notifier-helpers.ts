@@ -70,18 +70,20 @@ export async function makeChannel(
 export async function addRow(
   w: World,
   channelId: string,
-  opts: { event?: "DOWN" | "RECOVERED" | "TEST"; payload?: object; attempts?: number; status?: string; dueIn?: string; key?: string } = {},
+  opts: { event?: OutboxRow["eventType"]; payload?: object; attempts?: number; status?: string; dueIn?: string; key?: string } = {},
 ): Promise<{ id: string; key: string }> {
   const event = opts.event ?? "DOWN";
-  const key = opts.key ?? (event === "TEST" ? `test:${randomUUID()}` : `inc:${w.incidentId}:${event}:0:${channelId}`);
+  const alert = event === "DOWN" || event === "RECOVERED";
+  const key = opts.key ?? (!alert ? `${event === "TEST" ? "test" : "cert"}:${randomUUID()}` : `inc:${w.incidentId}:${event}:0:${channelId}`);
   const payload = opts.payload ??
     (event === "TEST"
       ? { v: 1, event: "TEST", kind: "test", channelName: "ch" }
+      : event === "CERT_EXPIRY" ? fixture("notice_payload_cert.json")
       : { ...fixture(`alert_payload_${event === "DOWN" ? "down" : "recovered"}.json`), incidentId: w.incidentId });
   const r = await ownerDb().query(
     `INSERT INTO outbox (idempotency_key, user_id, channel_id, incident_id, event_type, payload, attempts, status, next_attempt_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + $9::interval) RETURNING id`,
-    [key, w.userId, channelId, event === "TEST" ? null : w.incidentId, event, JSON.stringify(payload),
+    [key, w.userId, channelId, alert ? w.incidentId : null, event, JSON.stringify(payload),
       opts.attempts ?? 0, opts.status ?? "PENDING", opts.dueIn ?? "-1 second"],
   );
   return { id: r.rows[0].id, key };

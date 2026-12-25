@@ -287,12 +287,13 @@ func (x *RegionStatus) GetMs() int32 {
 	return 0
 }
 
-// A stored result with the flags the evaluator adds (check_results.late, is_anomaly).
+// A stored result with the flags the evaluator adds (check_results.late, is_anomaly, is_cold_start).
 type LiveResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Result        *CheckResult           `protobuf:"bytes,1,opt,name=result,proto3" json:"result,omitempty"`
 	Late          bool                   `protobuf:"varint,2,opt,name=late,proto3" json:"late,omitempty"`
 	IsAnomaly     bool                   `protobuf:"varint,3,opt,name=is_anomaly,json=isAnomaly,proto3" json:"is_anomaly,omitempty"`
+	IsColdStart   bool                   `protobuf:"varint,4,opt,name=is_cold_start,json=isColdStart,proto3" json:"is_cold_start,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -344,6 +345,13 @@ func (x *LiveResult) GetLate() bool {
 func (x *LiveResult) GetIsAnomaly() bool {
 	if x != nil {
 		return x.IsAnomaly
+	}
+	return false
+}
+
+func (x *LiveResult) GetIsColdStart() bool {
+	if x != nil {
+		return x.IsColdStart
 	}
 	return false
 }
@@ -535,13 +543,14 @@ const file_keepalive_v1_events_proto_rawDesc = "" +
 	"\fRegionStatus\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x13\n" +
 	"\x02ms\x18\x02 \x01(\x05H\x00R\x02ms\x88\x01\x01B\x05\n" +
-	"\x03_ms\"r\n" +
+	"\x03_ms\"\x96\x01\n" +
 	"\n" +
 	"LiveResult\x121\n" +
 	"\x06result\x18\x01 \x01(\v2\x19.keepalive.v1.CheckResultR\x06result\x12\x12\n" +
 	"\x04late\x18\x02 \x01(\bR\x04late\x12\x1d\n" +
 	"\n" +
-	"is_anomaly\x18\x03 \x01(\bR\tisAnomaly\"\x88\x02\n" +
+	"is_anomaly\x18\x03 \x01(\bR\tisAnomaly\x12\"\n" +
+	"\ris_cold_start\x18\x04 \x01(\bR\visColdStart\"\x88\x02\n" +
 	"\fMonitorEvent\x12\x1d\n" +
 	"\n" +
 	"monitor_id\x18\x01 \x01(\tR\tmonitorId\x12-\n" +

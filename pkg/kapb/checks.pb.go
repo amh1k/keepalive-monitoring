@@ -227,7 +227,7 @@ type CheckSpec struct {
 	TimeoutMs           int32                  `protobuf:"varint,9,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`                                                     // 1000-30000
 	FollowRedirects     bool                   `protobuf:"varint,10,opt,name=follow_redirects,json=followRedirects,proto3" json:"follow_redirects,omitempty"`                                  // HTTP: follow up to 3 redirects, each hop re-checked against the SSRF rules
 	MaxLatencyMs        int32                  `protobuf:"varint,11,opt,name=max_latency_ms,json=maxLatencyMs,proto3" json:"max_latency_ms,omitempty"`                                         // HTTP: fail with LATENCY_EXCEEDED above this total time; 0 = no limit
-	TlsWarnDays         int32                  `protobuf:"varint,12,opt,name=tls_warn_days,json=tlsWarnDays,proto3" json:"tls_warn_days,omitempty"`                                            // TLS: fail with TLS_EXPIRING_SOON when the certificate expires within this many days
+	TlsWarnDays         int32                  `protobuf:"varint,12,opt,name=tls_warn_days,json=tlsWarnDays,proto3" json:"tls_warn_days,omitempty"`                                            // unused: the evaluator decides warnings (D80)
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -401,22 +401,27 @@ func (x *StatusRange) GetTo() int32 {
 // The outcome of one check. Written by the probe, or by the scheduler for heartbeat entries and
 // unavailable probes (see ResultEntry.Source).
 type CheckResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RoundId       string                 `protobuf:"bytes,1,opt,name=round_id,json=roundId,proto3" json:"round_id,omitempty"`
-	MonitorId     string                 `protobuf:"bytes,2,opt,name=monitor_id,json=monitorId,proto3" json:"monitor_id,omitempty"`
-	Region        string                 `protobuf:"bytes,3,opt,name=region,proto3" json:"region,omitempty"`                                 // "fra", ... or "hb" for heartbeat entries
-	ProbeId       string                 `protobuf:"bytes,4,opt,name=probe_id,json=probeId,proto3" json:"probe_id,omitempty"`                // "aws:eu-central-1", or "api" / "scheduler" for entries the scheduler writes
-	StartedAtMs   int64                  `protobuf:"varint,5,opt,name=started_at_ms,json=startedAtMs,proto3" json:"started_at_ms,omitempty"` // when the probe started this check (excludes the probe's own cold start)
-	Ok            bool                   `protobuf:"varint,6,opt,name=ok,proto3" json:"ok,omitempty"`
-	StatusCode    int32                  `protobuf:"varint,7,opt,name=status_code,json=statusCode,proto3" json:"status_code,omitempty"`   // HTTP status; 0 = no response
-	ErrorClass    string                 `protobuf:"bytes,8,opt,name=error_class,json=errorClass,proto3" json:"error_class,omitempty"`    // docs/PRODUCT_SPEC.md 4.3; empty when ok
-	ErrorDetail   string                 `protobuf:"bytes,9,opt,name=error_detail,json=errorDetail,proto3" json:"error_detail,omitempty"` // at most 512 bytes (e.g. the start of an error body)
-	Timings       *Timings               `protobuf:"bytes,10,opt,name=timings,proto3" json:"timings,omitempty"`
-	ResolvedIp    string                 `protobuf:"bytes,11,opt,name=resolved_ip,json=resolvedIp,proto3" json:"resolved_ip,omitempty"` // the IP that was connected to; empty if DNS failed
-	ProbeVersion  string                 `protobuf:"bytes,12,opt,name=probe_version,json=probeVersion,proto3" json:"probe_version,omitempty"`
-	ScheduledAtMs int64                  `protobuf:"varint,13,opt,name=scheduled_at_ms,json=scheduledAtMs,proto3" json:"scheduled_at_ms,omitempty"`         // copied from CheckRequest: with monitor_id, the round's key
-	TlsNotAfterMs *int64                 `protobuf:"varint,14,opt,name=tls_not_after_ms,json=tlsNotAfterMs,proto3,oneof" json:"tls_not_after_ms,omitempty"` // the certificate's expiry, when a TLS handshake completed
-	TlsIssuer     string                 `protobuf:"bytes,15,opt,name=tls_issuer,json=tlsIssuer,proto3" json:"tls_issuer,omitempty"`                        // the certificate issuer's common name, when a TLS handshake completed
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	RoundId        string                 `protobuf:"bytes,1,opt,name=round_id,json=roundId,proto3" json:"round_id,omitempty"`
+	MonitorId      string                 `protobuf:"bytes,2,opt,name=monitor_id,json=monitorId,proto3" json:"monitor_id,omitempty"`
+	Region         string                 `protobuf:"bytes,3,opt,name=region,proto3" json:"region,omitempty"`                                 // "fra", ... or "hb" for heartbeat entries
+	ProbeId        string                 `protobuf:"bytes,4,opt,name=probe_id,json=probeId,proto3" json:"probe_id,omitempty"`                // "aws:eu-central-1", or "api" / "scheduler" for entries the scheduler writes
+	StartedAtMs    int64                  `protobuf:"varint,5,opt,name=started_at_ms,json=startedAtMs,proto3" json:"started_at_ms,omitempty"` // when the probe started this check (excludes the probe's own cold start)
+	Ok             bool                   `protobuf:"varint,6,opt,name=ok,proto3" json:"ok,omitempty"`
+	StatusCode     int32                  `protobuf:"varint,7,opt,name=status_code,json=statusCode,proto3" json:"status_code,omitempty"`   // HTTP status; 0 = no response
+	ErrorClass     string                 `protobuf:"bytes,8,opt,name=error_class,json=errorClass,proto3" json:"error_class,omitempty"`    // docs/PRODUCT_SPEC.md 4.3; empty when ok
+	ErrorDetail    string                 `protobuf:"bytes,9,opt,name=error_detail,json=errorDetail,proto3" json:"error_detail,omitempty"` // at most 512 bytes (e.g. the start of an error body)
+	Timings        *Timings               `protobuf:"bytes,10,opt,name=timings,proto3" json:"timings,omitempty"`
+	ResolvedIp     string                 `protobuf:"bytes,11,opt,name=resolved_ip,json=resolvedIp,proto3" json:"resolved_ip,omitempty"` // the IP that was connected to; empty if DNS failed
+	ProbeVersion   string                 `protobuf:"bytes,12,opt,name=probe_version,json=probeVersion,proto3" json:"probe_version,omitempty"`
+	ScheduledAtMs  int64                  `protobuf:"varint,13,opt,name=scheduled_at_ms,json=scheduledAtMs,proto3" json:"scheduled_at_ms,omitempty"`            // copied from CheckRequest: with monitor_id, the round's key
+	TlsNotAfterMs  *int64                 `protobuf:"varint,14,opt,name=tls_not_after_ms,json=tlsNotAfterMs,proto3,oneof" json:"tls_not_after_ms,omitempty"`    // the certificate's expiry, when a TLS handshake completed; a TLS check also sets the three fields when verification fails
+	TlsIssuer      string                 `protobuf:"bytes,15,opt,name=tls_issuer,json=tlsIssuer,proto3" json:"tls_issuer,omitempty"`                           // the certificate issuer's common name, when a TLS handshake completed
+	TlsNotBeforeMs *int64                 `protobuf:"varint,16,opt,name=tls_not_before_ms,json=tlsNotBeforeMs,proto3,oneof" json:"tls_not_before_ms,omitempty"` // when the certificate became valid, when a TLS handshake completed
+	// HTTP checks: the host that showed the certificate, after any redirects. A lower case ASCII name or
+	// an IP address, as host:port ([address]:port for IPv6) when the port isn't 443. Empty = unknown (an
+	// older probe). The name can come from a server's redirect: consumers validate it before they show it.
+	TlsHost       string `protobuf:"bytes,17,opt,name=tls_host,json=tlsHost,proto3" json:"tls_host,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -552,6 +557,20 @@ func (x *CheckResult) GetTlsNotAfterMs() int64 {
 func (x *CheckResult) GetTlsIssuer() string {
 	if x != nil {
 		return x.TlsIssuer
+	}
+	return ""
+}
+
+func (x *CheckResult) GetTlsNotBeforeMs() int64 {
+	if x != nil && x.TlsNotBeforeMs != nil {
+		return *x.TlsNotBeforeMs
+	}
+	return 0
+}
+
+func (x *CheckResult) GetTlsHost() string {
+	if x != nil {
+		return x.TlsHost
 	}
 	return ""
 }
@@ -826,7 +845,7 @@ const file_keepalive_v1_checks_proto_rawDesc = "" +
 	"\bTYPE_TLS\x10\x03\"1\n" +
 	"\vStatusRange\x12\x12\n" +
 	"\x04from\x18\x01 \x01(\x05R\x04from\x12\x0e\n" +
-	"\x02to\x18\x02 \x01(\x05R\x02to\"\x94\x04\n" +
+	"\x02to\x18\x02 \x01(\x05R\x02to\"\xf5\x04\n" +
 	"\vCheckResult\x12\x19\n" +
 	"\bround_id\x18\x01 \x01(\tR\aroundId\x12\x1d\n" +
 	"\n" +
@@ -848,8 +867,11 @@ const file_keepalive_v1_checks_proto_rawDesc = "" +
 	"\x0fscheduled_at_ms\x18\r \x01(\x03R\rscheduledAtMs\x12,\n" +
 	"\x10tls_not_after_ms\x18\x0e \x01(\x03H\x00R\rtlsNotAfterMs\x88\x01\x01\x12\x1d\n" +
 	"\n" +
-	"tls_issuer\x18\x0f \x01(\tR\ttlsIssuerB\x13\n" +
-	"\x11_tls_not_after_ms\"\xe1\x01\n" +
+	"tls_issuer\x18\x0f \x01(\tR\ttlsIssuer\x12.\n" +
+	"\x11tls_not_before_ms\x18\x10 \x01(\x03H\x01R\x0etlsNotBeforeMs\x88\x01\x01\x12\x19\n" +
+	"\btls_host\x18\x11 \x01(\tR\atlsHostB\x13\n" +
+	"\x11_tls_not_after_msB\x14\n" +
+	"\x12_tls_not_before_ms\"\xe1\x01\n" +
 	"\aTimings\x12\x1a\n" +
 	"\x06dns_ms\x18\x01 \x01(\x05H\x00R\x05dnsMs\x88\x01\x01\x12\"\n" +
 	"\n" +

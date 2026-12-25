@@ -4,7 +4,11 @@ import { requireUser } from "../auth/middleware.js";
 import { getPolicies, putPolicies } from "../channels/service.js";
 import { putPoliciesSchema } from "../channels/schemas.js";
 import { HttpError } from "../lib/errors.js";
-import { checksQuery, createMonitorSchema, historyQuery, idParam, latencyQuery, roundsQuery, updateMonitorSchema } from "./schemas.js";
+import { rotatePingToken } from "./heartbeats.js";
+import {
+  checksQuery, historyQuery, idParam, latencyQuery, parseCreateMonitor, roundsQuery, updateHeartbeatSchema, updateMonitorSchema,
+  updateTcpSchema, updateTlsSchema,
+} from "./schemas.js";
 import * as svc from "./service.js";
 
 export function monitorsRouter(deps: Deps): Router {
@@ -20,7 +24,11 @@ export function monitorsRouter(deps: Deps): Router {
     res.json({ monitors: await svc.listMonitors(deps, req.user!.id) });
   });
   r.post("/", async (req, res) => {
-    const input = createMonitorSchema.parse(req.body ?? {});
+    const input = parseCreateMonitor(req.body ?? {});
+    if (input.type === "HEARTBEAT") {
+      res.status(201).json(await svc.createHeartbeat(deps, req.user!, input));
+      return;
+    }
     res.status(201).json({ monitor: await svc.createMonitor(deps, req.user!, input) });
   });
   // Before "/:id", which would take "history" for an id.
@@ -33,7 +41,14 @@ export function monitorsRouter(deps: Deps): Router {
   });
   r.patch("/:id", async (req, res) => {
     const monitorId = id(req.params);
-    const patch = updateMonitorSchema.parse(req.body ?? {});
+    const type = await svc.monitorType(deps, req.user!.id, monitorId);
+    if (type === "HEARTBEAT") {
+      const patch = updateHeartbeatSchema.parse(req.body ?? {});
+      res.json({ monitor: await svc.updateHeartbeat(deps, req.user!.id, monitorId, patch) });
+      return;
+    }
+    const schema = type === "TCP" ? updateTcpSchema : type === "TLS" ? updateTlsSchema : updateMonitorSchema;
+    const patch = schema.parse(req.body ?? {});
     res.json({ monitor: await svc.updateMonitor(deps, req.user!, monitorId, patch) });
   });
   r.post("/:id/pause", async (req, res) => {
@@ -41,6 +56,9 @@ export function monitorsRouter(deps: Deps): Router {
   });
   r.post("/:id/resume", async (req, res) => {
     res.json({ monitor: await svc.setPaused(deps, req.user!.id, id(req.params), false) });
+  });
+  r.post("/:id/ping-url", async (req, res) => {
+    res.json(await rotatePingToken(deps, req.user!.id, id(req.params)));
   });
   r.delete("/:id", async (req, res) => {
     await svc.deleteMonitor(deps, req.user!.id, id(req.params));
@@ -55,6 +73,12 @@ export function monitorsRouter(deps: Deps): Router {
     const monitorId = id(req.params);
     const { hours } = latencyQuery.parse(req.query);
     res.json({ latency: await svc.latency(deps, req.user!.id, monitorId, hours) });
+  });
+  // The slowdowns belong on the latency chart, so it is the same range.
+  r.get("/:id/regressions", async (req, res) => {
+    const monitorId = id(req.params);
+    const { hours } = latencyQuery.parse(req.query);
+    res.json({ regressions: await svc.regressions(deps, req.user!.id, monitorId, hours) });
   });
   r.get("/:id/checks", async (req, res) => {
     const monitorId = id(req.params);

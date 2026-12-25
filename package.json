@@ -29,5 +29,13 @@
     "pg": "^8.23.1",
     "vitest": "^4.1.12",
     "yaml": "^2.9.1"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "^3.22.1"
+    },
+    "prisma": {
+      "mysql2": "^3.26.1"
+    }
   }
 }

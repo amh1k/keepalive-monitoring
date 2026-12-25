@@ -17,6 +17,11 @@ type Metrics struct {
 	toVerdict     metric.Float64Histogram
 	publishErrors metric.Int64Counter
 	deadLetters   metric.Int64Counter
+	measured      metric.Int64Counter
+	excluded      metric.Int64Counter
+	candidates    metric.Int64Counter
+	confirmed     metric.Int64Counter
+	models        metric.Int64Gauge
 }
 
 // NewMetrics creates the evaluator's instruments on m.
@@ -42,6 +47,26 @@ func NewMetrics(m metric.Meter) (*Metrics, error) {
 	}
 	if out.deadLetters, err = m.Int64Counter("dead_letter_total",
 		metric.WithDescription("stream entries moved to the dead letter stream")); err != nil {
+		return nil, err
+	}
+	if out.measured, err = m.Int64Counter("accuracy_measurements_total",
+		metric.WithDescription("accuracy measurements stored, by kind")); err != nil {
+		return nil, err
+	}
+	if out.excluded, err = m.Int64Counter("accuracy_excluded_total",
+		metric.WithDescription("demo outages that could not be judged")); err != nil {
+		return nil, err
+	}
+	if out.candidates, err = m.Int64Counter("detection_candidates_total",
+		metric.WithDescription("lasting slowdowns seen by one city, before other days and cities were compared")); err != nil {
+		return nil, err
+	}
+	if out.confirmed, err = m.Int64Counter("detection_confirmed_total",
+		metric.WithDescription("confirmed slowdowns, one per city")); err != nil {
+		return nil, err
+	}
+	if out.models, err = m.Int64Gauge("detection_models",
+		metric.WithDescription("latency models in memory, one per monitor and city; 0 when not leading")); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -83,4 +108,43 @@ func (m *Metrics) DeadLettered() {
 		return
 	}
 	m.deadLetters.Add(context.Background(), 1)
+}
+
+// AccuracyMeasured records accuracy_measurements_total{kind}: n new rows.
+func (m *Metrics) AccuracyMeasured(kind string, n int64) {
+	if m == nil || n <= 0 {
+		return
+	}
+	m.measured.Add(context.Background(), n, metric.WithAttributes(attribute.String("kind", kind)))
+}
+
+// AccuracyExcluded records accuracy_excluded_total.
+func (m *Metrics) AccuracyExcluded(n int) {
+	if m == nil || n <= 0 {
+		return
+	}
+	m.excluded.Add(context.Background(), int64(n))
+}
+
+// Detected records a committed batch's detection_candidates_total{region} and
+// detection_confirmed_total. d is nil when detection is off.
+func (m *Metrics) Detected(d *detection) {
+	if m == nil || d == nil {
+		return
+	}
+	ctx := context.Background()
+	for _, c := range d.found {
+		m.candidates.Add(ctx, 1, metric.WithAttributes(attribute.String("region", c.Region)))
+	}
+	if len(d.confirmed) > 0 {
+		m.confirmed.Add(ctx, int64(len(d.confirmed)))
+	}
+}
+
+// DetectionModels records detection_models.
+func (m *Metrics) DetectionModels(n int) {
+	if m == nil {
+		return
+	}
+	m.models.Record(context.Background(), int64(n))
 }

@@ -1,18 +1,20 @@
 // A guest signing into an existing account (docs/superpowers/specs/2026-12-21-guest-to-account-design.md):
 // the guest's own monitors move into the account with their history, then the guest goes. When they don't
-// all fit under MEMBER_LIMIT, the choice waits in Redis (ka:merge:<memberId>, 24 h) and the guest is kept
-// (its expiry pushed to 24 h) until the member picks, or until it expires like any guest.
+// all fit under MEMBER_LIMIT, or its cron jobs under MEMBER_HEARTBEAT_LIMIT, the choice waits in Redis
+// (ka:merge:<memberId>, 24 h) and the guest is kept (its expiry pushed to 24 h) until the member picks, or
+// until it expires like any guest.
 import type { Deps } from "../app.js";
 import { endDemo } from "../demo/service.js";
 import { MonitorEvent_Op } from "../gen/keepalive/v1/events_pb.js";
 import { HttpError } from "../lib/errors.js";
 import { mergeKey } from "../lib/rediskeys.js";
 import { publishMonitorEvent } from "../monitors/events.js";
-import { MEMBER_LIMIT } from "../monitors/service.js";
+import { MEMBER_HEARTBEAT_LIMIT, MEMBER_LIMIT } from "../monitors/service.js";
 
 export const MERGE_TTL_S = 24 * 3600;
 
-export type PendingMerge = { room: number; monitors: { id: string; name: string; type: string; target: string | null }[] };
+/** `cronRoom`: how many of the `room` monitors may be cron jobs. */
+export type PendingMerge = { room: number; cronRoom: number; monitors: { id: string; name: string; type: string; target: string | null }[] };
 
 async function guestMonitors(deps: Deps, guestId: string) {
   return deps.prisma.$queryRaw<{ id: string; name: string; type: string; target: string | null }[]>`
@@ -20,24 +22,33 @@ async function guestMonitors(deps: Deps, guestId: string) {
     WHERE user_id = ${guestId}::uuid AND NOT is_demo AND deleted_at IS NULL ORDER BY created_at, id`;
 }
 
-async function memberCount(db: Pick<Deps["prisma"], "$queryRaw">, memberId: string): Promise<number> {
-  const [r] = await db.$queryRaw<{ n: number }[]>`
-    SELECT count(*)::int AS n FROM monitors WHERE user_id = ${memberId}::uuid AND NOT is_demo AND deleted_at IS NULL`;
-  return r!.n;
+type Room = { room: number; cronRoom: number };
+
+async function memberRoom(db: Pick<Deps["prisma"], "$queryRaw">, memberId: string): Promise<Room> {
+  const [r] = await db.$queryRaw<{ n: number; crons: number }[]>`
+    SELECT count(*)::int AS n, count(*) FILTER (WHERE type = 'HEARTBEAT')::int AS crons
+    FROM monitors WHERE user_id = ${memberId}::uuid AND NOT is_demo AND deleted_at IS NULL`;
+  const room = Math.max(MEMBER_LIMIT - r!.n, 0);
+  return { room, cronRoom: Math.min(room, Math.max(MEMBER_HEARTBEAT_LIMIT - r!.crons, 0)) };
 }
+
+const cronsIn = (monitors: { type: string }[]) => monitors.filter((m) => m.type === "HEARTBEAT").length;
 
 const isGuest = async (deps: Deps, id: string) =>
   (await deps.prisma.$queryRaw<{ x: number }[]>`SELECT 1 AS x FROM users WHERE id = ${id}::uuid AND is_guest`).length > 0;
 
-/** Moves `keep` (in one transaction, under the member's row lock and limit), then deletes the guest. */
-async function moveAndDiscard(deps: Deps, guestId: string, memberId: string, keep: string[]): Promise<void> {
+/** Moves `keep` (in one transaction, under the member's row lock and limits), then deletes the guest. */
+async function moveAndDiscard(deps: Deps, guestId: string, memberId: string, keep: { id: string; type: string }[]): Promise<void> {
   await deps.prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT 1 FROM users WHERE id = ${memberId}::uuid FOR UPDATE`;
-    const room = MEMBER_LIMIT - (await memberCount(tx, memberId));
+    const { room, cronRoom } = await memberRoom(tx, memberId);
     if (keep.length > room) {
-      throw new HttpError(409, "MERGE_TOO_MANY", `Your account has room for ${Math.max(room, 0)} more monitors`);
+      throw new HttpError(409, "MERGE_TOO_MANY", `Your account has room for ${room} more monitors`);
     }
-    if (keep.length) await tx.$queryRaw`SELECT move_guest_monitors(${guestId}::uuid, ${memberId}::uuid, ${keep}::uuid[])`;
+    if (cronsIn(keep) > cronRoom) {
+      throw new HttpError(409, "MERGE_TOO_MANY", `Your account has room for ${cronRoom} more cron job monitors`);
+    }
+    if (keep.length) await tx.$queryRaw`SELECT move_guest_monitors(${guestId}::uuid, ${memberId}::uuid, ${keep.map((m) => m.id)}::uuid[])`;
   });
   await discardGuest(deps, guestId);
 }
@@ -62,10 +73,10 @@ async function discardGuest(deps: Deps, guestId: string): Promise<void> {
 export async function adoptGuest(deps: Deps, guestId: string, memberId: string): Promise<"moved" | "pending" | "none"> {
   if (guestId === memberId || !(await isGuest(deps, guestId))) return "none";
   const mons = await guestMonitors(deps, guestId);
-  const room = MEMBER_LIMIT - (await memberCount(deps.prisma, memberId));
-  if (mons.length <= room) {
+  const { room, cronRoom } = await memberRoom(deps.prisma, memberId);
+  if (mons.length <= room && cronsIn(mons) <= cronRoom) {
     try {
-      await moveAndDiscard(deps, guestId, memberId, mons.map((m) => m.id));
+      await moveAndDiscard(deps, guestId, memberId, mons);
       return "moved";
     } catch (e) {
       if (!(e instanceof HttpError && e.code === "MERGE_TOO_MANY")) throw e;
@@ -98,7 +109,7 @@ export async function pendingMerge(deps: Deps, memberId: string): Promise<Pendin
     return null;
   }
   const monitors = await guestMonitors(deps, guestId);
-  return { room: Math.max(MEMBER_LIMIT - (await memberCount(deps.prisma, memberId)), 0), monitors };
+  return { ...(await memberRoom(deps.prisma, memberId)), monitors };
 }
 
 /** The member's choice: `keep` move, the guest's other monitors are deleted with it. */
@@ -107,12 +118,12 @@ export async function applyMerge(deps: Deps, memberId: string, keep: string[]): 
   if (!guestId || !(await isGuest(deps, guestId))) {
     throw new HttpError(409, "NO_PENDING_MERGE", "There are no guest monitors waiting for a choice");
   }
-  const mine = new Set((await guestMonitors(deps, guestId)).map((m) => m.id));
+  const mine = new Map((await guestMonitors(deps, guestId)).map((m) => [m.id, m]));
   const unknown = keep.map((id, i) => [id, i] as const).filter(([id]) => !mine.has(id));
   if (unknown.length) {
     throw new HttpError(400, "VALIDATION_FAILED", "Unknown monitor",
       unknown.map(([, i]) => ({ path: ["keep", i], message: "Not one of the guest's monitors" })));
   }
-  await moveAndDiscard(deps, guestId, memberId, [...new Set(keep)]);
+  await moveAndDiscard(deps, guestId, memberId, [...new Set(keep)].map((id) => mine.get(id)!));
   await deps.redis.del(mergeKey(memberId)).catch(() => undefined);
 }

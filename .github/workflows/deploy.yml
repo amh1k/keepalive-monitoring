@@ -140,7 +140,7 @@ jobs:
           TF_VAR_probe_secrets=$(jq -cn --arg fra "$FRA" --arg iad "$IAD" --arg sin "$SIN" \
             '{fra: $fra, iad: $iad, sin: $sin}')
           export TF_VAR_probe_secrets
-          export TF_VAR_bot_url="https://v2.${KA_DOMAIN}/bot"
+          export TF_VAR_bot_url="https://${KA_DOMAIN}/bot"
           export TF_VAR_probe_zip="$GITHUB_WORKSPACE/dist/probe.zip"
           tofu apply -input=false -auto-approve
       - name: Print ka_probes
@@ -181,7 +181,7 @@ jobs:
             "/opt/keepalive/releases/$SHA/infra/bootstrap/deploy.sh /opt/keepalive/releases/$SHA sha-${SHA:0:12}"
       - name: Smoke test
         run: |
-          curl -fsS --retry 10 --retry-delay 3 "https://api-v2.${KA_DOMAIN}/healthz"
+          curl -fsS --retry 10 --retry-delay 3 "https://api.${KA_DOMAIN}/healthz"
           # The demo target through Cloudflare and Caddy, and its expired-TLS port (M4 D57; -k on purpose).
           curl -fsS --retry 10 --retry-delay 3 "https://target.${KA_DOMAIN}/healthz"
           curl -fsSk --retry 10 --retry-delay 3 "https://expired.target.${KA_DOMAIN}:8443/healthz"

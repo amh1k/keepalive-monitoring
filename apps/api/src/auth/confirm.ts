@@ -23,6 +23,8 @@ type Tx = Parameters<Parameters<Deps["prisma"]["$transaction"]>[0]>[0];
 export const emailTaken = () => new HttpError(409, "EMAIL_TAKEN", "An account with this email already exists");
 const linkInvalid = () => new HttpError(400, "LINK_INVALID", "This link is not valid");
 const linkExpired = () => new HttpError(410, "LINK_EXPIRED", "This link has expired");
+const alreadyConfirmed = () =>
+  new HttpError(409, "ALREADY_CONFIRMED", "This address is already confirmed. Sign in to continue.");
 export const notConfirmed = () =>
   new HttpError(403, "EMAIL_NOT_CONFIRMED", "Confirm your email first: open the link we sent you");
 
@@ -58,7 +60,9 @@ async function withConfirmSend<T>(deps: Deps, userId: string, queue: () => Promi
 
 async function queueMail(deps: Deps, tx: Tx, userId: string, email: string): Promise<void> {
   const token = signLink(deps.config.linkSecret, "confirm-account", `${userId}:${addressTag(email)}`, VERIFY_LINK_TTL_S);
-  const payload = accountMailPayload(deps.config.encKeys, email, `${deps.config.webUrl}/confirm-account/${token}`);
+  const payload = accountMailPayload(deps.config.encKeys, email, {
+    kind: "confirm_account", link: `${deps.config.webUrl}/confirm-account/${token}`,
+  });
   await tx.outbox.create({
     data: {
       idempotency_key: `acct:${randomUUID()}`, user_id: userId, channel_id: null, event_type: "TEST",
@@ -110,10 +114,11 @@ export async function pendingWithPassword(deps: Deps, email: string, password: s
 }
 
 /**
- * The link's click. Returns the member's id. A guest becomes a member with the address; an existing member
- * whose address was never confirmed gets it confirmed. Another account holding the address by now wins.
+ * The click that confirms the address. Returns the member's id, for its session. A guest becomes a member with
+ * the address; an existing member whose address was never confirmed gets it confirmed. Another account holding
+ * the address by now wins. On a confirmed address the link does nothing: it must not sign in after a reset.
  */
-export async function confirmAccount(deps: Deps, token: string): Promise<{ userId: string; converted: boolean }> {
+export async function confirmAccount(deps: Deps, token: string): Promise<string> {
   const check = verifyLink(deps.config.linkSecret, "confirm-account", token);
   if (!check.ok) throw check.reason === "expired" ? linkExpired() : linkInvalid();
   const [userId, tag] = check.subject.split(":");
@@ -122,8 +127,8 @@ export async function confirmAccount(deps: Deps, token: string): Promise<{ userI
   let converted = false;
   try {
     await deps.prisma.$transaction(async (tx) => {
-      const u = (await tx.$queryRaw<{ email: string | null; pending_email: string | null; is_guest: boolean }[]>`
-        SELECT email, pending_email, is_guest FROM users WHERE id = ${userId}::uuid FOR UPDATE`)[0];
+      const u = (await tx.$queryRaw<{ email: string | null; pending_email: string | null; is_guest: boolean; verified: boolean }[]>`
+        SELECT email, pending_email, is_guest, email_verified_at IS NOT NULL AS verified FROM users WHERE id = ${userId}::uuid FOR UPDATE`)[0];
       if (!u) throw linkInvalid();
       if (u.is_guest) {
         const email = u.pending_email;
@@ -140,8 +145,8 @@ export async function confirmAccount(deps: Deps, token: string): Promise<{ userI
         return;
       }
       if (u.email && addressTag(u.email) === tag) {
-        await tx.$executeRaw`
-          UPDATE users SET email_verified_at = coalesce(email_verified_at, now()) WHERE id = ${userId}::uuid`;
+        if (u.verified) throw alreadyConfirmed();
+        await tx.$executeRaw`UPDATE users SET email_verified_at = now() WHERE id = ${userId}::uuid`;
         return;
       }
       if (u.email == null && u.pending_email && addressTag(u.pending_email) === tag) throw emailTaken();
@@ -159,5 +164,5 @@ export async function confirmAccount(deps: Deps, token: string): Promise<{ userI
       deps.log.error("demo set not ended", { err: String(err) });
     }
   }
-  return { userId, converted };
+  return userId;
 }

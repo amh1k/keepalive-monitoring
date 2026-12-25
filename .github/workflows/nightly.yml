@@ -25,7 +25,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Browser tests against production
         env:
-          KA_BROWSER_BASE_URL: https://v2.${{ vars.KA_DOMAIN }}
+          KA_BROWSER_BASE_URL: https://${{ vars.KA_DOMAIN }}
           KA_BROWSER_TARGET: https://example.com/
           # No database access in production: guests (and their demo sessions) expire on their own.
           KA_BROWSER_SKIP_CLEANUP: "1"

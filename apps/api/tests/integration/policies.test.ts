@@ -47,4 +47,49 @@ describeDb("policies", () => {
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe("DEMO_MONITOR_READONLY");
   });
+
+  it("a policy with all three events is read and saved unchanged", async () => {
+    const s = await signUp(t.app, "pol3");
+    const [a, m] = [await channel(s, "A"), await monitor(s.id)];
+    // As the CERT_EXPIRY migration leaves an existing policy.
+    await ownerDb().query(
+      "INSERT INTO notification_policies (monitor_id, channel_id, user_id, events) VALUES ($1, $2, $3, '{DOWN,RECOVERED,CERT_EXPIRY}')",
+      [m, a, s.id],
+    );
+    const url = `/api/v2/monitors/${m}/policies`;
+    const all = [{ channelId: a, events: ["DOWN", "RECOVERED", "CERT_EXPIRY"] }];
+
+    const read = await s.c.get(url).set("Cookie", s.cookie);
+    expect(read.body.policies).toEqual(all);
+    const saved = await s.c.put(url).set("Cookie", s.cookie).send({ policies: read.body.policies });
+    expect(saved.status).toBe(200);
+    expect(saved.body.policies).toEqual(all);
+    const { rows } = await ownerDb().query("SELECT events::text[] AS events FROM notification_policies WHERE monitor_id = $1", [m]);
+    expect(rows).toEqual([{ events: ["DOWN", "RECOVERED", "CERT_EXPIRY"] }]);
+  });
+
+  it("policies accept REGRESSION next to the other events", async () => {
+    const s = await signUp(t.app, "polr");
+    const [a, m] = [await channel(s, "A"), await monitor(s.id)];
+    const url = `/api/v2/monitors/${m}/policies`;
+    const policies = [{ channelId: a, events: ["DOWN", "RECOVERED", "CERT_EXPIRY", "REGRESSION"] }];
+    const saved = await s.c.put(url).set("Cookie", s.cookie).send({ policies });
+    expect(saved.status).toBe(200);
+    expect((await s.c.get(url).set("Cookie", s.cookie)).body.policies).toEqual(policies);
+  });
+
+  it("policies accept CERT_EXPIRY", async () => {
+    const s = await signUp(t.app, "polc");
+    const [a, m] = [await channel(s, "A"), await monitor(s.id)];
+    const url = `/api/v2/monitors/${m}/policies`;
+    const put = (events: string[]) => s.c.put(url).set("Cookie", s.cookie).send({ policies: [{ channelId: a, events }] });
+
+    const saved = await put(["CERT_EXPIRY"]);
+    expect(saved.status).toBe(200);
+    expect(saved.body.policies).toEqual([{ channelId: a, events: ["CERT_EXPIRY"] }]);
+    expect((await put(["CERT_EXPIRED"])).status).toBe(400);
+    expect((await put(["CERT_EXPIRY", "CERT_EXPIRY"])).status).toBe(400);
+    const read = await s.c.get(url).set("Cookie", s.cookie);
+    expect(read.body.policies).toEqual([{ channelId: a, events: ["CERT_EXPIRY"] }]);
+  });
 });

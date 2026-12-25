@@ -1,9 +1,10 @@
 import type { Deps } from "../app.js";
 import { HttpError } from "../lib/errors.js";
+import type { OutboxRow } from "../notifier/types.js";
 import { publishOutboxNudge } from "./nudge.js";
 
 export type AlertView = {
-  id: string; channelId: string; event: "DOWN" | "RECOVERED" | "TEST"; status: "PENDING" | "SENDING" | "DELIVERED" | "FAILED";
+  id: string; channelId: string; event: OutboxRow["eventType"]; status: "PENDING" | "SENDING" | "DELIVERED" | "FAILED";
   attempts: number; lastError: string | null; createdAt: string; deliveredAt: string | null;
 };
 

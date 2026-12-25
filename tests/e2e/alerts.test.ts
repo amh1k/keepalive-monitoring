@@ -14,6 +14,8 @@ type Demo = {
   incident: { id: string; status: string; summary: string | null; resolvedAt: string | null } | null;
   feed: { event: string; status: string }[];
   limits: { nextClickAt: string | null };
+  deploy: { service: string; version: string } | null;
+  detection: { normalChecks: number; slowdown: { deploy: { service: string; version: string } | null } | null };
 };
 
 const discord = async (event: string) =>
@@ -26,9 +28,9 @@ describe.sequential("alerts", () => {
 
   const getDemo = async () => (demo = (await guest.json<{ demo: Demo }>("/api/v2/demo")).demo);
   /** Clicks a mode, waiting out the 5 s gap if needed. */
-  const click = async (mode: string) => {
+  const click = async (mode: string, deploy = false) => {
     for (;;) {
-      const res = await guest.call("/api/v2/demo/chaos", { method: "POST", json: { mode } });
+      const res = await guest.call("/api/v2/demo/chaos", { method: "POST", json: { mode, deploy } });
       if (res.status === 429) {
         await sleep(1000);
         continue;
@@ -211,6 +213,30 @@ describe.sequential("alerts", () => {
       [inc.id],
     );
     expect(rows[0].ok).toBe(1);
+    await sleep(5_000);
+    await click("healthy");
+  });
+
+  it("a slow deploy is found in the demo", async () => {
+    await sleep(5_000);
+    await click("healthy");
+    // The slowdown is judged against normal checks, and the tests before this one mostly failed theirs.
+    await waitFor("5 normal checks in two cities", 180_000, async () => ((await getDemo()).detection.normalChecks >= 5 ? true : undefined));
+    const { modeSince, deploy } = await click("slow:1500", true);
+    expect(deploy?.service).toBe("demo-shop");
+    type Row = { group: string; region: string; detectedAt: string; beforeMs: number; afterMs: number; deploy: { service: string; version: string } | null };
+    const rows = await waitFor("the slowdown in two cities", 120_000, async () => {
+      const { regressions } = await guest.json<{ regressions: Row[] }>(`/api/v2/monitors/${demo.monitors.chaos}/regressions?hours=1`);
+      const now = regressions.filter((r) => Date.parse(r.detectedAt) >= Date.parse(modeSince));
+      return new Set(now.map((r) => r.region)).size >= 2 ? now : undefined;
+    });
+    expect(new Set(rows.map((r) => r.group)).size).toBe(1);
+    for (const r of rows) {
+      expect(r.deploy).toMatchObject({ service: "demo-shop", version: deploy!.version });
+      expect(r.afterMs - r.beforeMs).toBeGreaterThan(1000);
+    }
+    expect((await getDemo()).detection.slowdown?.deploy).toEqual({ service: "demo-shop", version: deploy!.version });
+    expect(demo.incident === null || demo.incident.resolvedAt !== null).toBe(true);
     await sleep(5_000);
     await click("healthy");
   });

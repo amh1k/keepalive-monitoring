@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { resetTag } from "../../src/auth/reset.js";
 import { signLink } from "../../src/lib/links.js";
 import {
   client, closeOwnerDb, confirmationLink, confirmEmail, linkToken, makeApp, ownerDb, sessionCookies, signInGuest,
@@ -65,6 +66,58 @@ describeDb("email confirmation", () => {
     const mons = await ownerDb().query(`SELECT name FROM monitors WHERE user_id = $1 AND NOT is_demo AND deleted_at IS NULL`, [g.id]);
     expect(mons.rows.map((r) => r.name)).toEqual(["mine"]);
     expect((await login(email)).status).toBe(200);
+  });
+
+  const click = (token: string, cookie?: string) => {
+    const r = client(t.app).post("/api/v2/auth/confirm-email");
+    if (cookie) r.set("Cookie", cookie);
+    return r.send({ token });
+  };
+  const usedLink = (res: Awaited<ReturnType<typeof click>>) => {
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatchObject({
+      code: "ALREADY_CONFIRMED", message: "This address is already confirmed. Sign in to continue.",
+    });
+    expect(res.headers["set-cookie"]).toBeUndefined();
+  };
+  const sessions = async (userId: string) =>
+    Number((await ownerDb().query(`SELECT count(*) FROM refresh_tokens WHERE user_id = $1`, [userId])).rows[0].count);
+
+  it("a used link starts no session and moves no guest", async () => {
+    const r = await register(uniqueEmail("twice"));
+    const id = r.body.user.id as string;
+    const token = linkToken(await confirmationLink(id));
+    expect((await click(token)).status).toBe(200);
+    const before = await sessions(id);
+    const g = await signInGuest(t.app);
+    usedLink(await click(token));
+    usedLink(await click(token, g.cookie));
+    expect(await sessions(id)).toBe(before);
+    expect((await ownerDb().query(`SELECT is_guest FROM users WHERE id = $1`, [g.id])).rows).toEqual([{ is_guest: true }]);
+  });
+
+  it("two clicks at once start one session", async () => {
+    const r = await register(uniqueEmail("both"));
+    const token = linkToken(await confirmationLink(r.body.user.id));
+    const both = await Promise.all([click(token), click(token)]);
+    expect(both.map((x) => x.status).sort()).toEqual([200, 409]);
+    usedLink(both.find((x) => x.status === 409)!);
+  });
+
+  it("an address confirmed by a password reset meanwhile counts as confirmed", async () => {
+    const email = uniqueEmail("byreset");
+    const r = await register(email);
+    const id = r.body.user.id as string;
+    // A member from before confirmations, with an unused link.
+    await ownerDb().query(
+      `UPDATE users SET email = pending_email, pending_email = NULL, is_guest = false, guest_expires_at = NULL WHERE id = $1`, [id]);
+    const token = linkToken(await confirmationLink(id));
+    const { rows } = await ownerDb().query(`SELECT password_hash FROM users WHERE id = $1`, [id]);
+    const tag = resetTag({ id, passwordHash: rows[0].password_hash, email });
+    const reset = await client(t.app).post("/api/v2/auth/reset-password")
+      .send({ token: signLink(TEST_LINK_SECRET, "reset-password", `${id}:${tag}`, 60), password: "staple gun orchard" });
+    expect(reset.status).toBe(200);
+    usedLink(await click(token));
   });
 
   it("a pending email reserves nothing: the first click wins, the other link stops working", async () => {

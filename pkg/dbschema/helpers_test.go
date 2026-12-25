@@ -8,6 +8,7 @@
 //   - queries_test.go:     the queries each service runs work under that service's own login
 //   - timeseries_test.go:  chunking, compression, retention and roll-ups (incl. late results)
 //   - housekeeping_test.go: the cleanup job deletes expired data and nothing else
+//   - cert_policies_test.go: a data migration changes the alert settings it is meant to and no others
 //
 // Most tests run inside a transaction that is rolled back, so they leave nothing behind. The few
 // that need committed rows (concurrency, roll-up refreshes) delete them in t.Cleanup.

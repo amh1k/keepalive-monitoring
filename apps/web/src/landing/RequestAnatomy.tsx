@@ -68,6 +68,7 @@ export function RequestAnatomy() {
           </div>
           <span />
         </div>
+        <p className={s.example}>Example times. The animation runs slower than a real request.</p>
         <p className={s.callout} data-note />
       </div>
     </div>

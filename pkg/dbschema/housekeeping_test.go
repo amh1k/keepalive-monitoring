@@ -88,6 +88,11 @@ var retentionRules = []retentionRule{
 			                             VALUES ('MISSED_OUTAGE', gen_random_uuid(), $1, now() - $2::interval, now() - $2::interval)
 			                             RETURNING id::text`, w.A.monitor, age)
 		}},
+	{what: "deploy", table: "deploys", expired: "180 days 1 minute", kept: "179 days",
+		add: func(t *testing.T, ctx context.Context, tx pgx.Tx, w world, age string) string {
+			return insertID(t, ctx, tx, `INSERT INTO deploys (user_id, service, version, deployed_at)
+			                             VALUES ($1, 'api', 'old', now() - $2::interval) RETURNING id::text`, w.A.user, age)
+		}},
 }
 
 // The housekeeping job deletes each kind of data exactly when section 6 says, together with what
@@ -147,6 +152,34 @@ func TestHousekeepingDeletesOnlyExpiredData(t *testing.T) {
 			if !exists(tables[what], id) {
 				t.Errorf("%s was deleted", what)
 			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Deploys go after 180 days. An incident that named one as its suspected cause outlives it.
+func TestHousekeepingDeletesOldDeploys(t *testing.T) {
+	err := inWorld(t, func(ctx context.Context, tx pgx.Tx, w world) error {
+		deploy := func(age string) string {
+			return insertID(t, ctx, tx, `INSERT INTO deploys (user_id, service, version, deployed_at)
+			                             VALUES ($1, 'api', 'v0', now() - $2::interval) RETURNING id`, w.A.user, age)
+		}
+		old, recent := deploy("181 days"), deploy("179 days")
+		mustExec(t, ctx, tx, `UPDATE incidents SET suspected_deploy_id = $1 WHERE id = $2`, old, w.A.incident)
+
+		mustExec(t, ctx, tx, `CALL ka_housekeeping(0, NULL)`)
+
+		if n := count(t, ctx, tx, `SELECT count(*) FROM deploys WHERE id = $1`, old); n != 0 {
+			t.Error("a deploy from 181 days ago was kept")
+		}
+		if n := count(t, ctx, tx, `SELECT count(*) FROM deploys WHERE id::text = ANY ($1)`, []string{recent, w.A.deploy}); n != 2 {
+			t.Errorf("%d of 2 recent deploys left", n)
+		}
+		if n := count(t, ctx, tx, `SELECT count(*) FROM incidents WHERE id = $1 AND suspected_deploy_id IS NULL`, w.A.incident); n != 1 {
+			t.Error("the incident went with its suspected deploy, or still names it")
 		}
 		return nil
 	})

@@ -287,3 +287,215 @@ tests:
         exp_alerts:
           - exp_labels: { severity: page }
             exp_annotations: { summary: "The notifier reports no outbox metrics" }
+
+  # PingAddressDown fires when the check keeps failing
+  - interval: 1m
+    input_series:
+      - series: 'heartbeat_ingest_up{job="scheduler",instance="scheduler-a"}'
+        values: '1x2 0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: PingAddressDown
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: PingAddressDown
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "The ping address check has failed or reported nothing for 5 min: missed cron job runs aren't reported to users" }
+
+  # PingAddressDown: one failed check, and a short outage
+  - interval: 1m
+    input_series:
+      - series: 'heartbeat_ingest_up{job="scheduler",instance="scheduler-a"}'
+        values: '1x5 0 1x5 0x3 1x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PingAddressDown
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: PingAddressDown
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: PingAddressDown
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PingAddressDown
+        exp_alerts: []
+
+  # PingAddressDown fires when no scheduler reports the check
+  - interval: 1m
+    input_series:
+      - series: 'leader_status{job="scheduler",instance="scheduler-a"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PingAddressDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PingAddressDown
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "The ping address check has failed or reported nothing for 5 min: missed cron job runs aren't reported to users" }
+
+  # PingAddressDown: the leader moves from a to b, which reports two minutes later. a's last values were failures.
+  - interval: 1m
+    input_series:
+      - series: 'heartbeat_ingest_up{job="scheduler",instance="scheduler-a"}'
+        values: '1x4 0x3 _x15'
+      - series: 'heartbeat_ingest_up{job="scheduler",instance="scheduler-b"}'
+        values: '_x10 1x13'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: PingAddressDown
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: PingAddressDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PingAddressDown
+        exp_alerts: []
+
+  # PingAddressDown fires when the check fails for the new leader as well
+  - interval: 1m
+    input_series:
+      - series: 'heartbeat_ingest_up{job="scheduler",instance="scheduler-a"}'
+        values: '1x4 0x3 _x15'
+      - series: 'heartbeat_ingest_up{job="scheduler",instance="scheduler-b"}'
+        values: '_x9 0x13'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: PingAddressDown
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "The ping address check has failed or reported nothing for 5 min: missed cron job runs aren't reported to users" }
+
+  # CronRunsUnjudged fires on a steady rise, one run every 20 min, from a series that starts at 1
+  - interval: 1m
+    input_series:
+      - series: 'heartbeat_misses_total{job="scheduler",instance="scheduler-a",result="ingest_gap"}'
+        values: '_x9 1x19 2x19 3x19 4x19 5x19 6x19'
+      - series: 'heartbeat_misses_total{job="scheduler",instance="scheduler-a",result="missed"}'
+        values: '0+1x130'
+    alert_rule_test:
+      - eval_time: 98m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 99m
+        alertname: CronRunsUnjudged
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "Cron job runs have been left unjudged for 90 min: missed runs aren't reported to users" }
+
+  # CronRunsUnjudged fires when only hourly jobs are left unjudged
+  - interval: 1m
+    input_series:
+      - series: 'heartbeat_misses_total{job="scheduler",instance="scheduler-a",result="ingest_gap"}'
+        values: '_x9 3x59 6x59 9x59'
+    alert_rule_test:
+      - eval_time: 98m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 99m
+        alertname: CronRunsUnjudged
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "Cron job runs have been left unjudged for 90 min: missed runs aren't reported to users" }
+      - eval_time: 180m
+        alertname: CronRunsUnjudged
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "Cron job runs have been left unjudged for 90 min: missed runs aren't reported to users" }
+
+  # CronRunsUnjudged: one batch after a deployment, on a new series and on an old one, over 5 min
+  - interval: 1m
+    input_series:
+      - series: 'heartbeat_misses_total{job="scheduler",instance="scheduler-a",result="ingest_gap"}'
+        values: '_x9 4 9 15 20 20x240'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 101m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 110m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 200m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'heartbeat_misses_total{job="scheduler",instance="scheduler-a",result="ingest_gap"}'
+        values: '7x100 9 14 20 25 25x240'
+    alert_rule_test:
+      - eval_time: 110m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 165m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 195m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 300m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+
+  # CronRunsUnjudged: missed runs that are reported don't count
+  - interval: 1m
+    input_series:
+      - series: 'heartbeat_misses_total{job="scheduler",instance="scheduler-a",result="missed"}'
+        values: '0+1x200'
+    alert_rule_test:
+      - eval_time: 200m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+
+  # CronRunsUnjudged fires when the rise goes on across a leader change: b starts its own counter, and a
+  # restarts and counts from 1 again
+  - interval: 1m
+    input_series:
+      - series: 'heartbeat_misses_total{job="scheduler",instance="scheduler-a",result="ingest_gap"}'
+        values: '5x99 6x19 7x19 _x40 1x19 2x19 3x19'
+      - series: 'heartbeat_misses_total{job="scheduler",instance="scheduler-b",result="ingest_gap"}'
+        values: '_x140 1x19 2x100'
+    alert_rule_test:
+      - eval_time: 189m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 191m
+        alertname: CronRunsUnjudged
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "Cron job runs have been left unjudged for 90 min: missed runs aren't reported to users" }
+      - eval_time: 235m
+        alertname: CronRunsUnjudged
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "Cron job runs have been left unjudged for 90 min: missed runs aren't reported to users" }
+
+  # CronRunsUnjudged: a leader change with a counter reset and one batch
+  - interval: 1m
+    input_series:
+      - series: 'heartbeat_misses_total{job="scheduler",instance="scheduler-a",result="ingest_gap"}'
+        values: '30x100 _x5 2x200'
+      - series: 'heartbeat_misses_total{job="scheduler",instance="scheduler-b",result="ingest_gap"}'
+        values: '_x103 3x200'
+    alert_rule_test:
+      - eval_time: 110m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 165m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 195m
+        alertname: CronRunsUnjudged
+        exp_alerts: []
+      - eval_time: 300m
+        alertname: CronRunsUnjudged
+        exp_alerts: []

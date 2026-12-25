@@ -2,6 +2,10 @@ import { lookup as dnsLookup } from "node:dns";
 import { lookup as lookupAll } from "node:dns/promises";
 import net from "node:net";
 import type { LookupFunction } from "node:net";
+import { domainToUnicode } from "node:url";
+
+/** Port 25 is the spam port; AWS blocks it too (D88). */
+export const REFUSED_PORTS = new Set([25]);
 
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
@@ -124,8 +128,70 @@ export function isBlockedAddress(address: string, allow?: net.BlockList): boolea
   return blockedRanges.check(ip, family);
 }
 
+/** A host as every check compares it: lower case, no brackets or trailing dot, IPv4-mapped IPv6 as its IPv4 address. */
 function normalizeHostname(hostname: string): string {
-  return hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const ip = net.isIPv6(host) ? normalizeAddress(host) : null;
+  return ip?.[1] === "ipv4" ? ip[0] : host;
+}
+
+export type HostPort = { host: string; port: number };
+
+/** `host:port` with IPv6 in brackets: how TCP and TLS targets are stored and the daily limit counts. */
+export function formatHostPort({ host, port }: HostPort): string {
+  return `${net.isIPv6(host) ? `[${host}]` : host}:${port}`;
+}
+
+/** The host and port an http or https URL connects to. Syntax only: assertPublicMonitorUrl decides if it is allowed. */
+export function urlHostPort(rawUrl: string): HostPort {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new UnsafeMonitorUrlError("Monitor URL is invalid");
+  }
+  const port = url.port ? Number(url.port) : url.protocol === "https:" ? 443 : 80;
+  return { host: normalizeHostname(url.hostname), port };
+}
+
+/**
+ * Reads `host:port`, or `[address]:port` for IPv6. Syntax only: assertPublicHost decides if the host is allowed.
+ * Strict, so that nothing the probe reads differently gets through: the result, not `raw`, is what must be stored.
+ */
+export function parseHostPort(raw: string, defaultPort?: number): HostPort {
+  const bad = (message: string) => new UnsafeMonitorUrlError(message);
+  if (raw.includes("://")) throw bad("Enter a host and port such as example.com:5432, not a URL");
+  // \p{C}: control and invisible characters, which a URL parser would drop.
+  if (/[\s\p{C}]/u.test(raw)) throw bad("The target can't contain spaces or invisible characters");
+  if (/[/\\?#@%]/.test(raw)) throw bad("The target is only a host and a port, such as example.com:5432");
+
+  const m = raw.startsWith("[") ? /^\[([^\]]*)\](?::(.*))?$/.exec(raw) : /^([^:]*)(?::([^:]*))?$/.exec(raw);
+  if (!m) throw bad("Write an IPv6 address in square brackets, such as [2001:db8::1]:443");
+  const [, name = "", portText] = m;
+
+  let port = defaultPort;
+  if (portText !== undefined) {
+    port = /^[1-9]\d{0,4}$/.test(portText) ? Number(portText) : 0;
+    if (port < 1 || port > 65535) throw bad("The port must be a whole number from 1 to 65535");
+  }
+  if (port === undefined) throw bad("Add a port, such as example.com:5432");
+
+  if (raw.startsWith("[")) {
+    if (!net.isIPv6(name)) throw bad("Only an IPv6 address goes in square brackets");
+    return { host: normalizeHostname(new URL(`http://[${name}]/`).hostname), port };
+  }
+
+  const plain = name.replace(/\.$/, "").toLowerCase();
+  let host = "";
+  try {
+    host = new URL(`http://${plain}/`).hostname;
+  } catch {}
+  // The URL parser also reads 2130706433, 0177.0.0.1 and 127.1 as IPv4 addresses. Other tools read them differently.
+  if (net.isIPv4(host) && host !== plain) throw bad("Write an IPv4 address as four decimal numbers, such as 192.0.2.10");
+  if (host.length > 253 || !/^[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*$/.test(host)) throw bad("The host name is invalid");
+  // Newer Node versions accept an "xn--" name that stands for nothing. It then stays as it is, or becomes empty.
+  if (/(^|\.)xn--/.test(host) && !/^(?!xn--)[^.]+(\.(?!xn--)[^.]+)*$/.test(domainToUnicode(host))) throw bad("The host name is invalid");
+  return { host, port };
 }
 
 export function validateMonitorUrl(rawUrl: string, allow?: net.BlockList): URL {
@@ -161,12 +227,12 @@ export function validateMonitorUrl(rawUrl: string, allow?: net.BlockList): URL {
   return url;
 }
 
-export async function assertPublicMonitorUrl(
-  rawUrl: string,
-  allow?: net.BlockList,
-): Promise<URL> {
-  const url = validateMonitorUrl(rawUrl, allow);
-  const hostname = normalizeHostname(url.hostname);
+/** Refuses a host that is private, or whose name has any private address. Throws the DNS error if it has none. */
+export async function assertPublicHost(host: string, allow?: net.BlockList): Promise<void> {
+  const hostname = normalizeHostname(host);
+  if (!hostname || BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith(".localhost")) {
+    throw new UnsafeMonitorUrlError();
+  }
   const addresses = net.isIP(hostname)
     ? [{ address: hostname }]
     : await lookupAll(hostname, { all: true, verbatim: true });
@@ -174,7 +240,14 @@ export async function assertPublicMonitorUrl(
   if (!addresses.length || addresses.some(({ address }) => isBlockedAddress(address, allow))) {
     throw new UnsafeMonitorUrlError();
   }
+}
 
+export async function assertPublicMonitorUrl(
+  rawUrl: string,
+  allow?: net.BlockList,
+): Promise<URL> {
+  const url = validateMonitorUrl(rawUrl, allow);
+  await assertPublicHost(url.hostname, allow);
   return url;
 }
 

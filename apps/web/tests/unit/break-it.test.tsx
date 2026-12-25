@@ -85,6 +85,36 @@ describe("break-it exhibit", () => {
     expect(await within(ex).findByText(`You've used all 30 changes for this hour. Try again at ${next} UTC.`)).toBeInTheDocument();
   });
 
+  it("another limit is told as an error, for both kinds of switch", async () => {
+    stub(guest, () => apiError(429, "RATE_LIMITED", "Too many requests, try again later"));
+    const ex = await exhibit();
+    for (const name of [/Fail everywhere/, "Deploy a slow version"]) {
+      const sent = posts.length;
+      await userEvent.click(within(ex).getByRole("button", { name }));
+      await waitFor(() => expect(posts).toHaveLength(sent + 1));
+      expect(await within(ex).findByRole("alert")).toHaveTextContent("Too many requests, try again later");
+      expect(within(ex).getAllByText("Too many requests, try again later")).toHaveLength(1);
+      await waitFor(() => expect(within(ex).getByRole("button", { name })).toBeEnabled());
+    }
+  });
+
+  it("the demo's own limits are told once", async () => {
+    for (const code of ["CHAOS_TOO_FAST", "CHAOS_HOURLY_LIMIT"]) {
+      stub(guest, () => {
+        demo = { ...demo, limits: code === "CHAOS_TOO_FAST" ? { nextClickAt: isoAt(Date.now() + 5000), clicksLeftThisHour: 20 } : { nextClickAt: null, clicksLeftThisHour: 0 } };
+        return apiError(429, code, "from the API");
+      });
+      demo = demoState({ modeSince: isoAt(Date.now() - 200_000) });
+      const { unmount } = renderApp("/app");
+      const ex = await screen.findByRole("region", { name: "Break the demo site" });
+      await userEvent.click(within(ex).getByRole("button", { name: /Fail everywhere/ }));
+      expect(await within(ex).findByText(code === "CHAOS_TOO_FAST" ? /Next change in/ : /You've used all 30 changes/)).toBeInTheDocument();
+      expect(within(ex).queryByRole("alert")).toBeNull();
+      expect(within(ex).queryByText("from the API")).toBeNull();
+      unmount();
+    }
+  });
+
   it("busy fast lane", async () => {
     demo = { ...demo, fastLane: false };
     stub(guest);

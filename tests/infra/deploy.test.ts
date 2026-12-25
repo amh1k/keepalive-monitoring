@@ -49,7 +49,8 @@ describe("deploy.sh", () => {
     );
     for (const l of compose) {
       expect(l).toContain(
-        `-f ${kaRoot}/current/infra/compose/docker-compose.prod.yml`,
+        // The release's own folder, not "current": otherwise a changed Caddyfile never reaches the container.
+        "-f /tmp/rel/infra/compose/docker-compose.prod.yml",
       );
       expect(l).toContain(
         `--env-file ${kaRoot}/.env --env-file ${kaRoot}/release.env`,
@@ -86,6 +87,7 @@ describe("deploy.sh", () => {
     expect(readlinkSync(join(kaRoot, "current"))).toBe("/tmp/rel-old");
     const lines = err!.stdout.trim().split("\n");
     expect(lines.at(-1)!.endsWith(" up -d --wait --remove-orphans")).toBe(reUp);
+    if (reUp) expect(lines.at(-1)).toContain("-f /tmp/rel-old/infra/compose/docker-compose.prod.yml");
     expect(err!.stdout).not.toContain("image prune");
   });
 });

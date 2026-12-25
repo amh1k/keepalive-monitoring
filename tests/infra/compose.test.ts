@@ -21,6 +21,20 @@ describe("production compose", () => {
     expect(redis.ports ?? []).toEqual([]);
   });
 
+  it("the memory settings fit a 12 GB server unless .env says otherwise", async () => {
+    const flags = (c: ComposeConfig) => [...(c.services.db.command ?? []), ...(c.services.redis.command ?? [])];
+    expect(flags(cfg)).toEqual(expect.arrayContaining([
+      "shared_buffers=2GB", "effective_cache_size=6GB", "maintenance_work_mem=256MB", "work_mem=16MB", "768mb",
+    ]));
+    const small = await composeConfig({
+      KA_PG_SHARED_BUFFERS: "256MB", KA_PG_EFFECTIVE_CACHE_SIZE: "768MB", KA_PG_MAINTENANCE_WORK_MEM: "64MB",
+      KA_PG_WORK_MEM: "4MB", KA_REDIS_MAXMEMORY: "128mb",
+    });
+    expect(flags(small)).toEqual(expect.arrayContaining([
+      "shared_buffers=256MB", "effective_cache_size=768MB", "maintenance_work_mem=64MB", "work_mem=4MB", "128mb",
+    ]));
+  });
+
   it("only caddy and the expired-TLS port face the internet", () => {
     expect(cfg.services.caddy.network_mode).toBe("host");
     const ports = cfg.services.api.ports ?? [];
@@ -70,10 +84,10 @@ describe("production compose", () => {
     }
   });
 
-  it("the API trusts one proxy and only the v2 origin", () => {
+  it("the API trusts one proxy and only the web origin", () => {
     const env = cfg.services.api.environment ?? {};
     expect(env.KA_TRUST_PROXY).toBe("1");
-    expect(env.KA_WEB_ORIGIN).toBe("https://v2.example.org");
+    expect(env.KA_WEB_ORIGIN).toBe("https://example.org");
     for (const [name, svc] of Object.entries(cfg.services)) {
       expect(svc.environment ?? {}, name).not.toHaveProperty("KA_SSRF_ALLOW_CIDRS");
       expect(svc.environment ?? {}, name).not.toHaveProperty("KA_PROBE_ALLOW_CIDRS");
@@ -85,13 +99,13 @@ describe("production compose", () => {
     const notifier = cfg.services.notifier.environment ?? {};
     for (const env of [api, notifier]) {
       expect(env.KA_LINK_SECRET).toBeTruthy();
-      expect(env.KA_WEB_URL).toBe("https://v2.example.org");
+      expect(env.KA_WEB_URL).toBe("https://example.org");
     }
     expect(api.KA_DEMO_TARGET_URL).toBe("https://target.example.org");
     expect(api.KA_DEMO_EXPIRED_URL).toBe("https://expired.target.example.org:8443");
     expect(api.KA_MAX_DEMO_SESSIONS).toBe("50");
     expect(api.KA_FAST_LANE_MONTHLY_CAP).toBe("100000");
-    expect(notifier.KA_EMAIL_FROM).toBe("Keepalive <alerts@example.org>");
+    expect(notifier.KA_EMAIL_FROM).toBe("Keepalive <alerts@mail.example.org>");
     expect(notifier.KA_EMAIL_DAILY_CAP).toBe("90");
     expect(notifier).toHaveProperty("KA_RESEND_API_KEY");
     expect(notifier).toHaveProperty("KA_DEMO_DISCORD_WEBHOOK_URL");
@@ -99,6 +113,19 @@ describe("production compose", () => {
     expect(cfg.services.notifier.command).toEqual(["node", "apps/api/dist/src/notifier/main.js"]);
     expect(cfg.services["chaos-target"].entrypoint).toEqual(["/usr/local/bin/chaos-target"]);
     expect(cfg.services["chaos-target"].environment?.KA_CHAOS_TLS_HOSTS).toBe("expired.target.example.org");
+  });
+
+  it("the notifier and the API get the M5 settings", () => {
+    const api = cfg.services.api.environment ?? {};
+    expect(api.KA_STATUS_URL).toBe("");
+    expect(api.KA_PORT_CHECKS).toBe("");
+    expect(cfg.services.notifier.environment?.KA_EMAIL_FROM).toBe("Keepalive <alerts@mail.example.org>");
+    for (const name of ["scheduler-a", "scheduler-b"]) {
+      expect(cfg.services[name].environment?.KA_INGEST_HEALTH_URL, name).toBe("https://api.example.org/healthz");
+    }
+    for (const name of ["evaluator-a", "evaluator-b"]) {
+      expect(cfg.services[name].environment?.KA_DETECTION, name).toBe("shadow");
+    }
   });
 
   it("schedulers exempt only the demo hosts", () => {

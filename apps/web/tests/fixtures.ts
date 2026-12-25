@@ -1,4 +1,4 @@
-import type { Alert, Channel, Delivery, DemoRound, DemoState, Incident, IncidentDetail, LatestResult, MonitorDetail, MonitorSummary } from "../src/api/types";
+import type { Alert, Channel, Delivery, DemoRound, DemoState, Incident, IncidentDetail, LatestResult, MonitorDetail, MonitorSummary, RoundRow, StatusPage } from "../src/api/types";
 
 export const MID = "11111111-1111-4111-8111-111111111111";
 export const MID2 = "22222222-2222-4222-8222-222222222222";
@@ -23,6 +23,33 @@ export function detail(over: Partial<MonitorDetail> = {}): MonitorDetail {
     state: { verdict: "UP", verdictSince: isoAt(T - 600_000), regionStatus: { fra: { ok: true, ms: 120 }, iad: { ok: true, ms: 90 }, sin: { ok: true, ms: 200 } } },
     latest: [latest("fra", T), latest("iad", T, { totalMs: 90 }), latest("sin", T, { tlsMs: null, totalMs: 200 })],
     ...over,
+  };
+}
+
+type HeartbeatView = NonNullable<MonitorDetail["heartbeat"]>;
+
+/** A daily cron job that pinged at T; `hb` changes its heartbeat fields. */
+export function cronDetail(hb: Partial<HeartbeatView> = {}, over: Partial<MonitorDetail> = {}): MonitorDetail {
+  return detail({
+    type: "HEARTBEAT", name: "Nightly backup", target: null, headerNames: [], regions: [], failureThreshold: 1, recoveryThreshold: 1,
+    state: { verdict: "UP", verdictSince: isoAt(T), regionStatus: {} },
+    latest: [latest("hb", T, { source: "HEARTBEAT_PING", statusCode: null, dnsMs: null, connectMs: null, tlsMs: null, ttfbMs: null, totalMs: 252_000, resolvedIp: null })],
+    heartbeat: {
+      periodS: 86_400, cronExpr: null, timezone: "UTC", graceS: 300, tokenPrefix: "AbC123", lastPingAt: isoAt(T), lastPingOk: true,
+      lastRunMs: 252_000, startedAt: null, nextDueAt: isoAt(T + 86_400_000), scheduleError: null, ...hb,
+    },
+    ...over,
+  });
+}
+
+/** A cron job that has never pinged. */
+export const newCron = (over: Partial<MonitorDetail> = {}) =>
+  cronDetail({ lastPingAt: null, lastPingOk: null, lastRunMs: null, nextDueAt: null }, { state: null, latest: [], ...over });
+
+export function run(at: number, verdict: RoundRow["verdict"]): RoundRow {
+  return {
+    scheduledAt: isoAt(at), expectedRegions: ["hb"], quorum: 1, verdict, reporting: verdict === "UNKNOWN" ? 0 : 1,
+    failures: verdict === "DOWN" ? 1 : 0, closedAt: isoAt(at + 1000), closeReason: "ALL_REPORTED",
   };
 }
 
@@ -131,5 +158,18 @@ export function demoState(over: Partial<DemoState> = {}): DemoState {
     monitors: { chaos: CHAOS, sleepy: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", public: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
     rounds: [], incident: null, feed: [],
     limits: { nextClickAt: null, clicksLeftThisHour: 30 }, fastLane: true, ...over,
+  };
+}
+
+/* ---------- M5: status pages ---------- */
+
+export const PID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+/** A page that isn't published, with one monitor on it. */
+export function statusPage(over: Partial<StatusPage> = {}): StatusPage {
+  const slug = over.slug ?? "acme";
+  return {
+    id: PID, slug, title: "Acme status", published: false, url: `https://status.example.com/${slug}`, updatedAt: isoAt(T),
+    monitors: [{ monitorId: MID, displayName: "Service 1", position: 0 }], ...over,
   };
 }

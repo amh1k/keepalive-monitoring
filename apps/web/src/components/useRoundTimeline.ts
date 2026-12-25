@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { keys } from "../api/queries";
 import type { CheckPoint, LatestResult, MonitorDetail, RoundRow } from "../api/types";
+import { isIpTarget, isPortType } from "./hostPort";
 import { buildRounds, checkMinutes, MAX_ROUNDS, SETTLE_MS, type Round } from "./rounds";
 
 /** Full results this page has seen, so an earlier round keeps its status code and detail after the next one lands. */
@@ -77,6 +78,7 @@ type Input = {
 export function useRoundTimeline({ monitor: m, checks, checksAt, rows, fit }: Input) {
   const latest = useSeenResults(m.latest);
   const windowMs = checkMinutes(m.intervalS) * 60_000;
+  const noDns = isPortType(m.type) && isIpTarget(m.target ?? "");
   const all = useMemo(
     () =>
       buildRounds({
@@ -86,8 +88,9 @@ export function useRoundTimeline({ monitor: m, checks, checksAt, rows, fit }: In
         regions: m.regions,
         intervalS: m.intervalS,
         since: (checksAt || Date.now()) - windowMs,
+        noDns,
       }),
-    [checks, checksAt, latest, rows, m.regions, m.intervalS, windowMs],
+    [checks, checksAt, latest, rows, m.regions, m.intervalS, windowMs, noDns],
   );
   const isOpen = useOpenRounds(m.id, all, rows !== undefined);
   // Nothing ran lately (a long pause): the last results are still worth showing, without a line.
@@ -95,8 +98,8 @@ export function useRoundTimeline({ monitor: m, checks, checksAt, rows, fit }: In
     () =>
       all.length > 0
         ? null
-        : (buildRounds({ checks: [], latest, rows: rows ?? [], regions: m.regions, intervalS: m.intervalS, since: 0 }).at(-1) ?? null),
-    [all, latest, rows, m.regions, m.intervalS],
+        : (buildRounds({ checks: [], latest, rows: rows ?? [], regions: m.regions, intervalS: m.intervalS, since: 0, noDns }).at(-1) ?? null),
+    [all, latest, rows, m.regions, m.intervalS, noDns],
   );
 
   const [pin, setPin] = useState<Pin | null>(null);

@@ -25,6 +25,16 @@ const (
 	MonitorEvents = "ka:events:monitor"
 	// OutboxEvents is the channel the evaluator and the API nudge the notifier on (an OutboxEvent).
 	OutboxEvents = "ka:events:outbox"
+	// HeartbeatEvents is the channel the API nudges the scheduler on after a cron job ping (a HeartbeatEvent).
+	HeartbeatEvents = "ka:events:heartbeat"
+)
+
+// Whether cron job pings could reach us (D84). Written and read by the scheduler leader.
+const (
+	// IngestOKKey holds the last time the public ping path answered, in Unix ms.
+	IngestOKKey = "ka:hb:ingest_ok_at"
+	// IngestGapsKey is a sorted set of the times it didn't: "<fromMs>-<toMs>", scored by the end.
+	IngestGapsKey = "ka:hb:gaps"
 )
 
 // Break-it fast lane (D59).

@@ -4,6 +4,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { parseAllowList } from "../../../src/lib/ssrf.js";
 import { loadNotifierConfig, type NotifierConfig } from "../../../src/notifier/config.js";
+import type { AlertPayload, NoticePayload } from "../../../src/notifier/payload.js";
 import type { OutboxRow, ResolvedChannel } from "../../../src/notifier/types.js";
 
 export const LINK_SECRET = "test-link-secret-test-link-secret-0123";
@@ -48,14 +49,15 @@ export function config(over: Record<string, string> = {}, withAllow = true): Not
   });
 }
 
-export function row(event: "DOWN" | "RECOVERED" | "TEST", payload?: object, key?: string): OutboxRow {
+export function row(event: OutboxRow["eventType"], payload?: object, key?: string): OutboxRow {
   const p = payload ?? (event === "TEST"
     ? { v: 1, event: "TEST", kind: "test", channelName: "ch" }
+    : event === "CERT_EXPIRY" ? fixture("notice_payload_cert.json")
     : fixture(`alert_payload_${event === "DOWN" ? "down" : "recovered"}.json`));
   return {
     id: "0b6b8f4e-1111-4c7a-9e21-5d0f6b7a8c90",
     idempotencyKey: key ?? `inc:3f6c2a1e-8b4d-4c7a-9e21-5d0f6b7a8c90:${event}:0:c`,
-    userId: "u", channelId: "c", incidentId: event === "TEST" ? null : "3f6c2a1e-8b4d-4c7a-9e21-5d0f6b7a8c90",
+    userId: "u", channelId: "c", incidentId: event === "DOWN" || event === "RECOVERED" ? "3f6c2a1e-8b4d-4c7a-9e21-5d0f6b7a8c90" : null,
     eventType: event, payload: p, traceparent: null, status: "SENDING", attempts: 1, claimedBy: "me",
     createdAt: new Date(),
   };
@@ -71,3 +73,36 @@ export const named = (name: string, event: "DOWN" | "RECOVERED" = "DOWN") => {
   const p = fixture(`alert_payload_${event === "DOWN" ? "down" : "recovered"}.json`);
   return { ...p, monitor: { ...p.monitor, name } };
 };
+
+/** The shared missed run of a cron job, or the recovery from it. */
+export const missed = (event: "DOWN" | "RECOVERED" = "DOWN"): AlertPayload => {
+  const p = fixture("alert_payload_missed.json");
+  return event === "DOWN" ? p
+    : { ...p, event, summary: "Pinged again at 03:41 UTC, after 36 minutes.", resolvedAt: "2026-12-22T03:41:02Z" };
+};
+
+export const MONITOR_URL = `${WEB}/app/monitors/7a1d9c3e-2f4b-4e8a-b6c5-0d1e2f3a4b5c`;
+
+/** The shared certificate notice, with another monitor name or issuer. */
+export function certNotice(over: { name?: string; issuer?: string } = {}): NoticePayload {
+  const p = fixture("notice_payload_cert.json");
+  if (over.name) p.monitor.name = over.name;
+  if (over.issuer) {
+    p.data.issuer = over.issuer;
+    p.facts[1].value = over.issuer;
+  }
+  return p;
+}
+
+/** The shared slowdown notice, with another monitor name or version. */
+export function slowNotice(over: { name?: string; version?: string } = {}): NoticePayload {
+  const p = fixture("notice_payload_regression.json");
+  if (over.name) p.monitor.name = over.name;
+  if (over.version) {
+    const was = p.data.deploy.version;
+    p.data.deploy.version = over.version;
+    p.summary = p.summary.replace(was, over.version);
+    p.facts[4].value = p.facts[4].value.replace(was, over.version);
+  }
+  return p;
+}

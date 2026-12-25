@@ -1,16 +1,26 @@
+import { Prisma } from "../../generated/prisma/client.js";
 import type { Deps } from "../app.js";
 import { MonitorEvent_Op } from "../gen/keepalive/v1/events_pb.js";
 import { isDenied } from "../lib/denylist.js";
 import { HttpError } from "../lib/errors.js";
+import { targetDayKey } from "../lib/rediskeys.js";
 import { AAD_MONITOR_HEADERS, encrypt } from "../lib/secrets.js";
-import { assertPublicMonitorUrl, UnsafeMonitorUrlError } from "../lib/ssrf.js";
+import {
+  assertPublicHost, assertPublicMonitorUrl, formatHostPort, type HostPort, parseHostPort, REFUSED_PORTS, UnsafeMonitorUrlError, urlHostPort,
+} from "../lib/ssrf.js";
 import { publishMonitorEvent } from "./events.js";
-import type { CreateMonitor, UpdateMonitor } from "./schemas.js";
-import { decryptHeaders, monitorView, type MonitorRow, stateView, type StateRow } from "./views.js";
+import { changeSchedule, newPingToken, pingBase, rearm } from "./heartbeats.js";
+import type { CreateHeartbeat, CreateHttpMonitor, CreatePortMonitor, UpdateHeartbeat, UpdateMonitor } from "./schemas.js";
+import { decryptHeaders, type HeartbeatRow, monitorView, type MonitorRow, stateView, type StateRow, type TlsView } from "./views.js";
 
 export const MEMBER_LIMIT = 20;
 export const GUEST_LIMIT = 3;
+/** Cron job monitors, inside the totals above. */
+export const MEMBER_HEARTBEAT_LIMIT = 10;
+export const GUEST_HEARTBEAT_LIMIT = 1;
 export const GUEST_MIN_INTERVAL_S = 60;
+/** New host:port pairs a user may point monitors of any type at in one UTC day: more would be a port scan. */
+export const NEW_TARGETS_PER_DAY = 50;
 
 type User = { id: string; isGuest: boolean };
 
@@ -18,21 +28,78 @@ const notFound = () => new HttpError(404, "NOT_FOUND", "Monitor not found");
 const invalid = (message: string, path: string) =>
   new HttpError(400, "VALIDATION_FAILED", message, [{ path: [path], message }]);
 
-async function assertTarget(deps: Deps, target: string): Promise<void> {
-  // The denylist (D34) is checked before the DNS lookup. An unparsable URL falls through to the SSRF check.
-  let host: string | undefined;
+const isPortType = (type: string) => type === "TCP" || type === "TLS";
+
+/** The host and port a monitor connects to. Every check of a target uses this, whatever the type. */
+const targetHostPort = (type: string, target: string): HostPort => (isPortType(type) ? parseHostPort(target) : urlHostPort(target));
+
+/** TCP and TLS targets need KA_PORT_CHECKS=on (D105) and an account. The row decides, not the token. */
+async function assertPortChecks(deps: Deps, userId: string): Promise<void> {
+  if (!deps.config.portChecks) throw new HttpError(403, "TYPE_NOT_AVAILABLE", "Port and certificate monitors are not available");
+  const [u] = await deps.prisma.$queryRaw<{ is_guest: boolean }[]>`SELECT is_guest FROM users WHERE id = ${userId}::uuid`;
+  if (!u) throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
+  if (u.is_guest) throw new HttpError(403, "GUEST_NOT_ALLOWED", "Create an account to monitor a port or a certificate");
+}
+
+/** Refuses a target we must not connect to, and returns its host:port. */
+async function assertTarget(deps: Deps, type: string, target: string): Promise<string> {
   try {
-    host = new URL(target).hostname;
-  } catch {}
-  if (host && isDenied(host, deps.config.targetDenylist)) {
-    throw new HttpError(400, "TARGET_DENIED", "This host has asked not to be monitored");
-  }
-  try {
-    await assertPublicMonitorUrl(target, deps.config.ssrfAllow);
+    const at = targetHostPort(type, target);
+    // Before the DNS lookup (D34).
+    if (isDenied(at.host, deps.config.targetDenylist)) {
+      throw new HttpError(400, "TARGET_DENIED", "This host has asked not to be monitored");
+    }
+    if (REFUSED_PORTS.has(at.port)) throw new HttpError(400, "PORT_NOT_ALLOWED", `Port ${at.port} can't be monitored`);
+    if (isPortType(type)) await assertPublicHost(at.host, deps.config.ssrfAllow);
+    else await assertPublicMonitorUrl(target, deps.config.ssrfAllow);
+    return formatHostPort(at);
   } catch (e) {
-    if (e instanceof UnsafeMonitorUrlError) throw new HttpError(400, "UNSAFE_TARGET", e.message);
+    if (e instanceof HttpError) throw e;
+    if (e instanceof UnsafeMonitorUrlError) {
+      throw new HttpError(400, "UNSAFE_TARGET", isPortType(type) ? "The target must resolve to a public host" : e.message);
+    }
     // DNS failures (ENOTFOUND and friends): the target can't be checked, so refuse it.
     throw new HttpError(400, "UNSAFE_TARGET", "The target's host could not be resolved");
+  }
+}
+
+// One step, so parallel requests can't pass the limit and a refused pair is never in the set.
+const COUNT_TARGET = `
+if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then return 1 end
+if redis.call('SCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+redis.call('SADD', KEYS[1], ARGV[1])
+redis.call('EXPIRE', KEYS[1], 172800)
+return 1`;
+
+/**
+ * Counts a checked host:port against the user's day, unless one of their monitors already uses it. Without Redis
+ * a TCP or TLS target is refused and an HTTP one passes uncounted.
+ */
+async function countTarget(
+  deps: Deps, db: Pick<Prisma.TransactionClient, "$queryRaw">, userId: string, type: string, pair: string,
+): Promise<void> {
+  const rows = await db.$queryRaw<{ type: string; target: string }[]>`
+    SELECT type::text AS type, target FROM monitors
+    WHERE user_id = ${userId}::uuid AND deleted_at IS NULL AND target IS NOT NULL`;
+  const used = rows.some((r) => {
+    try {
+      return formatHostPort(targetHostPort(r.type, r.target)) === pair;
+    } catch {
+      return false;
+    }
+  });
+  if (used) return;
+  let counted: unknown;
+  try {
+    counted = await deps.redis.eval(COUNT_TARGET, 1, targetDayKey(userId, new Date()), pair, NEW_TARGETS_PER_DAY);
+  } catch (err) {
+    deps.log.warn("new target not counted", { type, err: String(err) });
+    if (isPortType(type)) throw new HttpError(503, "TRY_LATER", "This target can't be checked right now, try again shortly");
+    return;
+  }
+  if (counted !== 1) {
+    throw new HttpError(429, "TARGET_DAILY_LIMIT",
+      `An account can add at most ${NEW_TARGETS_PER_DAY} new hosts and ports a day. The count starts again at 00:00 UTC`);
   }
 }
 
@@ -76,8 +143,40 @@ const MONITOR_COLUMNS = {
   id: true, type: true, name: true, target: true, method: true, headers_enc: true, enc_key_id: true, body: true,
   expect_status: true, keyword: true, keyword_mode: true, follow_redirects: true, max_latency_ms: true,
   timeout_ms: true, interval_s: true, regions: true, quorum: true, failure_threshold: true,
-  recovery_threshold: true, tags: true, config_version: true, paused_at: true, created_at: true, updated_at: true,
+  recovery_threshold: true, tls_warn_days: true, tags: true, config_version: true, paused_at: true, created_at: true, updated_at: true,
 } as const;
+
+const HEARTBEAT_COLUMNS = {
+  period_s: true, cron_expr: true, timezone: true, grace_s: true, token_prefix: true, last_ping_at: true, last_ping_ok: true,
+  last_run_ms: true, last_start_at: true, next_due_at: true, schedule_error: true,
+} as const;
+
+async function loadHeartbeat(deps: Deps, m: MonitorRow): Promise<HeartbeatRow | null> {
+  if (m.type !== "HEARTBEAT") return null;
+  return deps.prisma.heartbeats.findUnique({ where: { monitor_id: m.id }, select: HEARTBEAT_COLUMNS });
+}
+
+/** The services linked to a monitor the caller has checked to be the user's. */
+async function loadServices(deps: Deps, monitorId: string): Promise<string[]> {
+  const rows = await deps.prisma.monitor_deploy_links.findMany({ where: { monitor_id: monitorId }, select: { service: true } });
+  return rows.map((r) => r.service).sort();
+}
+
+const linkServices = (tx: Prisma.TransactionClient, monitorId: string, services: string[]) =>
+  tx.monitor_deploy_links.createMany({ data: services.map((service) => ({ monitor_id: monitorId, service })) });
+
+/**
+ * Replaces a monitor's services. The lock keeps two changes from mixing their lists. The monitor's row is not
+ * written: configVersion is for the scheduler, which doesn't know services.
+ */
+async function replaceServices(tx: Prisma.TransactionClient, userId: string, id: string, services: string[]): Promise<void> {
+  const mine = await tx.$queryRaw<unknown[]>`
+    SELECT 1 AS mine FROM monitors
+    WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL FOR NO KEY UPDATE`;
+  if (mine.length !== 1) throw notFound();
+  await tx.monitor_deploy_links.deleteMany({ where: { monitor_id: id } });
+  await linkServices(tx, id, services);
+}
 
 async function loadOwned(deps: Deps, userId: string, id: string): Promise<MonitorRow> {
   const row = await deps.prisma.monitors.findFirst({
@@ -88,12 +187,30 @@ async function loadOwned(deps: Deps, userId: string, id: string): Promise<Monito
   return row as MonitorRow;
 }
 
-async function loadState(deps: Deps, id: string) {
+async function loadState(deps: Deps, m: MonitorRow) {
   const s = await deps.prisma.monitor_state.findUnique({
-    where: { monitor_id: id },
-    select: { verdict: true, verdict_since: true, region_status: true },
+    where: { monitor_id: m.id },
+    select: { verdict: true, verdict_since: true, region_status: true, tls_not_after: true, tls_issuer: true },
   });
-  return stateView(s as StateRow | null);
+  return { state: stateView(s as StateRow | null), tls: await tlsView(deps, m, s) };
+}
+
+/**
+ * The stored certificate, or null. It outlives a change of the target, and only the evaluator may clear it,
+ * so it counts once a check after the monitor's last change has seen it. Never for http:// URLs. Two days
+ * back at most: without a match (a new target that has no certificate) the query would read the whole history.
+ */
+async function tlsView(
+  deps: Deps, m: MonitorRow, s: { tls_not_after: Date | null; tls_issuer: string | null } | null,
+): Promise<TlsView | null> {
+  // A TLS target is host:port, and "http:443" is a host called http.
+  if (!s?.tls_not_after || (m.type !== "TLS" && /^http:/i.test(m.target ?? ""))) return null;
+  const seen = await deps.prisma.$queryRaw<unknown[]>`
+    SELECT 1 AS seen FROM check_results
+    WHERE monitor_id = ${m.id}::uuid AND tls_not_after = ${s.tls_not_after.toISOString()}::timestamptz
+      AND scheduled_at > greatest(${m.updated_at.toISOString()}::timestamptz, now() - interval '2 days')
+    ORDER BY scheduled_at DESC LIMIT 1`;
+  return seen.length ? { notAfter: s.tls_not_after.toISOString(), issuer: s.tls_issuer } : null;
 }
 
 /** DATABASE 5.6, dashboard query (plus type, target and paused_at for the list). */
@@ -112,63 +229,125 @@ export async function listMonitors(deps: Deps, userId: string) {
   }));
 }
 
-export async function createMonitor(deps: Deps, user: User, input: CreateMonitor) {
+/**
+ * Locks the user's row and checks the limits: paused monitors count, deleted and demo ones don't. The lock
+ * serialises creates per user, so parallel requests can't overshoot.
+ */
+async function assertRoom(deps: Deps, tx: Prisma.TransactionClient, userId: string, heartbeat: boolean): Promise<void> {
+  const users = await tx.$queryRaw<{ is_guest: boolean }[]>`
+    SELECT is_guest FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+  const u = users[0];
+  if (!u) throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
+  const limit = u.is_guest ? GUEST_LIMIT : MEMBER_LIMIT;
+  const [counts] = await tx.$queryRaw<{ mine: number; heartbeats: number; total: number }[]>`
+    SELECT count(*) FILTER (WHERE user_id = ${userId}::uuid)::int AS mine,
+           count(*) FILTER (WHERE user_id = ${userId}::uuid AND type = 'HEARTBEAT')::int AS heartbeats,
+           count(*)::int AS total
+    FROM monitors WHERE deleted_at IS NULL AND NOT is_demo`;
+  if (counts!.mine >= limit) {
+    throw new HttpError(409, "LIMIT_REACHED", `An account can have at most ${limit} monitors`);
+  }
+  if (heartbeat && counts!.heartbeats >= (u.is_guest ? GUEST_HEARTBEAT_LIMIT : MEMBER_HEARTBEAT_LIMIT)) {
+    throw new HttpError(409, "LIMIT_REACHED", u.is_guest
+      ? `A guest can have at most ${GUEST_HEARTBEAT_LIMIT} cron job monitor`
+      : `An account can have at most ${MEMBER_HEARTBEAT_LIMIT} cron job monitors`);
+  }
+  if (counts!.total >= deps.config.maxMonitorsTotal) {
+    throw new HttpError(409, "LIMIT_REACHED", "Keepalive has reached its monitor capacity");
+  }
+}
+
+/** The columns only an HTTP or KEYWORD monitor sets; the others keep the defaults. */
+function httpColumns(deps: Deps, input: CreateHttpMonitor) {
+  return {
+    method: input.method,
+    ...encryptHeaders(deps, input.headers),
+    body: input.body,
+    expect_status: input.expectStatus,
+    keyword: input.keyword,
+    keyword_mode: input.keywordMode,
+    follow_redirects: input.followRedirects,
+    max_latency_ms: input.maxLatencyMs,
+  };
+}
+
+export async function createMonitor(deps: Deps, user: User, input: CreateHttpMonitor | CreatePortMonitor) {
+  const http = input.type === "HTTP" || input.type === "KEYWORD" ? input : null;
+  if (!http) await assertPortChecks(deps, user.id);
   const regions = input.regions ?? (await enabledRegions(deps));
-  await checkRules(deps, user, { ...input, regions });
-  await assertTarget(deps, input.target);
-  const enc = encryptHeaders(deps, input.headers);
+  await checkRules(deps, user, { method: "GET", body: null, keyword: null, keywordMode: null, ...input, regions });
+  const pair = await assertTarget(deps, input.type, input.target);
+  const columns = http && httpColumns(deps, http);
 
   const row = await deps.prisma.$transaction(async (tx) => {
-    // Serialises creates per user, so parallel requests can't overshoot the limit.
-    const users = await tx.$queryRaw<{ is_guest: boolean }[]>`
-      SELECT is_guest FROM users WHERE id = ${user.id}::uuid FOR UPDATE`;
-    const u = users[0];
-    if (!u) throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
-    const limit = u.is_guest ? GUEST_LIMIT : MEMBER_LIMIT;
-    const [counts] = await tx.$queryRaw<{ mine: number; total: number }[]>`
-      SELECT count(*) FILTER (WHERE user_id = ${user.id}::uuid)::int AS mine, count(*)::int AS total
-      FROM monitors WHERE deleted_at IS NULL AND NOT is_demo`;
-    if (counts!.mine >= limit) {
-      throw new HttpError(409, "LIMIT_REACHED", `An account can have at most ${limit} monitors`);
-    }
-    if (counts!.total >= deps.config.maxMonitorsTotal) {
-      throw new HttpError(409, "LIMIT_REACHED", "Keepalive has reached its monitor capacity");
-    }
-    return tx.monitors.create({
+    await assertRoom(deps, tx, user.id, false);
+    // After the monitor limit: a create that stops there checks nothing, so it doesn't use up the day.
+    await countTarget(deps, tx, user.id, input.type, pair);
+    const row = await tx.monitors.create({
       data: {
         user_id: user.id,
         type: input.type,
         name: input.name,
         target: input.target,
-        method: input.method,
-        ...enc,
-        body: input.body,
-        expect_status: input.expectStatus,
-        keyword: input.keyword,
-        keyword_mode: input.keywordMode,
-        follow_redirects: input.followRedirects,
-        max_latency_ms: input.maxLatencyMs,
+        ...columns,
         timeout_ms: input.timeoutMs,
         interval_s: input.intervalS,
         regions,
         quorum: input.quorum,
         failure_threshold: input.failureThreshold,
         recovery_threshold: input.recoveryThreshold,
+        ...("tlsWarnDays" in input && { tls_warn_days: input.tlsWarnDays }),
         tags: input.tags,
       },
       select: MONITOR_COLUMNS,
     });
+    await linkServices(tx, row.id, input.services);
+    return row;
   });
   await publishMonitorEvent(deps, row.id, MonitorEvent_Op.CREATED);
   // The same shape as getMonitor: a new monitor has no state and no results yet.
-  return { ...monitorView(deps.config.encKeys, row as MonitorRow), state: null, latest: [] };
+  return {
+    ...monitorView(deps.config.encKeys, row as MonitorRow, null, [...input.services].sort()), state: null, tls: null, latest: [],
+  };
+}
+
+/** A cron job monitor and its ping URL, which only this answer and a rotation carry. */
+export async function createHeartbeat(deps: Deps, user: User, input: CreateHeartbeat) {
+  const base = pingBase(deps);
+  const { token, hash, prefix } = newPingToken();
+  const { row, hb } = await deps.prisma.$transaction(async (tx) => {
+    await assertRoom(deps, tx, user.id, true);
+    const row = await tx.monitors.create({
+      data: {
+        user_id: user.id, type: "HEARTBEAT", name: input.name, target: null, regions: [], quorum: null,
+        failure_threshold: 1, recovery_threshold: 1,
+      },
+      select: MONITOR_COLUMNS,
+    });
+    const hb = await tx.heartbeats.create({
+      data: {
+        monitor_id: row.id, token_hash: hash, token_prefix: prefix, grace_s: input.graceS,
+        ...(input.cronExpr !== undefined ? { cron_expr: input.cronExpr, timezone: input.timezone! } : { period_s: input.periodS! }),
+      },
+      select: HEARTBEAT_COLUMNS,
+    });
+    await linkServices(tx, row.id, input.services);
+    return { row, hb };
+  });
+  await publishMonitorEvent(deps, row.id, MonitorEvent_Op.CREATED);
+  return {
+    monitor: { ...monitorView(deps.config.encKeys, row as MonitorRow, hb, [...input.services].sort()), state: null, tls: null, latest: [] },
+    pingUrl: base + token,
+  };
 }
 
 /** The config, its state, and the newest result per region from the last 24 h (the phase waterfall). */
 export async function getMonitor(deps: Deps, userId: string, id: string) {
   const row = await loadOwned(deps, userId, id);
-  const [state, latest] = await Promise.all([
-    loadState(deps, id),
+  const [{ state, tls }, hb, services, latest] = await Promise.all([
+    loadState(deps, row),
+    loadHeartbeat(deps, row),
+    loadServices(deps, id),
     deps.prisma.$queryRaw<Record<string, unknown>[]>`
       SELECT DISTINCT ON (region)
              region, scheduled_at, started_at, received_at, source::text AS source, ok, status_code, error_class,
@@ -179,8 +358,9 @@ export async function getMonitor(deps: Deps, userId: string, id: string) {
       ORDER BY region, scheduled_at DESC`,
   ]);
   return {
-    ...monitorView(deps.config.encKeys, row),
+    ...monitorView(deps.config.encKeys, row, hb, services),
     state,
+    tls,
     latest: latest.map((r) => ({
       region: r.region, scheduledAt: r.scheduled_at, startedAt: r.started_at, receivedAt: r.received_at,
       source: r.source, ok: r.ok, statusCode: r.status_code, errorClass: r.error_class, errorDetail: r.error_detail,
@@ -205,7 +385,11 @@ export async function updateMonitor(deps: Deps, user: User, id: string, patch: U
     quorum: patch.quorum !== undefined ? patch.quorum : cur.quorum,
   };
   await checkRules(deps, user, merged);
-  if (patch.target !== undefined && patch.target !== cur.target) await assertTarget(deps, patch.target);
+  if (patch.target !== undefined && patch.target !== cur.target) {
+    if (isPortType(cur.type)) await assertPortChecks(deps, user.id);
+    const pair = await assertTarget(deps, cur.type, patch.target);
+    await countTarget(deps, deps.prisma, user.id, cur.type, pair);
+  }
 
   const data = {
     ...(patch.name !== undefined && { name: patch.name }),
@@ -224,14 +408,49 @@ export async function updateMonitor(deps: Deps, user: User, id: string, patch: U
     ...(patch.recoveryThreshold !== undefined && { recovery_threshold: patch.recoveryThreshold }),
     ...(patch.followRedirects !== undefined && { follow_redirects: patch.followRedirects }),
     ...(patch.maxLatencyMs !== undefined && { max_latency_ms: patch.maxLatencyMs }),
+    ...(patch.tlsWarnDays !== undefined && { tls_warn_days: patch.tlsWarnDays }),
     ...(patch.tags !== undefined && { tags: patch.tags }),
   };
-  if (Object.keys(data).length > 0) {
-    const { count } = await deps.prisma.monitors.updateMany({ where: { id, user_id: user.id, deleted_at: null }, data });
-    if (count !== 1) throw notFound();
-    await publishMonitorEvent(deps, id, MonitorEvent_Op.UPDATED);
+  const configured = Object.keys(data).length > 0;
+  const { services } = patch;
+  if (configured || services) {
+    await deps.prisma.$transaction(async (tx) => {
+      if (configured) {
+        const { count } = await tx.monitors.updateMany({ where: { id, user_id: user.id, deleted_at: null }, data });
+        if (count !== 1) throw notFound();
+      }
+      if (services) await replaceServices(tx, user.id, id, services);
+    });
   }
+  if (configured) await publishMonitorEvent(deps, id, MonitorEvent_Op.UPDATED);
   return getMonitor(deps, user.id, id);
+}
+
+/** Which rules a PATCH follows. Undefined for a monitor that isn't the user's: updateMonitor answers 404. */
+export async function monitorType(deps: Deps, userId: string, id: string): Promise<string | undefined> {
+  const m = await deps.prisma.monitors.findFirst({ where: { id, user_id: userId, deleted_at: null }, select: { type: true } });
+  return m?.type;
+}
+
+/** Only a schedule or grace that differs from the stored one re-arms. */
+export async function updateHeartbeat(deps: Deps, userId: string, id: string, patch: UpdateHeartbeat) {
+  const { services, ...config } = patch;
+  const configured = Object.values(config).some((v) => v !== undefined);
+  if (configured || services) {
+    await deps.prisma.$transaction(async (tx) => {
+      if (configured) {
+        // Written for a new schedule too: configVersion and updatedAt move with it.
+        const count = await tx.$executeRaw`
+          UPDATE monitors SET name = coalesce(${config.name ?? null}::text, name), tags = coalesce(${config.tags ?? null}::text[], tags)
+          WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL`;
+        if (count !== 1) throw notFound();
+        await changeSchedule(tx, id, config);
+      }
+      if (services) await replaceServices(tx, userId, id, services);
+    });
+  }
+  if (configured) await publishMonitorEvent(deps, id, MonitorEvent_Op.UPDATED);
+  return getMonitor(deps, userId, id);
 }
 
 export async function setPaused(deps: Deps, userId: string, id: string, paused: boolean) {
@@ -240,9 +459,16 @@ export async function setPaused(deps: Deps, userId: string, id: string, paused: 
     ? await deps.prisma.$executeRaw`
         UPDATE monitors SET paused_at = COALESCE(paused_at, now())
         WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL`
-    : await deps.prisma.$executeRaw`
-        UPDATE monitors SET paused_at = NULL
-        WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL`;
+    : await deps.prisma.$transaction(async (tx) => {
+        const [cur] = await tx.$queryRaw<{ paused: boolean; heartbeat: boolean }[]>`
+          SELECT paused_at IS NOT NULL AS paused, type = 'HEARTBEAT' AS heartbeat FROM monitors
+          WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL FOR UPDATE`;
+        // Resuming one that runs must not move its deadline or drop a ping that waits to be published.
+        if (cur?.paused && cur.heartbeat) await rearm(tx, id);
+        return tx.$executeRaw`
+          UPDATE monitors SET paused_at = NULL
+          WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL`;
+      });
   if (count !== 1) throw notFound();
   await publishMonitorEvent(deps, id, paused ? MonitorEvent_Op.PAUSED : MonitorEvent_Op.UPDATED);
   return getMonitor(deps, userId, id);
@@ -274,18 +500,25 @@ async function assertOwned(deps: Deps, userId: string, id: string): Promise<void
   if (n !== 1) throw notFound();
 }
 
+/** `errorClass` says why a cron job's run failed or is unknown. The other types have one per region, so theirs is null. */
 export async function listRounds(deps: Deps, userId: string, id: string, limit: number) {
-  await assertOwned(deps, userId, id);
+  const type = await monitorType(deps, userId, id);
+  if (type === undefined) throw notFound();
+  const [column, join] = type === "HEARTBEAT"
+    ? [Prisma.sql`c.error_class`, Prisma.sql`
+        LEFT JOIN check_results c ON c.monitor_id = r.monitor_id AND c.scheduled_at = r.scheduled_at AND c.region = 'hb'`]
+    : [Prisma.sql`NULL::text`, Prisma.empty];
   const rows = await deps.prisma.$queryRaw<Record<string, unknown>[]>`
-    SELECT scheduled_at, expected_regions, quorum::int AS quorum, verdict::text AS verdict, reporting::int AS reporting,
-           failures::int AS failures, closed_at, close_reason::text AS close_reason
-    FROM rounds
-    WHERE monitor_id = ${id}::uuid AND closed_at IS NOT NULL
-    ORDER BY scheduled_at DESC
+    SELECT r.scheduled_at, r.expected_regions, r.quorum::int AS quorum, r.verdict::text AS verdict, r.reporting::int AS reporting,
+           r.failures::int AS failures, r.closed_at, r.close_reason::text AS close_reason, ${column} AS error_class
+    FROM rounds r ${join}
+    WHERE r.monitor_id = ${id}::uuid AND r.closed_at IS NOT NULL
+    ORDER BY r.scheduled_at DESC
     LIMIT ${limit}`;
   return rows.map((r) => ({
     scheduledAt: r.scheduled_at, expectedRegions: r.expected_regions, quorum: r.quorum, verdict: r.verdict,
     reporting: r.reporting, failures: r.failures, closedAt: r.closed_at, closeReason: r.close_reason,
+    errorClass: r.error_class,
   }));
 }
 
@@ -326,6 +559,52 @@ export async function latency(deps: Deps, userId: string, id: string, hours: num
     WHERE monitor_id = ${id}::uuid AND bucket > now() - make_interval(hours => ${hours}::int)
     ORDER BY bucket, region`;
   return rows.map((r) => ({ bucket: r.bucket, region: r.region, p50: r.p50, p95: r.p95 }));
+}
+
+/** At most this many slowdowns in one answer, the newest. */
+const REGRESSION_LIMIT = 100;
+/** Two cities belong to one slowdown when they noticed it at most this many checks apart (evaluator, agreeIntervals). */
+const AGREE_INTERVALS = 15;
+
+export type RegressionView = {
+  id: string; group: string; region: string; changepointAt: Date; detectedAt: Date; beforeMs: number; afterMs: number;
+  deploy: { service: string; version: string; deployedAt: Date } | null;
+};
+
+/**
+ * Lasting slowdowns found in the last `hours`, newest first, one row per city. Rows with the same `group` are one
+ * slowdown seen by several cities; it is the id of that slowdown's first row here, not a stored value.
+ */
+export async function regressions(deps: Deps, userId: string, id: string, hours: number): Promise<RegressionView[]> {
+  await assertOwned(deps, userId, id);
+  const rows = await deps.prisma.$queryRaw<{
+    id: string; region: string; changepoint_at: Date; detected_at: Date; before_ms: number; after_ms: number; interval_s: number;
+    service: string | null; version: string | null; deployed_at: Date | null;
+  }[]>`
+    SELECT r.id::text AS id, r.region, r.changepoint_at, r.detected_at, r.before_ms, r.after_ms, m.interval_s,
+           d.service, d.version, d.deployed_at
+    FROM regressions r
+    JOIN monitors m ON m.id = r.monitor_id AND m.user_id = r.user_id
+    LEFT JOIN deploys d ON d.id = r.deploy_id AND d.user_id = r.user_id
+    WHERE r.monitor_id = ${id}::uuid AND r.user_id = ${userId}::uuid
+      AND r.detected_at > now() - make_interval(hours => ${hours}::int)
+    ORDER BY r.detected_at DESC, r.region DESC
+    LIMIT ${REGRESSION_LIMIT}`;
+  let group = { id: "", last: 0, regions: new Set<string>() };
+  return rows.reverse().map((r) => {
+    const at = r.detected_at.getTime();
+    if (group.id === "" || group.regions.has(r.region) || at - group.last > AGREE_INTERVALS * r.interval_s * 1000) {
+      group = { id: r.id, last: at, regions: new Set() };
+    }
+    group.last = at;
+    group.regions.add(r.region);
+    return {
+      id: r.id, group: group.id, region: r.region, changepointAt: r.changepoint_at, detectedAt: r.detected_at,
+      beforeMs: r.before_ms, afterMs: r.after_ms,
+      deploy: r.service !== null && r.version !== null && r.deployed_at !== null
+        ? { service: r.service, version: r.version, deployedAt: r.deployed_at } : null,
+    };
+  }).reverse();
 }
 
 /** DATABASE 5.6, raw checks; the window is `minutes` instead of a fixed hour. */

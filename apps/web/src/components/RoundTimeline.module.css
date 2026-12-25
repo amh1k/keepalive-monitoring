@@ -214,6 +214,11 @@
   font: 12px/1.5 var(--mono);
 }
 
+/* The list of deploys goes to the edges of the panel, as below the latency chart. */
+.deploys {
+  margin: 16px -18px -18px;
+}
+
 /* The same height with and without the button, so going back moves nothing. */
 .status {
   display: flex;
@@ -245,6 +250,12 @@
 
   .times {
     margin-left: calc(var(--label) + 8px);
+  }
+}
+
+@media (max-width: 640px) {
+  .deploys {
+    margin: 14px -12px -14px;
   }
 }
 

@@ -14,7 +14,7 @@ import {
   verdictName,
   withAsOf,
 } from "../../src/live/merge";
-import { detail, isoAt, latest, liveJson, MID, MID2, summary, T } from "../fixtures";
+import { cronDetail, detail, isoAt, latest, liveJson, MID, MID2, summary, T } from "../fixtures";
 
 const live = (j: object): LiveUpdate => fromJsonString(LiveUpdateSchema, JSON.stringify(j), { ignoreUnknownFields: true });
 const point = (region: string, at: number, totalMs = 100): CheckPoint => ({
@@ -26,6 +26,43 @@ describe("merge", () => {
     const d = withAsOf(detail({ latest: [latest("fra", T), latest("iad", T + 5000)] }));
     expect(d.asOf).toBe(T + 5000);
     expect(withAsOf(detail({ latest: [] })).asOf).toBe(0);
+  });
+
+  describe("a cron job", () => {
+    const DAY = 86_400_000;
+    const hb = (at: number, verdict: string, result: object) =>
+      live({
+        monitorId: MID, verdict, verdictSinceMs: String(at), regions: {},
+        results: [{ result: { monitorId: MID, region: "hb", scheduledAtMs: String(at), startedAtMs: String(at), ...result }, late: false }],
+      });
+
+    it("an hb result updates the page live", () => {
+      const m = applyLive(withAsOf(cronDetail()), hb(T + DAY, "VERDICT_UP", { ok: true, timings: { totalMs: 9000 } }));
+      expect(m.heartbeat).toMatchObject({ lastPingAt: isoAt(T + DAY), lastPingOk: true, lastRunMs: 9000, nextDueAt: isoAt(T + 2 * DAY) });
+      expect(m.latest).toHaveLength(1);
+      expect(m.latest[0]).toMatchObject({ region: "hb", scheduledAt: isoAt(T + DAY), totalMs: 9000 });
+      // Not a city, so never among the cities' answers, even if a message names it.
+      const named = applyLive(m, live({ monitorId: MID, verdict: "VERDICT_UP", verdictSinceMs: String(T), regions: { hb: { ok: true } }, results: [] }));
+      expect(named.state).toEqual({ verdict: "UP", verdictSince: isoAt(T), regionStatus: {} });
+      expect(applyLiveToList([summary(MID, "Job")], live({ monitorId: MID, verdict: "VERDICT_UP", regions: { hb: { ok: true } } }))[0]?.state?.regionStatus).toEqual({});
+    });
+
+    it("a failed run is a ping; a missed or unjudged one is not", () => {
+      const m = withAsOf(cronDetail());
+      const failed = applyLive(m, hb(T + DAY, "VERDICT_DOWN", { ok: false, errorClass: "HEARTBEAT_FAILED" }));
+      expect(failed.heartbeat).toMatchObject({ lastPingAt: isoAt(T + DAY), lastPingOk: false, lastRunMs: null });
+      const missed = applyLive(m, hb(T + DAY, "VERDICT_DOWN", { ok: false, errorClass: "HEARTBEAT_MISSED" }));
+      expect(missed.heartbeat).toEqual(m.heartbeat);
+      expect(missed.state?.verdict).toBe("DOWN");
+      const gap = applyLive(m, hb(T + DAY, "VERDICT_UP", { ok: false, errorClass: "PROBE_UNAVAILABLE", errorDetail: "INGEST_GAP" }));
+      expect(gap.heartbeat).toEqual(m.heartbeat);
+    });
+
+    it("an older snapshot keeps the newer ping but brings the new settings", () => {
+      const m = applyLive(withAsOf(cronDetail()), hb(T + DAY, "VERDICT_UP", { ok: true }));
+      const merged = mergeSnapshot(m, withAsOf(cronDetail({ tokenPrefix: "Zz9999", graceS: 60 })));
+      expect(merged.heartbeat).toMatchObject({ lastPingAt: isoAt(T + DAY), nextDueAt: isoAt(T + 2 * DAY), tokenPrefix: "Zz9999", graceS: 60 });
+    });
   });
 
   it("a stale snapshot never overwrites a newer live update", () => {
@@ -74,6 +111,11 @@ describe("merge", () => {
       `fra@${isoAt(T + 60_000)}`,
     ]);
     expect(out[0]!.totalMs).toBe(150);
+  });
+
+  it("a live result keeps the cold start that a read found", () => {
+    const read = { ...point("fra", T), isColdStart: true };
+    expect(mergeChecks([read], [{ ...point("fra", T), isAnomaly: true }], 60 * 60_000, T + 1000)).toEqual([read]);
   });
 
   it("verdictName and checkFromLive", () => {

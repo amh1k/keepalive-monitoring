@@ -3,6 +3,7 @@ package probe
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/amh1k/keepalive-monitoring/pkg/checks"
 	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
 	"github.com/amh1k/keepalive-monitoring/pkg/pipeline"
 	"github.com/amh1k/keepalive-monitoring/pkg/probeauth"
@@ -149,6 +151,49 @@ func TestRunsTheBatchInParallel(t *testing.T) {
 		if r.MonitorId != fmt.Sprintf("m%d", i) || !r.Ok {
 			t.Fatalf("result %d: %v", i, r)
 		}
+	}
+}
+
+func TestHandlerRunsEveryType(t *testing.T) {
+	web, _ := countingServer(t, 0, 200)
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	t.Cleanup(secure.Close)
+	cfg := testConfig()
+	cfg.Checks.RootCAs = x509.NewCertPool()
+	cfg.Checks.RootCAs.AddCert(secure.Certificate())
+
+	b := makeBatch("fra", time.Now().UnixMilli(), web.URL, web.Listener.Addr().String(), secure.Listener.Addr().String(), "", "", "x")
+	for i, typ := range []kapb.CheckSpec_Type{
+		kapb.CheckSpec_TYPE_HTTP, kapb.CheckSpec_TYPE_TCP, kapb.CheckSpec_TYPE_TLS,
+		kapb.CheckSpec_TYPE_TCP, kapb.CheckSpec_TYPE_TLS, kapb.CheckSpec_TYPE_UNSPECIFIED,
+	} {
+		b.Checks[i].Spec.Type = typ
+	}
+	b.Checks = append(b.Checks, &kapb.CheckRequest{MonitorId: "m6"}) // no spec
+	s, res := call(t, NewHandler(cfg), b)
+	if s != http.StatusOK || len(res.Results) != 7 {
+		t.Fatalf("status %d, %d results", s, len(res.Results))
+	}
+	for i, r := range res.Results {
+		if r.MonitorId != fmt.Sprintf("m%d", i) {
+			t.Errorf("result %d belongs to %q", i, r.MonitorId)
+		}
+		if i < 3 && !r.Ok {
+			t.Errorf("result %d: class=%q detail=%q", i, r.ErrorClass, r.ErrorDetail)
+		}
+		if i >= 3 && (r.Ok || r.ErrorClass != checks.UnknownError || r.ErrorDetail == "") {
+			t.Errorf("result %d: ok=%v class=%q detail=%q", i, r.Ok, r.ErrorClass, r.ErrorDetail)
+		}
+	}
+	web1, tcp, tls := res.Results[0], res.Results[1], res.Results[2]
+	if web1.StatusCode != 200 || web1.Timings.TtfbMs == nil {
+		t.Errorf("HTTP result %v", web1)
+	}
+	if tcp.StatusCode != 0 || tcp.Timings.TlsMs != nil || tcp.Timings.TtfbMs != nil {
+		t.Errorf("TCP result %v", tcp)
+	}
+	if tls.TlsNotAfterMs == nil || tls.TlsNotBeforeMs == nil || tls.Timings.TlsMs == nil {
+		t.Errorf("TLS result %v", tls)
 	}
 }
 

@@ -12,8 +12,19 @@ const listQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 
+/** Public text: Postgres can't store NUL, and lone surrogates aren't valid text. Line breaks and tabs are fine. */
+const updateSchema = z.strictObject({
+  message: z.string().trim().min(1).max(1000)
+    .regex(/^(?:[^\p{Cc}\p{Cs}]|[\n\r\t])*$/u, "Control characters aren't allowed"),
+});
+
 export function incidentsRouter(deps: Deps): Router {
   const r = Router();
+  // Before requireUser, so its 401 has the header too.
+  r.use((_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
   r.use(requireUser(deps));
   const id = (params: unknown): string => {
     const p = idParam.safeParse(params);
@@ -28,6 +39,12 @@ export function incidentsRouter(deps: Deps): Router {
   });
   r.post("/:id/ack", async (req, res) => {
     res.json({ incident: await svc.acknowledge(deps, req.user!, id(req.params)) });
+  });
+  r.post("/:id/updates", async (req, res) => {
+    if (req.user!.isGuest) throw new HttpError(403, "GUEST_NOT_ALLOWED", "Create an account to post public updates");
+    const incidentId = id(req.params);
+    const { message } = updateSchema.parse(req.body ?? {});
+    res.status(201).json({ update: await svc.postUpdate(deps, req.user!.id, incidentId, message) });
   });
   return r;
 }

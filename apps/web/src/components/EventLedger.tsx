@@ -1,11 +1,13 @@
 import type { IncidentAlert, TimelineEvent } from "../api/types";
 import { cx } from "../landing/motion";
 import s from "./app.module.css";
+import { CAUSE, cronCause } from "./cron";
 import { joinCities, useCityName } from "./regions";
 import { utcTime } from "./StatusCell";
+import { utcWhen } from "./when";
 
 const ACTOR: Record<TimelineEvent["actor"], string> = { system: "system", user: "you", link: "from a link" };
-const TONE: Record<string, string | undefined> = { OPENED: s.kOpened, ALERT_FAILED: s.kOpened, ACKNOWLEDGED: s.kAck, RESOLVED: s.kResolved };
+const TONE: Record<string, string | undefined> = { OPENED: s.kOpened, ALERT_FAILED: s.kOpened, ACKNOWLEDGED: s.kAck, RESOLVED: s.kResolved, STATUS_UPDATE: s.kPublic };
 
 const CHANNEL: Record<string, string> = { WEBHOOK: "Webhook", DISCORD: "Discord", SLACK: "Slack", EMAIL: "Email" };
 
@@ -40,8 +42,11 @@ export function eventSentence(e: TimelineEvent, alerts: IncidentAlert[], city: (
 
   switch (e.kind) {
     case "OPENED": {
-      const cities = Array.isArray(d.failing_regions) ? d.failing_regions.map((r) => city(String(r))) : [];
+      const codes = Array.isArray(d.failing_regions) ? d.failing_regions.map(String) : [];
       const cls = text(d.error_class);
+      const cause = cronCause({ errorClass: cls, failingRegions: codes });
+      if (cause) return `Incident opened${because || `: ${CAUSE[cause]}`}`;
+      const cities = codes.map(city);
       if (cities.length === 0) return `Incident opened${cls ? ` with ${cls}` : ""}${because}`;
       return `Incident opened. ${joinCities(cities)} failed${cls ? ` with ${cls}` : ""}${because}`;
     }
@@ -59,6 +64,14 @@ export function eventSentence(e: TimelineEvent, alerts: IncidentAlert[], city: (
       return `Incident acknowledged${because}`;
     case "RESOLVED":
       return `Incident resolved${because}`;
+    // The owner's own words, as visitors of the status page read them.
+    case "STATUS_UPDATE":
+      return `Public update: ${text(d.body) ?? "no text"}`;
+    case "DEPLOY_DETECTED": {
+      const what = [text(d.service), text(d.version)].filter(Boolean).join(" ") || "A new version";
+      const at = text(d.deployed_at);
+      return `${what} was deployed${at && !Number.isNaN(Date.parse(at)) ? ` at ${utcWhen(at)} UTC` : ""} and may be related`;
+    }
     // Kinds the database allows but nothing writes yet.
     default:
       return `${words(e.kind)}${channel ? `, ${channel}` : ""}${event ? `, ${message}` : ""}${how}${because}`;

@@ -19,7 +19,8 @@ type PayloadMonitor struct {
 }
 
 // AlertPayload is payload v1 of an incident outbox row (D50); the notifier can't read monitors,
-// so it carries everything a message needs. Shape pinned by proto/testdata/alert_payload_*.json.
+// so it carries everything a message needs. A cron job has host "" and the one
+// region "hb". Shape pinned by proto/testdata/alert_payload_*.json.
 type AlertPayload struct {
 	V               int            `json:"v"`
 	Event           string         `json:"event"`

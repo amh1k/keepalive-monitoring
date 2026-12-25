@@ -3,6 +3,7 @@ import {
   client, closeOwnerDb, confirmationLink, linkToken, makeApp, ownerDb, sessionCookies, signInGuest, signUp, type TestApp,
   uniqueEmail,
 } from "./helpers.js";
+import { newPingToken } from "../../src/monitors/heartbeats.js";
 import { describeDb } from "./setup.js";
 
 const PASSWORD = "correct horse battery";
@@ -114,5 +115,72 @@ describeDb("guest into an existing account", () => {
     expect(ok.status).toBe(200);
     expect((await own(reg.body.user.id)).map((r) => r.name)).toEqual(["carried-0"]);
     expect(await exists(g.id)).toBe(false);
+  });
+
+  const addCrons = async (userId: string, n: number) => {
+    const made: { id: string; token: string }[] = [];
+    for (let i = 0; i < n; i++) {
+      const { token, hash, prefix } = newPingToken();
+      const { rows } = await ownerDb().query(
+        `WITH m AS (INSERT INTO monitors (user_id, type, name, regions) VALUES ($1, 'HEARTBEAT', $2, '{}') RETURNING id)
+         INSERT INTO heartbeats (monitor_id, token_hash, token_prefix, period_s) SELECT id, $3, $4, 3600 FROM m RETURNING monitor_id`,
+        [userId, `cron-${i}`, hash, prefix]);
+      made.push({ id: rows[0].monitor_id, token });
+    }
+    return made;
+  };
+
+  it("a guest's cron job moves with its ping URL while there is room for it", async () => {
+    const m = await signUp(t.app, "cron-room");
+    await addCrons(m.id, 9);
+    const g = await signInGuest(t.app);
+    const [cron] = await addCrons(g.id, 1);
+    const res = await loginAs(await emailOf(m.id), g.cookie);
+    expect(res.body.user.pendingMerge).toBeNull();
+    expect((await own(m.id)).some((r) => r.id === cron!.id)).toBe(true);
+    expect(await exists(g.id)).toBe(false);
+    expect((await client(t.app).get(`/hb/${cron!.token}`)).status).toBe(200);
+  });
+
+  it("over 10 cron jobs the member chooses, although the total has room", async () => {
+    const m = await signUp(t.app, "cron-full");
+    const [first] = await addCrons(m.id, 10);
+    const g = await signInGuest(t.app);
+    const [http] = await addMonitors(g.id, 1, "guest-");
+    const [cron] = await addCrons(g.id, 1);
+    const res = await loginAs(await emailOf(m.id), g.cookie);
+    expect(res.status).toBe(200);
+    expect(res.body.user.pendingMerge).toMatchObject({ room: 10, cronRoom: 0 });
+    expect(res.body.user.pendingMerge.monitors).toContainEqual({ id: cron!.id, name: "cron-0", type: "HEARTBEAT", target: null });
+    const merge = (keep: string[]) =>
+      client(t.app).post("/api/v2/auth/merge").set("Cookie", sessionCookies(res)).send({ keep });
+
+    const both = await merge([http!, cron!.id]);
+    expect(both.status).toBe(409);
+    expect(both.body.error).toEqual({ code: "MERGE_TOO_MANY", message: "Your account has room for 0 more cron job monitors" });
+    // Nothing moved, and the choice still waits.
+    expect(await own(m.id)).toHaveLength(10);
+    expect(await exists(g.id)).toBe(true);
+
+    // The room is counted again: a deleted cron job makes space.
+    await ownerDb().query(`UPDATE monitors SET deleted_at = now() WHERE id = $1`, [first!.id]);
+    const ok = await merge([http!, cron!.id]);
+    expect(ok.status).toBe(200);
+    expect(await own(m.id)).toHaveLength(11);
+    expect((await client(t.app).get(`/hb/${cron!.token}`)).status).toBe(200);
+  });
+
+  it("a cron job that isn't kept goes with the guest, and its URL stops", async () => {
+    const m = await signUp(t.app, "cron-drop");
+    await addCrons(m.id, 10);
+    const g = await signInGuest(t.app);
+    const [http] = await addMonitors(g.id, 1, "guest-");
+    const [cron] = await addCrons(g.id, 1);
+    const res = await loginAs(await emailOf(m.id), g.cookie);
+    const ok = await client(t.app).post("/api/v2/auth/merge").set("Cookie", sessionCookies(res)).send({ keep: [http] });
+    expect(ok.status).toBe(200);
+    expect((await own(m.id)).filter((r) => r.id === http)).toHaveLength(1);
+    expect((await ownerDb().query(`SELECT 1 FROM heartbeats WHERE monitor_id = $1`, [cron!.id])).rows).toEqual([]);
+    expect((await client(t.app).get(`/hb/${cron!.token}`)).status).toBe(404);
   });
 });

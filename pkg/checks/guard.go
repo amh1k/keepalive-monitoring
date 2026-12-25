@@ -1,4 +1,4 @@
-// Package checks runs HTTP and keyword checks for the probe, behind a dial-time SSRF guard.
+// Package checks runs HTTP, keyword, TCP and TLS checks for the probe, behind a dial-time SSRF guard.
 package checks
 
 import (

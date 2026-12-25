@@ -1,8 +1,8 @@
 // End to end against the local stack (npm run dev:stack): scheduler -> probes -> ka:results ->
 // evaluator -> TimescaleDB -> SSE, with both leaders killed along the way.
 import { afterAll, describe, expect, it } from "vitest";
-import { confirmationToken } from "./hooks.js";
-import { apiJson, closeDb, closedRounds, compose, deleteUser, leader, liveEvents, sleep, type Round } from "./stack.js";
+import { bodyOf, confirmationToken, sink } from "./hooks.js";
+import { API_URL, apiJson, closeDb, closedRounds, compose, deleteUser, leader, liveEvents, sleep, type Round } from "./stack.js";
 
 const INTERVAL_S = 30;
 const up = (v: unknown) => v === "UP" || v === "VERDICT_UP";
@@ -15,6 +15,18 @@ async function waitFor<T>(what: string, timeoutMs: number, fn: () => Promise<T |
     if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
     await sleep(everyMs);
   }
+}
+
+/**
+ * Whether the ping address has answered without a gap for `forMs`: the last success is recent and the newest gap ended
+ * before that time. Both are what the scheduler itself judges by (services/scheduler, ingest.go).
+ */
+async function pingAddressHealthy(forMs: number): Promise<boolean> {
+  const redis = async (...args: string[]) => (await compose("exec", "-T", "redis", "redis-cli", ...args)).trim();
+  const okAt = Number(await redis("GET", "ka:hb:ingest_ok_at"));
+  const newestGap = await redis("ZREVRANGE", "ka:hb:gaps", "0", "0"); // "<fromMs>-<toMs>", or nothing
+  const gapEnd = newestGap ? Number(newestGap.split("-")[1]) : 0;
+  return okAt > 0 && Date.now() - okAt < 25_000 && Date.now() - gapEnd > forMs;
 }
 
 describe.sequential("pipeline", () => {
@@ -105,5 +117,52 @@ describe.sequential("pipeline", () => {
       expect(up(r.verdict), `${r.scheduledAt} verdict ${r.verdict}`).toBe(true);
       expect(r.reporting, `${r.scheduledAt} reporting`).toBe(3);
     }
+  });
+
+  it("a missed run alerts and a ping recovers", async () => {
+    const path = `/webhook/cron-${Date.now()}`;
+    const { monitor, pingUrl } = await apiJson("/api/v2/monitors", {
+      method: "POST",
+      json: { type: "HEARTBEAT", name: "e2e cron job", periodS: 60, graceS: 0 },
+    });
+    const { channel } = await apiJson("/api/v2/channels", {
+      method: "POST",
+      json: { type: "WEBHOOK", name: "Cron hook", config: { url: `http://hooksink:8090${path}` } },
+    });
+    await apiJson(`/api/v2/monitors/${monitor.id}/policies`, {
+      method: "PUT",
+      json: { policies: [{ channelId: channel.id, events: ["DOWN", "RECOVERED"] }] },
+    });
+    const hooks = async (event: string) => (await sink.requests(path)).filter((r) => r.headers["X-Keepalive-Event"]?.[0] === event);
+    const runs = async (verdict: string) => (await closedRounds(monitor.id)).filter((r) => r.verdict === verdict);
+    // Pinged as a job does it: no cookies and no Origin.
+    const ping = async () => {
+      const res = await fetch(`${API_URL}${new URL(pingUrl).pathname}`);
+      expect(res.status).toBe(200);
+    };
+
+    // A miss right after an outage of our own is rightly UNKNOWN, and this file has just killed both leaders.
+    await waitFor("two minutes without a gap at the ping address", 4 * 60_000, async () =>
+      (await pingAddressHealthy(2 * 60_000)) ? true : undefined, 5_000);
+
+    await ping();
+    await waitFor("the run of the first ping", 15_000, async () => ((await runs("UP")).length === 1 ? true : undefined));
+    expect(await sink.requests(path)).toHaveLength(0);
+
+    await waitFor("one DOWN", 60_000 + 45_000, async () => ((await hooks("DOWN")).length >= 1 ? true : undefined));
+    const down = bodyOf((await hooks("DOWN"))[0]!);
+    expect(JSON.stringify(down)).toMatch(/No ping by \d\d:\d\d UTC/);
+    expect(JSON.stringify(down)).toContain("HEARTBEAT_MISSED");
+    // The next period is missed as well: the same incident, so no second message.
+    await waitFor("a second missed run", 60_000 + 45_000, async () => ((await runs("DOWN")).length >= 2 ? true : undefined));
+
+    await ping();
+    await waitFor("one RECOVERED", 45_000, async () => ((await hooks("RECOVERED")).length >= 1 ? true : undefined));
+    // Paused before the next deadline, which would open a new incident.
+    await apiJson(`/api/v2/monitors/${monitor.id}/pause`, { method: "POST" });
+    await sleep(10_000);
+    expect(await hooks("DOWN")).toHaveLength(1);
+    expect(await hooks("RECOVERED")).toHaveLength(1);
+    expect(await runs("UNKNOWN")).toHaveLength(0);
   });
 });

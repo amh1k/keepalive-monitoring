@@ -6,7 +6,9 @@ import type { Provider, SignInMethods } from "../api/types";
 import { oauthMessage, PROVIDER_NAME, useStartProvider } from "../auth/oauth";
 import { ProviderIcon } from "../auth/ProviderButtons";
 import s from "../components/app.module.css";
+import { DeployTokens } from "../components/DeployTokens";
 import { LoadError, Loading } from "../components/LoadState";
+import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import st from "./Settings.module.css";
@@ -67,7 +69,7 @@ function ProviderRow({ p, methods, onLink, linking }: {
   );
 }
 
-/** Account settings: for now, how you sign in (password, GitHub, Google). */
+/** Account settings: how you sign in (password, GitHub, Google), and the API tokens for deploys. */
 export function Settings() {
   const me = useMe();
   const [params] = useSearchParams();
@@ -153,6 +155,7 @@ export function Settings() {
           </>
         )}
       </section>
+      {features.deploys && member && <DeployTokens />}
     </section>
   );
 }

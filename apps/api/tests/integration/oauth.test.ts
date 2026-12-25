@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { verifyAccessToken } from "../../src/auth/service.js";
 import type { Logger } from "../../src/lib/log.js";
+import { revokeSessions } from "../../src/lib/sessions.js";
 import { challengeOf, FakeOAuth, G_CLIENT, GH_CLIENT } from "./fake-oauth.js";
 import {
   client, closeOwnerDb, cookieValue, makeApp, ORIGIN, ownerDb, sessionCookies, signInGuest, signUp, type TestApp,
@@ -292,6 +293,18 @@ describeDb("oauth", () => {
     expect(ids).toHaveLength(1);
     expect(ids[0]).toMatchObject({ provider: "github", provider_subject: String(id), email });
     expect(await userByEmail(email)).toBeUndefined(); // the member keeps their own email
+  });
+
+  it("a link started before a password reset can't finish after it", async () => {
+    const member = await signUp(t.app, "linkreset");
+    const b = await begin("github", member.cookie);
+    await revokeSessions(t.deps, member.id);
+    const code = randomUUID();
+    fake.githubCode(code, { id: ghId(), emails: [{ email: uniqueEmail("late"), primary: true, verified: true }] });
+    const res = await callback("github", { code, state: b.state }, b.bind);
+    expect(loginError(res)).toBe("STATE_INVALID");
+    expect(cookieValue(res, "ka_at")).toBeUndefined();
+    expect(await identities(member.id)).toHaveLength(0);
   });
 
   it("linking someone else's identity", async () => {

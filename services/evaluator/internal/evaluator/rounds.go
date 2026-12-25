@@ -3,8 +3,6 @@ package evaluator
 import (
 	"cmp"
 	"slices"
-
-	"github.com/amh1k/keepalive-monitoring/pkg/kapb"
 )
 
 // Close reasons.
@@ -29,9 +27,13 @@ type Round struct {
 	Verdict                    Verdict
 	Reporting, Failures        int
 	Reason                     string // "ALL_REPORTED" | "DEADLINE"; empty while undecided
-	LastReceivedAtMs           int64  // newest ReceivedAtMs of the entries that settled it; 0 for restored rounds
+	LastReceivedAtMs           int64  // newest ReceivedAtMs of the entries that settled it; 0 for restored and heartbeat rounds
+	UnjudgedAtMs               int64  // a missed run found by a second look: the deadline that passed; else 0
 	Traceparent                string // the newest settling entry's; "" for restored rounds until they close
 }
+
+// heartbeat reports whether this is a cron job's round.
+func (r *Round) heartbeat() bool { return slices.Contains(r.ExpectedRegions, heartbeatRegion) }
 
 func (r *Round) decided() bool { return r.Reason != "" }
 
@@ -107,7 +109,7 @@ func (a *Assembler) Restore(r *Round) {
 	}
 }
 
-// Add settles an entry's region in its round (PROBE and PROBE_UNAVAILABLE). The round's metadata
+// Add settles an entry's region in its round (every source but WATERMARK). The round's metadata
 // comes from its first entry, and only the first entry per region counts.
 func (a *Assembler) Add(e Entry) Added {
 	key := RoundKey{e.Result.GetMonitorId(), e.Result.GetScheduledAtMs()}
@@ -135,12 +137,16 @@ func (a *Assembler) Add(e Entry) Added {
 		ms := t.GetTotalMs()
 		v.TotalMs = &ms
 	}
-	v.Eligible = e.Source == kapb.ResultEntry_SOURCE_PROBE && !added.Late && !e.Unhealthy
+	v.Eligible = votes(e.Source) && !added.Late && !e.Unhealthy
+	v.Cert = certOf(e.Result)
 	r.Settled[region] = v
+	r.UnjudgedAtMs = unjudgedDeadline(e.Source, e.Result.GetStartedAtMs(), key.ScheduledAtMs)
 	if e.ReceivedAtMs >= r.LastReceivedAtMs && e.Traceparent != "" {
 		r.Traceparent = e.Traceparent
 	}
-	r.LastReceivedAtMs = max(r.LastReceivedAtMs, e.ReceivedAtMs)
+	if !r.heartbeat() { // theirs is the ping's own time, hours ago when published again: no use for result_to_verdict_ms
+		r.LastReceivedAtMs = max(r.LastReceivedAtMs, e.ReceivedAtMs)
+	}
 	if r.allSettled() {
 		r.decide(ReasonAllReported)
 	}

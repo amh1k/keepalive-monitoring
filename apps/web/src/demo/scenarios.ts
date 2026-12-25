@@ -6,13 +6,19 @@ export const PANEL_MODES = [
 ] as const;
 export type PanelMode = (typeof PANEL_MODES)[number];
 
-export type StepId = "regions" | "verdict" | "incident" | "alert" | "no_incident" | "no_alert" | "resolved" | "recovered" | "latency" | "tls";
+export type StepId = "regions" | "verdict" | "incident" | "alert" | "no_incident" | "no_alert" | "resolved" | "recovered" | "latency" | "tls" | "deploy" | "slowdown";
 export type Step = { id: StepId; label: string; done: boolean; at: string | null; note?: string };
+
+/** The mode a demo deploy comes with. */
+export const DEPLOY_MODE: PanelMode = "slow:1500";
 
 /** How long after a click the panel keeps polling every 2 s. */
 export const SCENARIO_WINDOW_MS = 90_000;
 
 export const CITY: Record<string, string> = { fra: "Frankfurt", iad: "Virginia", sin: "Singapore" };
+
+/** Normal checks needed before a slowdown can be found (apps/api/src/demo/modes.ts). */
+export const NORMAL_CHECKS = 5;
 
 /** Clean rounds needed before "no incident" / "no alert" count as observed. */
 const QUIET_ROUNDS = 3;
@@ -20,7 +26,7 @@ const FLAKY_ROUNDS = 6;
 
 const regionOf = (mode: PanelMode) => (mode.startsWith("down_region:") ? mode.slice("down_region:".length) : null);
 
-export function expectedSteps(mode: PanelMode): Pick<Step, "id" | "label">[] {
+export function expectedSteps(mode: PanelMode, deployed = false): Pick<Step, "id" | "label">[] {
   const r = regionOf(mode);
   if (r) {
     return [
@@ -46,6 +52,7 @@ export function expectedSteps(mode: PanelMode): Pick<Step, "id" | "label">[] {
       ];
     case "slow:1500":
       return [
+        ...(deployed ? [{ id: "deploy" as const, label: "the deploy appears on the chart" }] : []),
         { id: "latency", label: "every city about 1.5 s slower" },
         { id: "verdict", label: "verdict stays Up" },
       ];
@@ -88,7 +95,11 @@ export function observe(mode: PanelMode, s: DemoState, now: number): Step[] {
   const r = regionOf(mode);
   const quiet = r ? QUIET_ROUNDS : FLAKY_ROUNDS;
 
-  return expectedSteps(mode).map(({ id, label }): Step => {
+  const steps = expectedSteps(mode, s.deploy != null);
+  if (mode === DEPLOY_MODE && s.detection) {
+    steps.push({ id: "slowdown", label: s.deploy ? "the slowdown is found, and names the deploy" : "the slowdown is found" });
+  }
+  return steps.map(({ id, label }): Step => {
     const step = (at: string | null, extra: Partial<Step> = {}): Step => ({ id, label, done: at != null, at, ...extra });
     switch (id) {
       case "regions": {
@@ -105,6 +116,18 @@ export function observe(mode: PanelMode, s: DemoState, now: number): Step[] {
       case "verdict": {
         const want = r ? "DEGRADED" : mode === "slow:1500" ? "UP" : "DOWN";
         return step(first((x) => x.verdict === want));
+      }
+      case "deploy":
+        return step(s.deploy?.deployedAt ?? null, s.deploy ? { note: `${s.deploy.service} ${s.deploy.version}` } : {});
+      case "slowdown": {
+        const d = s.detection!;
+        if (d.slowdown) {
+          const by = d.slowdown.deploy;
+          if (s.deploy && by?.version !== s.deploy.version) return step(null, { note: "found, without naming the deploy" });
+          return step(d.slowdown.detectedAt, s.deploy && by ? { note: `${by.service} ${by.version}` } : {});
+        }
+        if (d.normalChecks < NORMAL_CHECKS) return step(null, { note: `only ${d.normalChecks} of the ${NORMAL_CHECKS} normal checks it needs ran before` });
+        return step(null, { note: d.foundBefore ? "takes longer after an earlier slowdown" : "after about 5 slow checks" });
       }
       case "latency":
         return step(first((x) => all(x, (c) => (c.totalMs ?? 0) >= 1500)));
@@ -141,6 +164,19 @@ export function observe(mode: PanelMode, s: DemoState, now: number): Step[] {
         return step(null);
     }
   }).map((st) => (now < since ? { ...st, done: false, at: null } : st));
+}
+
+/** What the demo needs before it can find a slowdown, as a sentence. Empty while a slow mode runs: the steps say it. */
+export function beforeSlowdown(s: DemoState): string {
+  const d = s.detection;
+  if (!d || s.mode === DEPLOY_MODE) return "";
+  const few = d.normalChecks < NORMAL_CHECKS;
+  if (d.foundBefore || (few && d.slowSeen)) {
+    return "This demo already had slow answers, and they are now part of what counts as usual. Finding the next slowdown can take an hour of normal checks or longer.";
+  }
+  return few
+    ? `Finding a slowdown needs ${NORMAL_CHECKS} normal checks first (${d.normalChecks} of ${NORMAL_CHECKS}). Restore runs 4 in about 30 s.`
+    : `${NORMAL_CHECKS} normal checks have run, so a slowdown can be found.`;
 }
 
 /** 2 s while a scenario settles, then back to the 60 s safety net. */

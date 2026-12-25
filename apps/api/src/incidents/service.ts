@@ -32,11 +32,19 @@ export async function listIncidents(
   return rows.map(incidentView);
 }
 
+type EventRow = { id: bigint; at: Date; kind: string; actor_user_id: string | null; data: Record<string, unknown> };
+
+const timelineEvent = (e: EventRow): TimelineEvent => ({
+  id: String(e.id), at: e.at.toISOString(), kind: e.kind,
+  actor: e.actor_user_id ? "user" : e.data?.via === "link" ? "link" : "system",
+  data: e.data ?? {},
+});
+
 export async function getIncident(deps: Deps, userId: string, id: string): Promise<IncidentDetail> {
   const row = await loadOne(deps, id, userId);
   if (!row) throw notFound();
-  const [events, alerts] = await Promise.all([
-    deps.prisma.$queryRaw<{ id: bigint; at: Date; kind: string; actor_user_id: string | null; data: Record<string, unknown> }[]>`
+  const [events, alerts, deploys] = await Promise.all([
+    deps.prisma.$queryRaw<EventRow[]>`
       SELECT id, at, kind::text AS kind, actor_user_id, data FROM incident_events
       WHERE incident_id = ${id}::uuid ORDER BY at, id`,
     deps.prisma.$queryRaw<Record<string, unknown>[]>`
@@ -45,20 +53,23 @@ export async function getIncident(deps: Deps, userId: string, id: string): Promi
       FROM outbox o JOIN notification_channels c ON c.id = o.channel_id
       WHERE o.incident_id = ${id}::uuid AND o.user_id = ${userId}::uuid
       ORDER BY o.created_at, o.id`,
+    deps.prisma.$queryRaw<{ id: string; service: string; version: string; deployed_at: Date }[]>`
+      SELECT d.id, d.service, d.version, d.deployed_at
+      FROM incidents i JOIN deploys d ON d.id = i.suspected_deploy_id AND d.user_id = i.user_id
+      WHERE i.id = ${id}::uuid AND i.user_id = ${userId}::uuid`,
   ]);
-  const timeline: TimelineEvent[] = events.map((e) => ({
-    id: String(e.id), at: e.at.toISOString(), kind: e.kind,
-    actor: e.actor_user_id ? "user" : e.data?.via === "link" ? "link" : "system",
-    data: e.data ?? {},
-  }));
+  const deploy = deploys[0];
   return {
     ...incidentView(row),
-    timeline,
+    timeline: events.map(timelineEvent),
     alerts: alerts.map((a) => ({
       id: a.id, channelId: a.channel_id, channelName: a.channel_name, channelType: a.channel_type, event: a.event,
       status: a.status, attempts: a.attempts, lastError: a.last_error,
       deliveredAt: (a.delivered_at as Date | null)?.toISOString() ?? null,
     }) as IncidentAlert),
+    suspectedDeploy: deploy
+      ? { id: deploy.id, service: deploy.service, version: deploy.version, deployedAt: deploy.deployed_at.toISOString() }
+      : null,
   };
 }
 
@@ -87,6 +98,31 @@ async function ack(deps: Deps, id: string, actor: string | null, userId?: string
 export async function acknowledge(deps: Deps, user: User, id: string): Promise<IncidentView> {
   if (!(await loadOne(deps, id, user.id))) throw notFound();
   return incidentView(await ack(deps, id, user.id, user.id));
+}
+
+/** Public updates one incident can have. */
+export const UPDATE_LIMIT = 20;
+
+/** Adds a public update to the timeline. Events are append-only: a mistake is corrected with another update. */
+export async function postUpdate(deps: Deps, userId: string, id: string, message: string): Promise<TimelineEvent> {
+  return deps.prisma.$transaction(async (tx) => {
+    // Serialises posts per incident, so parallel requests can't overshoot the limit. NO KEY: the evaluator
+    // and the notifier can still add their events meanwhile.
+    const own = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM incidents WHERE id = ${id}::uuid AND user_id = ${userId}::uuid FOR NO KEY UPDATE`;
+    if (!own[0]) throw notFound();
+    const [c] = await tx.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM incident_events WHERE incident_id = ${id}::uuid AND kind = 'STATUS_UPDATE'`;
+    if (c!.n >= UPDATE_LIMIT) {
+      throw new HttpError(409, "STATUS_UPDATE_LIMIT", `An incident can have at most ${UPDATE_LIMIT} public updates`);
+    }
+    // clock_timestamp(): now() is when this transaction began, before it waited for the lock.
+    const [row] = await tx.$queryRaw<EventRow[]>`
+      INSERT INTO incident_events (incident_id, at, kind, actor_user_id, is_public, data)
+      VALUES (${id}::uuid, clock_timestamp(), 'STATUS_UPDATE', ${userId}::uuid, true, ${JSON.stringify({ body: message })}::jsonb)
+      RETURNING id, at, kind::text AS kind, actor_user_id, data`;
+    return timelineEvent(row!);
+  });
 }
 
 function linkSubject(deps: Deps, token: string): string {

@@ -136,6 +136,30 @@ func TestValidRowsAreAccepted(t *testing.T) {
 	}
 }
 
+// Account mail is the only outbox row without a channel, and it always says what it is.
+func TestOutboxAccountKinds(t *testing.T) {
+	insert := func(t *testing.T, payload string) error {
+		return inWorld(t, func(ctx context.Context, tx pgx.Tx, w world) error {
+			return exec(ctx, tx, `INSERT INTO outbox (idempotency_key, user_id, event_type, payload)
+			                      VALUES (gen_random_uuid()::text, $1, 'TEST', $2::text::jsonb)`, w.A.user, payload)
+		})
+	}
+	for _, kind := range []string{"confirm_account", "reset_password", "reset_provider_only", "password_changed"} {
+		t.Run(kind, func(t *testing.T) {
+			if err := insert(t, `{"kind":"`+kind+`"}`); err != nil {
+				t.Fatalf("account mail refused: %v", err)
+			}
+		})
+	}
+	for name, payload := range map[string]string{
+		"unknown kind": `{"kind":"other"}`, "missing kind": `{}`, "null kind": `{"kind":null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			expectViolation(t, insert(t, payload), checkViolation, "outbox_channel_or_account")
+		})
+	}
+}
+
 // A monitor has at most one incident that isn't resolved. The evaluator relies on this to open
 // exactly one incident (and send one alert) even when it processes the same failure twice.
 func TestOneUnresolvedIncidentPerMonitor(t *testing.T) {

@@ -29,6 +29,10 @@ export type Config = {
   oauth: { github: OAuthClient | null; google: OAuthClient | null };
   /** KA_FAST_LANE_MONTHLY_CAP: fast-lane invocations per UTC month (D60); the API only reports it. */
   fastLaneMonthlyCap: number;
+  /** KA_STATUS_URL: where public status pages are served. No trailing slash. */
+  statusUrl: string | null;
+  /** KA_PORT_CHECKS=on: TCP and TLS monitors may be created (D105). */
+  portChecks: boolean;
 };
 
 export type OAuthClient = { clientId: string; clientSecret: string };
@@ -134,6 +138,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const fastLaneMonthlyCap = int("KA_FAST_LANE_MONTHLY_CAP", 100_000, 0);
 
   const apiUrl = optionalUrl("KA_API_URL", null);
+  const statusUrl = optionalUrl("KA_STATUS_URL", null);
+  const portChecks = env.KA_PORT_CHECKS?.trim() === "on";
   const client = (prefix: string): OAuthClient | null => {
     const clientId = env[`${prefix}_CLIENT_ID`]?.trim() ?? "";
     const clientSecret = env[`${prefix}_CLIENT_SECRET`]?.trim() ?? "";
@@ -152,6 +158,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     nodeEnv, port, databaseUrl, redisUrl, jwtSecret, encKeys, webOrigins,
     trustProxy, cookieSecure, ssrfAllow, maxMonitorsTotal,
     targetDenylist: parseDenylist(env.KA_TARGET_DENYLIST),
-    linkSecret, webUrl, demo, fastLaneMonthlyCap, apiUrl, oauth,
+    linkSecret, webUrl, demo, fastLaneMonthlyCap, apiUrl, oauth, statusUrl, portChecks,
   };
 }

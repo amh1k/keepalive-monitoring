@@ -1,4 +1,4 @@
-// Signed links for acknowledging an incident and verifying an email channel (D54).
+// Signed links for acknowledging an incident, confirming an address and resetting a password (D54, D75).
 // Token = base64url(JSON {p, s, e}) + "." + base64url(HMAC-SHA256(secret, "<p>." + payload)).
 // The purpose is inside the MAC, so a token for one purpose never verifies for another.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
@@ -6,12 +6,14 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 /** Binds a link to the address it was sent to, so a link for an old address can't confirm a new one. */
 export const addressTag = (to: string) => createHash("sha256").update(to.toLowerCase()).digest("hex").slice(0, 32);
 
-export type LinkPurpose = "ack" | "verify-email" | "confirm-account";
+export type LinkPurpose = "ack" | "verify-email" | "confirm-account" | "reset-password";
 export type LinkCheck = { ok: true; subject: string } | { ok: false; reason: "invalid" | "expired" };
 
 /** 7 days for ack links (signed by the notifier), 24 h for email verification and account confirmation (signed by the API). */
 export const ACK_LINK_TTL_S = 7 * 24 * 3600;
 export const VERIFY_LINK_TTL_S = 24 * 3600;
+/** Password reset links, signed by the API. */
+export const RESET_LINK_TTL_S = 30 * 60;
 
 const b64url = (b: Buffer) => b.toString("base64url");
 const mac = (secret: string, purpose: string, payload: string) =>
