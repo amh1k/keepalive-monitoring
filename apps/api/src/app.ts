@@ -1,3 +1,4 @@
+import type { OAuthEndpoints } from "./auth/oauth/providers.js";
 import { randomUUID } from "node:crypto";
 import cookieParser from "cookie-parser";
 import cors from "cors";
@@ -5,25 +6,38 @@ import express from "express";
 import type { RequestHandler } from "express";
 import { rateLimit } from "express-rate-limit";
 import { RedisStore, type RedisReply } from "rate-limit-redis";
+import { alertsRouter } from "./alerts/routes.js";
+import { ackRouter } from "./ack/routes.js";
 import { authRouter } from "./auth/routes.js";
+import { channelsRouter } from "./channels/routes.js";
 import type { Config } from "./config.js";
 import type { PrismaClient } from "./lib/db.js";
 import { errorHandler, HttpError, notFoundHandler } from "./lib/errors.js";
 import type { Logger } from "./lib/log.js";
 import { requestContext, traceMiddleware } from "./lib/trace.js";
+import { redactPath } from "./lib/redact.js";
 import type { Redis } from "./lib/redis.js";
+import { demoRouter } from "./demo/routes.js";
+import { incidentsRouter } from "./incidents/routes.js";
 import { LiveHub } from "./live/hub.js";
 import { liveRouter } from "./live/routes.js";
 import { monitorsRouter } from "./monitors/routes.js";
 import { regionsRouter } from "./regions/routes.js";
 
-export type Deps = { config: Config; prisma: PrismaClient; redis: Redis; subscriber: Redis; log: Logger };
+export type Deps = {
+  config: Config; prisma: PrismaClient; redis: Redis; subscriber: Redis; log: Logger;
+  /** Tests only: a fake GitHub and Google (D72). Production always uses OAUTH_ENDPOINTS. */
+  oauthEndpoints?: OAuthEndpoints;
+};
 
 const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const MIN = 60_000;
 
 /** A Redis-backed limiter that fails open while Redis is down (Review Focus 4). */
-function limiter(deps: Deps, name: string, windowMs: number, limit: number): RequestHandler {
+function limiter(
+  deps: Deps, name: string, windowMs: number, limit: number,
+  keyGenerator?: (req: Parameters<RequestHandler>[0]) => string,
+): RequestHandler {
   const store = new RedisStore({
     prefix: `ka:rl:${name}:`,
     sendCommand: (command: string, ...args: string[]) =>
@@ -39,6 +53,7 @@ function limiter(deps: Deps, name: string, windowMs: number, limit: number): Req
     limit,
     store,
     passOnStoreError: true,
+    ...(keyGenerator && { keyGenerator }),
     standardHeaders: "draft-8",
     legacyHeaders: false,
     handler: (_req, _res, next) =>
@@ -59,7 +74,7 @@ export function requestLog(log: Logger): RequestHandler {
       done = true;
       log.info("request", {
         method: req.method,
-        path,
+        path: redactPath(path),
         status: res.statusCode,
         ms: Math.round(performance.now() - start),
         request_id: req.id,
@@ -125,6 +140,12 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
   app.use("/api/v2/live", liveRouter(deps, new LiveHub(deps.subscriber, deps.log), opts.heartbeatMs));
   app.use("/api/v2/regions", regionsRouter(deps));
   app.use("/api/v2/monitors", monitorsRouter(deps));
+  // Test sends: 5 per 10 min per user (the route runs after requireUser).
+  app.use("/api/v2/channels", channelsRouter(deps, { test: limiter(deps, "test", 10 * MIN, 5, (req) => req.user!.id) }));
+  app.use("/api/v2/alerts", alertsRouter(deps));
+  app.use("/api/v2/incidents", incidentsRouter(deps));
+  app.use("/api/v2/demo", demoRouter(deps));
+  app.use("/api/v2/ack", ackRouter(deps, limiter(deps, "ack", 15 * MIN, 20)));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

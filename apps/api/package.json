@@ -7,8 +7,10 @@
     "dev": "tsx watch src/index.ts",
     "build": "prisma generate && tsc -p tsconfig.build.json",
     "start": "node dist/src/index.js",
+    "notifier": "node dist/src/notifier/main.js",
+    "dev:notifier": "tsx watch src/notifier/main.ts",
     "test:unit": "vitest run tests/unit",
-    "test:integration": "vitest run tests/integration --file-parallelism=false"
+    "test:integration": "vitest run tests/integration --no-file-parallelism"
   },
   "keywords": [],
   "author": "",

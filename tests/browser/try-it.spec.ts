@@ -1,8 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { BASE_URL, LOCAL, TARGET } from "./env.ts";
+import { BASE_URL, CLEANUP, TARGET } from "./env.ts";
 
 /** The landing page's "Try it" button; the hero and the closing call to action both have one. */
-const TRY = "Check from 3 regions";
+const TRY = "Check from 3 cities";
+/** Starts a guest without an address: the check button asks for one. */
+const DEMO = /^Or try the demo/;
 
 /** No horizontal scrolling on the page currently shown. */
 async function expectNoHorizontalScroll(page: Page) {
@@ -26,8 +28,12 @@ test("try it: results from 3 regions in under 10 s", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expectNoHorizontalScroll(page);
-  await page.getByRole("button", { name: TRY }).first().click();
+  await page.getByRole("button", { name: DEMO }).first().click();
 
+  // The demo opens on the guest dashboard (D66); add a monitor from there.
+  await page.waitForURL(/\/app$/);
+  await expectNoHorizontalScroll(page);
+  await page.getByRole("link", { name: "Add monitor" }).click();
   await page.waitForURL("**/app/monitors/new");
   await expectNoHorizontalScroll(page);
   await page.getByLabel("URL").fill(TARGET);
@@ -42,7 +48,7 @@ test("try it: results from 3 regions in under 10 s", async ({ page }) => {
   await expect(page.locator('[data-testid^="waterfall-"]')).toHaveCount(3);
   await expectNoHorizontalScroll(page);
 
-  if (LOCAL) {
+  if (CLEANUP) {
     const { API_URL, deleteUser, closeDb } = await import("../e2e/stack.ts");
     const res = await page.request.get(`${API_URL}/api/v2/auth/me`, { headers: { Origin: BASE_URL } });
     expect(res.ok()).toBe(true);

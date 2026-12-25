@@ -75,6 +75,7 @@ export type CheckPoint = {
   scheduledAt: string;
   region: string;
   ok: boolean;
+  errorClass: string | null;
   dnsMs: number | null;
   connectMs: number | null;
   tlsMs: number | null;
@@ -83,6 +84,9 @@ export type CheckPoint = {
   isAnomaly: boolean;
   isColdStart: boolean;
 };
+
+/** One closed round on the dashboard: every region that was asked, true for passed, null for no answer. */
+export type HistoryRound = { scheduledAt: string; verdict: VerdictName; regions: Record<string, boolean | null> };
 
 export type RoundRow = {
   scheduledAt: string;
@@ -97,7 +101,23 @@ export type RoundRow = {
 
 export type LatencyPoint = { bucket: string; region: string; p50: number; p95: number };
 
-export type User = { id: string; email: string | null; isGuest: boolean; guestExpiresAt: string | null };
+/** Guest monitors that didn't fit into the account, waiting for the member to pick (guest-to-account design). */
+export type PendingMerge = { room: number; monitors: { id: string; name: string; type: string; target: string | null }[] };
+
+export type User = {
+  id: string; email: string | null; isGuest: boolean; guestExpiresAt: string | null; hasPassword?: boolean;
+  /** The address waiting for its confirmation link. */
+  pendingEmail?: string | null;
+  emailConfirmed?: boolean;
+  pendingMerge?: PendingMerge | null;
+};
+
+/** Sign in with GitHub and Google (M4 Task 16). */
+export type Provider = "github" | "google";
+export type SignInMethods = {
+  hasPassword: boolean;
+  identities: { provider: Provider; email: string | null; createdAt: string; lastUsedAt: string | null }[];
+};
 
 export type Region = { code: string; displayName: string; latitude: number; longitude: number };
 
@@ -121,4 +141,121 @@ export type CreateMonitorInput = {
   followRedirects?: boolean;
   maxLatencyMs?: number | null;
   tags?: string[];
+};
+
+/* ---------- M4: incidents (apps/api/src/incidents/views.ts) ---------- */
+
+export type IncidentStatus = "OPEN" | "ACKNOWLEDGED" | "RESOLVED";
+
+export type Incident = {
+  id: string;
+  monitorId: string;
+  monitorName: string;
+  status: IncidentStatus;
+  firstFailureAt: string;
+  openedAt: string;
+  acknowledgedAt: string | null;
+  resolvedAt: string | null;
+  errorClass: string | null;
+  failingRegions: string[];
+  summary: string | null;
+  timeToDetectMs: number;
+  durationMs: number | null;
+};
+
+export type TimelineEvent = { id: string; at: string; kind: string; actor: "system" | "user" | "link"; data: Record<string, unknown> };
+
+export type AlertStatus = "PENDING" | "SENDING" | "DELIVERED" | "FAILED";
+
+export type IncidentAlert = {
+  id: string;
+  channelId: string;
+  channelName: string;
+  channelType: string;
+  event: "DOWN" | "RECOVERED";
+  status: AlertStatus;
+  attempts: number;
+  lastError: string | null;
+  deliveredAt: string | null;
+};
+
+export type IncidentDetail = Incident & { timeline: TimelineEvent[]; alerts: IncidentAlert[] };
+
+/** GET /ack/:token: only what the link may show (D54). */
+export type LinkIncident = Pick<Incident, "id" | "monitorName" | "status" | "openedAt" | "summary">;
+
+/* ---------- M4: channels, alerts, policies (apps/api/src/channels, alerts) ---------- */
+
+export type ChannelType = "DISCORD" | "SLACK" | "EMAIL" | "WEBHOOK";
+
+export type Channel = {
+  id: string;
+  type: ChannelType;
+  name: string;
+  enabled: boolean;
+  verified: boolean;
+  isDemoFeed: boolean;
+  /** Masked: the full URL or address is never sent back (D67). */
+  target: string;
+  createdAt: string;
+};
+
+export type CreateChannelInput =
+  | { type: "DISCORD" | "SLACK" | "WEBHOOK"; name: string; config: { url: string } }
+  | { type: "EMAIL"; name: string; config: { to: string } };
+
+export type Alert = {
+  id: string;
+  channelId: string;
+  event: "DOWN" | "RECOVERED" | "TEST";
+  status: AlertStatus;
+  attempts: number;
+  lastError: string | null;
+  createdAt: string;
+  deliveredAt: string | null;
+};
+
+export type Delivery = {
+  id: string;
+  outboxId: string | null;
+  attempt: number;
+  delivered: boolean;
+  httpStatus: number | null;
+  latencyMs: number | null;
+  error: string | null;
+  at: string;
+};
+
+export type PolicyEvent = "DOWN" | "RECOVERED";
+export type Policy = { channelId: string; events: PolicyEvent[] };
+
+/* ---------- M4: the guest demo (apps/api/src/demo/views.ts) ---------- */
+
+export type DemoRegionCell = { ok: boolean; errorClass: string | null; totalMs: number | null };
+
+export type DemoRound = { scheduledAt: string; verdict: VerdictName | null; regions: Record<string, DemoRegionCell> };
+
+export type DemoFeedRow = {
+  id: string;
+  event: "DOWN" | "RECOVERED";
+  status: string;
+  createdAt: string;
+  deliveredAt: string | null;
+  summary: string;
+};
+
+export type DemoState = {
+  sessionId: string;
+  expiresAt: string;
+  mode: string;
+  modeSince: string;
+  monitors: { chaos: string; sleepy: string; public: string };
+  /** The chaos monitor, newest first, at most 8, from modeSince − 60 s. */
+  rounds: DemoRound[];
+  /** The chaos monitor's newest incident that is unresolved or resolved after modeSince. */
+  incident: { id: string; status: string; openedAt: string; resolvedAt: string | null; summary: string | null } | null;
+  /** Demo-feed rows, newest first, at most 20. */
+  feed: DemoFeedRow[];
+  limits: { nextClickAt: string | null; clicksLeftThisHour: number };
+  fastLane: boolean;
 };

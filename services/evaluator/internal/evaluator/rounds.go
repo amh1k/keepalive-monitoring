@@ -30,6 +30,7 @@ type Round struct {
 	Reporting, Failures        int
 	Reason                     string // "ALL_REPORTED" | "DEADLINE"; empty while undecided
 	LastReceivedAtMs           int64  // newest ReceivedAtMs of the entries that settled it; 0 for restored rounds
+	Traceparent                string // the newest settling entry's; "" for restored rounds until they close
 }
 
 func (r *Round) decided() bool { return r.Reason != "" }
@@ -136,6 +137,9 @@ func (a *Assembler) Add(e Entry) Added {
 	}
 	v.Eligible = e.Source == kapb.ResultEntry_SOURCE_PROBE && !added.Late && !e.Unhealthy
 	r.Settled[region] = v
+	if e.ReceivedAtMs >= r.LastReceivedAtMs && e.Traceparent != "" {
+		r.Traceparent = e.Traceparent
+	}
 	r.LastReceivedAtMs = max(r.LastReceivedAtMs, e.ReceivedAtMs)
 	if r.allSettled() {
 		r.decide(ReasonAllReported)

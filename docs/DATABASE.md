@@ -442,6 +442,8 @@ stateDiagram-v2
     RESOLVED --> [*]
 ```
 
+Acknowledging from a signed link goes through the web page `/ack/<token>` (a GET there changes nothing) and then `POST /api/v2/ack/<token>`, which runs the same conditional update as the app with `acknowledged_by = NULL` and writes an `ACKNOWLEDGED` event with `actor_user_id = NULL` and `data = {"via": "link"}`.
+
 `incidents_one_open_per_monitor` (a partial unique index) guarantees that a monitor never has two incidents that aren't `RESOLVED`, even if two evaluators briefly overlap during a failover.
 
 ### 2.6 Outbox row lifecycle
@@ -537,17 +539,19 @@ CREATE TABLE users (
   email            text,                                  -- NULL for guests
   email_verified_at timestamptz,                          -- set by the email link, or by a provider's verified email
   password_hash    text,                                  -- NULL for guests and Google/GitHub-only accounts
+  pending_email    text,                                  -- address waiting for its confirmation link (see below)
   is_guest         boolean     NOT NULL DEFAULT false,
   guest_expires_at timestamptz,                           -- pushed forward on activity (24 h)
   created_at       timestamptz NOT NULL DEFAULT now(),
   updated_at       timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT users_guest_expiry    CHECK (is_guest = (guest_expires_at IS NOT NULL)),
-  CONSTRAINT users_member_email    CHECK (is_guest OR email IS NOT NULL),
+  CONSTRAINT users_member_email    CHECK (is_guest OR email IS NOT NULL OR pending_email IS NOT NULL),
   CONSTRAINT users_email_shape     CHECK (email IS NULL OR (length(email) <= 254 AND position('@' IN email) > 1))
 );
 CREATE UNIQUE INDEX users_email_key       ON users (lower(email)) WHERE email IS NOT NULL;
 CREATE INDEX        users_guest_expiry_idx ON users (guest_expires_at) WHERE is_guest;
 CREATE TRIGGER users_updated_at BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE INDEX        users_pending_email_idx ON users (lower(pending_email)) WHERE pending_email IS NOT NULL;
 
 -- External logins. One account can have a password, a Google login and a GitHub login at once.
 CREATE TABLE user_identities (
@@ -601,12 +605,19 @@ CREATE INDEX api_tokens_user_idx ON api_tokens (user_id);
 - **Linking** happens only for an already signed-in user (from settings). An unknown `(provider, subject)` whose email matches an existing account is **not** merged into it, because matching emails is a known account-takeover path. The user signs in to that account first and links from there.
 - Google and GitHub access tokens are used once during sign-in and never stored; the OAuth `state`, PKCE verifier and OIDC nonce live in Redis for 10 minutes (`ka:oauth:<state>`).
 - A guest becomes a member with one `UPDATE` (set the email, plus a password or a new `user_identities` row in the same transaction; `is_guest = false`, `guest_expires_at = NULL`); the constraints check that the result is a valid member, and the guest's monitors stay attached.
+- **Who writes `user_identities` (M4 Task 16):** only the API's provider callback, in one transaction with the user it belongs to: a new account (user and identity together), a link to the signed-in member, or a guest's conversion. `last_used_at` is set on each sign-in through it. Unlinking deletes the row after checking, under `FOR UPDATE` on the user, that a password or another identity remains.
 - Refresh-token **reuse detection**: rotating a token sets `used_at` and issues a new one in the same family. If a token with `used_at` set is presented again, it was stolen, so every token in its family is revoked.
 - **Two tabs racing:** a token presented again **within 10 s** of its rotation is treated as two tabs refreshing at once, not theft: the API answers 401 `REFRESH_RACE` and revokes nothing (the other request already set the new cookie). Only reuse after that window revokes the family (`TOKEN_REUSED`).
 
 ### 4.3 Monitor configuration
 
 ```sql
+
+**Email confirmation (migration `20261221000200`).** A password sign-up, and a guest's "Save my monitors" with a
+password, set `pending_email` and `password_hash` on a guest; the guest becomes a member (`email`, `email_verified_at`,
+`is_guest = false`) only when the confirmation link is clicked. A pending address reserves nothing: several guests may
+hold it, and the first click clears the others. A member whose address was never confirmed loses it to a provider
+sign-in for the same address: its `email` moves to `pending_email` (the `users_member_email` check allows that).
 CREATE TABLE regions (
   code         text             PRIMARY KEY CHECK (code ~ '^[a-z]{3}$'),
   provider     text             NOT NULL DEFAULT 'aws',
@@ -1089,8 +1100,8 @@ CREATE INDEX notification_policies_channel_idx ON notification_policies (channel
 CREATE TABLE outbox (
   id              uuid          PRIMARY KEY DEFAULT gen_random_uuid(),
   idempotency_key text          NOT NULL UNIQUE,
-  user_id         uuid          NOT NULL,
-  channel_id      uuid          NOT NULL,
+  user_id         uuid          NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  channel_id      uuid,                                   -- NULL only for account confirmation mail
   incident_id     uuid,                                   -- NULL for regressions, tests ...
   event_type      notify_event  NOT NULL,
   payload         jsonb         NOT NULL,                 -- everything needed to render the message
@@ -1104,7 +1115,8 @@ CREATE TABLE outbox (
   delivered_at    timestamptz,
   FOREIGN KEY (channel_id, user_id)  REFERENCES notification_channels (id, user_id) ON DELETE CASCADE,
   FOREIGN KEY (incident_id, user_id) REFERENCES incidents (id, user_id)             ON DELETE CASCADE,
-  CONSTRAINT outbox_delivered CHECK ((status = 'DELIVERED') = (delivered_at IS NOT NULL))
+  CONSTRAINT outbox_delivered CHECK ((status = 'DELIVERED') = (delivered_at IS NOT NULL)),
+  CONSTRAINT outbox_channel_or_account CHECK (channel_id IS NOT NULL OR payload->>'kind' = 'confirm_account')
 );
 -- The notifier's only hot query. The partial index holds just the rows still in flight, so it stays
 -- tiny while DELIVERED rows accumulate.
@@ -1119,7 +1131,7 @@ CREATE TABLE alert_deliveries (
   outbox_id       uuid,                                   -- no FK: outbox rows go after 7 days, this log stays 90
   idempotency_key text        NOT NULL,
   user_id         uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  channel_id      uuid        NOT NULL,
+  channel_id      uuid,                                   -- NULL for account confirmation mail
   attempt         smallint    NOT NULL CHECK (attempt >= 1),
   delivered       boolean     NOT NULL,
   http_status     smallint,
@@ -1133,6 +1145,13 @@ CREATE UNIQUE INDEX alert_deliveries_one_success ON alert_deliveries (idempotenc
 CREATE INDEX alert_deliveries_channel_idx ON alert_deliveries (channel_id, at DESC);
 CREATE INDEX alert_deliveries_at_idx      ON alert_deliveries (at);
 ```
+
+**Account confirmation mail** (migrations `20261221000200`, `20261221000300`) is an outbox row with no channel:
+`event_type = 'TEST'`, payload `{kind: "confirm_account", link, toEnc, keyId}`, key `acct:<uuid>`. The address is
+sealed with the channel key ring (AAD `ka:outbox.payload.toEnc`) and only the notifier opens it; it goes out through
+the email sender under the same daily caps as alert-address confirmations. Since such a row has no channel to
+cascade from, every outbox row now also cascades from its user. The claim query spreads rows by
+`coalesce(channel_id, id)`, so account mail is never throttled as one "channel".
 
 **Idempotency keys** (the `outbox.idempotency_key` and the `X-Keepalive-Idempotency-Key` header on webhooks):
 
@@ -1192,6 +1211,8 @@ CREATE TABLE accuracy_measurements (
 CREATE INDEX accuracy_measurements_measured_idx ON accuracy_measurements (measured_at);
 ```
 
+Writers (M4): the API inserts a `chaos_sessions` row (expiring in 24 h) and a `healthy` `chaos_truth` row when it creates a guest's demo set, under `pg_advisory_xact_lock(7201010)` so the active-session cap holds. Each break-it click inserts a `chaos_truth` row and pushes `expires_at` to at least now + 24 h in one transaction; upgrading the guest sets `expires_at = now()`. Nothing else writes these tables; housekeeping deletes sessions 30 days after they expire.
+
 **Notes**
 - The API writes `chaos_truth` in the same request that sets the mode in Redis, so the chaos target itself never needs database access.
 - `UNIQUE NULLS NOT DISTINCT` (PostgreSQL 15+) makes the accuracy job idempotent even for rows without an incident (`MISSED_OUTAGE`): re-running it can't double-count.
@@ -1216,14 +1237,19 @@ Each service connects as its own login role, a member of one of these group role
 | `regressions`, `accuracy_measurements` | read | – | read, insert | – |
 | `check_results` | read | – | read, insert, update `is_cold_start` | – |
 | roll-ups (`latency_1m`, `latency_1h`, `uptime_1h`) | read | – | – | – |
-| `incidents` | read, update **ack columns only** | – | read/write | read `id`, `status` (escalation check) |
-| `incident_events` (append-only) | read, insert | – | read, insert | insert |
+| `incidents` | read, update **ack columns only**, delete (with their monitor) | – | read/write | read `id`, `status` (escalation check) |
+| `incident_events` (append-only; rows go only when their incident is deleted with its monitor) | read, insert | – | read, insert | insert |
 | `outbox` | read, insert (tests), update **retry columns only** | – | read, insert | read, update, delete |
 | `alert_deliveries` | read | – | – | read, insert |
 | `system_events` | read | insert | read, insert | – |
 | `cagg_backfill` | – | – | read, insert | – |
 | `chaos_sessions` | read/write | – | read | – |
 | `chaos_truth` (append-only) | read, insert | – | read | – |
+
+Besides the table grants, `ka_api` may execute one owner's-rights function, `move_guest_monitors(guest, member, keep)`
+(migration `20261221000200`): it moves a guest's chosen monitors, with their incidents and regressions, into a
+member's account when the guest signs in to it. That needs writes to `incidents.user_id` and `regressions`, which
+the API's own grants don't allow; the function does only that one move.
 
 ```sql
 CREATE ROLE ka_api       NOLOGIN;
@@ -1243,6 +1269,8 @@ GRANT SELECT ON regions, probes, monitor_state, rounds, check_results, latency_1
   incident_groups, regressions, system_events, alert_deliveries, accuracy_measurements TO ka_api;
 GRANT SELECT, INSERT ON incident_events, chaos_truth, outbox TO ka_api;
 GRANT SELECT, UPDATE (status, acknowledged_at, acknowledged_by) ON incidents TO ka_api;
+-- Deleting a monitor deletes its incidents (2026-12-21); their events, outbox rows and deliveries cascade.
+GRANT DELETE ON incidents TO ka_api;
 GRANT UPDATE (status, attempts, next_attempt_at, last_error) ON outbox TO ka_api;
 
 -- scheduler
@@ -1325,15 +1353,25 @@ RETURNING id;
 
 INSERT INTO incident_events (incident_id, kind, data) VALUES ($1, 'OPENED', ...);
 
-INSERT INTO outbox (idempotency_key, user_id, channel_id, incident_id, event_type, payload, next_attempt_at)
-SELECT 'inc:' || $1::uuid || ':DOWN:0:' || p.channel_id, p.user_id, p.channel_id, $1::uuid, 'DOWN', $2,
-       now() + make_interval(mins => p.escalate_after_minutes)
-FROM notification_policies p
-JOIN notification_channels c ON c.id = p.channel_id AND c.enabled
-WHERE p.monitor_id = $3 AND 'DOWN' = ANY (p.events)
-ON CONFLICT (idempotency_key) DO NOTHING;
+-- 5. outbox (D49), only when the INSERT above returned a row (DOWN), and for each incident the
+--    resolve CTE returned (RECOVERED). summary = Diagnose(...) or RecoveredSummary(...);
+--    payload is payload v1 (D50). next_attempt_at keeps its default (escalations come later).
+WITH q AS (
+  INSERT INTO outbox (idempotency_key, user_id, channel_id, incident_id, event_type, payload, traceparent)
+  SELECT 'inc:' || $3::text || ':' || $4 || ':0:' || c.id, $2::uuid, c.id, $3::uuid, $4::notify_event, $5::jsonb, $6
+  FROM notification_policies p
+  JOIN notification_channels c ON c.id = p.channel_id AND c.enabled
+                              AND (c.type <> 'EMAIL' OR c.verified_at IS NOT NULL)
+  WHERE p.monitor_id = $1::uuid AND $4::notify_event = ANY (p.events)
+  ON CONFLICT (idempotency_key) DO NOTHING
+  RETURNING id, channel_id
+)
+INSERT INTO incident_events (incident_id, kind, data)
+SELECT $3::uuid, 'ALERT_QUEUED', jsonb_build_object('outbox_id', q.id, 'channel_id', q.channel_id, 'event', $4)
+FROM q;
+-- DEGRADED never queues anything (M4).
 COMMIT;
--- then: XACK the entries, PUBLISH ka:live:<monitorId> and ka:events:outbox
+-- then: XACK the entries, PUBLISH ka:live:<monitorId>, and ka:events:outbox (an OutboxEvent) when rows were written
 ```
 
 Every statement is safe to replay, which is what makes "acknowledge only after commit" (spec section 6.6) correct: a crash anywhere means the entries are processed again with the same outcome.
@@ -1388,6 +1426,13 @@ FROM due WHERE o.id = due.id
 RETURNING o.*;
 ```
 Uses `outbox_due_idx`. `SKIP LOCKED` lets several notifier instances run without blocking each other or taking the same row. Rows with `attempts > 8` after the claim are set to `FAILED` without sending.
+
+Finishing a claim is one transaction: insert the attempt into `alert_deliveries` (`ON CONFLICT (idempotency_key) WHERE delivered DO NOTHING`), then update the row only if this claim still holds it:
+```sql
+UPDATE outbox SET status = 'DELIVERED', delivered_at = now()      -- or PENDING + backoff, or FAILED
+WHERE id = $1 AND claimed_by = $2 AND attempts = $3 AND status = 'SENDING';
+```
+Zero rows means the lease ran out and another notifier owns the row: the stale worker changes nothing but its own `alert_deliveries` entry. `ALERT_DELIVERED` / `ALERT_FAILED` events are written only when the update applied. Skipped rows (disabled channel, unverified email, already delivered, already recovered) become `DELIVERED` with `last_error = 'skipped: …'` and no delivery row. A **deferred** row (the demo webhook's rate limit, D62) is released without using an attempt: `status = 'PENDING', attempts = attempts - 1, next_attempt_at = now() + <wait>`.
 
 ### 5.6 API: dashboard and status pages
 

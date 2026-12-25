@@ -42,8 +42,8 @@ func TestCommitIsSafeToReplay(t *testing.T) {
 	}
 	ctx := context.Background()
 	fresh, err := store.Commit(ctx, b)
-	if err != nil || len(fresh) != 3 {
-		t.Fatalf("first commit: %d new results, %v", len(fresh), err)
+	if err != nil || len(fresh.Fresh) != 3 {
+		t.Fatalf("first commit: %d new results, %v", len(fresh.Fresh), err)
 	}
 	snapshot := func() [5]int {
 		return [5]int{
@@ -60,8 +60,8 @@ func TestCommitIsSafeToReplay(t *testing.T) {
 		t.Fatalf("after commit: %v", first)
 	}
 	fresh, err = store.Commit(ctx, b)
-	if err != nil || len(fresh) != 0 {
-		t.Fatalf("replay: %d new results, %v", len(fresh), err)
+	if err != nil || len(fresh.Fresh) != 0 {
+		t.Fatalf("replay: %d new results, %v", len(fresh.Fresh), err)
 	}
 	if again := snapshot(); again != first {
 		t.Fatalf("replay changed rows: %v -> %v", first, again)

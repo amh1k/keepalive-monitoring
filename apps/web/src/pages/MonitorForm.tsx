@@ -1,10 +1,16 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useForm, type FieldPath } from "react-hook-form";
-import { Link, useLocation, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../api/client";
 import { useCreateMonitor, useMonitor, useRegions, useUpdateMonitor } from "../api/queries";
 import type { CreateMonitorInput, MonitorDetail, StatusRange } from "../api/types";
+import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
+import s from "../components/app.module.css";
+import { LoadError, Loading } from "../components/LoadState";
+import ex from "../landing/exhibit.module.css";
+import { cx } from "../landing/motion";
+import { useCityName } from "../components/regions";
 import styles from "./MonitorForm.module.css";
 
 export const INTERVALS_S = [30, 60, 120, 300, 600, 1800, 3600];
@@ -93,25 +99,40 @@ function parseHeaders(s: string): Record<string, string> | null {
   return out;
 }
 
+const range = (min: number, max: number) => {
+  const message = `Use ${min} to ${max}`;
+  return { min: { value: min, message }, max: { value: max, message } };
+};
+
 const optInt = (s: string) => (s.trim() === "" ? null : Number(s));
 
 /** Create at /app/monitors/new; edit at /app/monitors/:id/edit. */
 export function MonitorForm() {
   const { id } = useParams();
-  return id ? <EditMonitor id={id} /> : <MonitorFields mode="create" />;
+  return id ? <EditMonitor id={id} /> : <NewMonitor />;
+}
+
+function NewMonitor() {
+  usePageTitle("Add a monitor");
+  return <MonitorFields mode="create" />;
 }
 
 function EditMonitor({ id }: { id: string }) {
   const monitor = useMonitor(id);
-  if (monitor.isPending) return <p role="status">Loading…</p>;
+  usePageTitle(monitor.data ? `Edit ${monitor.data.name}` : "Edit monitor");
+  // Data first: a failed background refresh must not take away a half-edited form.
+  if (monitor.data) return <MonitorFields mode="edit" monitor={monitor.data} />;
   if (monitor.isError) {
-    return (
-      <p role="alert">
-        The monitor could not be loaded. <Link to="/app">Back to the dashboard</Link>
-      </p>
-    );
+    if (monitor.error instanceof ApiError && monitor.error.status === 404) {
+      return (
+        <p role="alert">
+          This monitor does not exist. <Link to="/app">Back to the dashboard</Link>
+        </p>
+      );
+    }
+    return <LoadError what="The monitor" onRetry={() => void monitor.refetch()} />;
   }
-  return <MonitorFields mode="edit" monitor={monitor.data} />;
+  return <Loading rows={4} />;
 }
 
 type FieldsProps = { mode: "create" } | { mode: "edit"; monitor: MonitorDetail };
@@ -121,21 +142,32 @@ function MonitorFields(props: FieldsProps) {
   const navigate = useNavigate();
   const me = useMe();
   const regions = useRegions();
+  const city = useCityName();
   const create = useCreateMonitor();
   const editing = props.mode === "edit" ? props.monitor : null;
   const update = useUpdateMonitor(editing?.id ?? "");
   const [replaceHeaders, setReplaceHeaders] = useState(editing === null);
-  // The landing page's "Check from 3 regions" passes the URL it was given.
-  const prefill: unknown = useLocation().state;
-  const target =
-    prefill && typeof prefill === "object" && "target" in prefill && typeof prefill.target === "string"
-      ? prefill.target
-      : "";
 
   const { register, handleSubmit, formState, setError, watch, setValue, getValues } = useForm<Values>({
-    defaultValues: editing ? valuesFrom(editing) : { ...DEFAULTS, target },
+    defaultValues: editing ? valuesFrom(editing) : DEFAULTS,
+    shouldFocusError: false, // the effect below does it, for the API's errors too
   });
   const { errors, isSubmitting } = formState;
+  const title = editing ? `Edit ${editing.name}` : "Add a monitor";
+
+  // A rejected form moves the focus to the first bad field on the page, or to the message above the form.
+  const form = useRef<HTMLFormElement>(null);
+  const [rejections, setRejections] = useState(0);
+  const rejected = () => setRejections((n) => n + 1);
+  useEffect(() => {
+    if (rejections === 0) return;
+    const bad = form.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-testid="form-error"]');
+    if (!bad) return;
+    const closed = bad.closest("details");
+    if (closed) closed.open = true;
+    const target = bad.matches("fieldset") ? bad.querySelector<HTMLElement>("input, button") : bad;
+    target?.focus();
+  }, [rejections]);
 
   // A new monitor runs in every enabled region unless the user unticks some.
   useEffect(() => {
@@ -148,13 +180,23 @@ function MonitorFields(props: FieldsProps) {
   const intervals = INTERVALS_S.filter((s) => !isGuest || s >= GUEST_MIN_INTERVAL_S);
   const type = watch("type");
   const method = watch("method");
+  const address = watch("target");
 
   const submit = handleSubmit(async (v) => {
+    const reject = (name: FieldPath<Values>, message: string) => {
+      setError(name, { message });
+      rejected();
+    };
     const expectStatus = parseStatus(v.expectStatus);
-    if (!expectStatus) return setError("expectStatus", { message: "Use codes or ranges, e.g. 200-299, 301" });
+    if (!expectStatus) return reject("expectStatus", "Use codes or ranges, e.g. 200-299, 301");
     const headers = replaceHeaders ? parseHeaders(v.headers) : {};
-    if (!headers) return setError("headers", { message: "One header per line, as Name: value" });
-    if (v.regions.length === 0) return setError("regions", { message: "Pick at least one region" });
+    if (!headers) return reject("headers", "One header per line, as Name: value");
+    const cities = v.regions.length;
+    if (cities === 0) return reject("regions", "Pick at least one city");
+    const quorum = optInt(v.quorum);
+    if (quorum !== null && quorum > cities) {
+      return reject("quorum", `You picked ${cities} ${cities === 1 ? "city" : "cities"}, so at most ${cities} can agree`);
+    }
 
     const input: CreateMonitorInput = {
       type: v.type,
@@ -168,7 +210,7 @@ function MonitorFields(props: FieldsProps) {
       timeoutMs: Number(v.timeoutMs),
       intervalS: Number(v.intervalS),
       regions: v.regions,
-      quorum: optInt(v.quorum),
+      quorum,
       followRedirects: v.followRedirects,
       maxLatencyMs: optInt(v.maxLatencyMs),
     };
@@ -187,8 +229,9 @@ function MonitorFields(props: FieldsProps) {
       }
     } catch (e) {
       applyApiError(e);
+      rejected();
     }
-  });
+  }, rejected);
 
   function applyApiError(e: unknown) {
     if (!(e instanceof ApiError)) {
@@ -213,41 +256,49 @@ function MonitorFields(props: FieldsProps) {
     setError("root", { message: e.message });
   }
 
-  const err = (field: keyof Values) => {
-    const e = errors[field];
+  /** One field's id, its one line of help and its error, as the attributes that tie them together. */
+  const field = (name: keyof Values, help = false) => {
+    const by = [help && `${uid}-${name}-help`, errors[name] && `${uid}-${name}-error`].filter(Boolean).join(" ");
+    return {
+      id: `${uid}-${name}`,
+      ...(errors[name] && { "aria-invalid": true }),
+      ...(by && { "aria-describedby": by }),
+    };
+  };
+  const help = (name: keyof Values, text: string) => (
+    <span className={styles.help} id={`${uid}-${name}-help`}>
+      {text}
+    </span>
+  );
+  const err = (name: keyof Values) => {
+    const e = errors[name];
     return e?.message ? (
-      <span className={styles.fieldError} id={`${uid}-${field}-error`} data-testid={`error-${field}`}>
+      <span className={styles.fieldError} id={`${uid}-${name}-error`} data-testid={`error-${name}`}>
         {String(e.message)}
       </span>
     ) : null;
   };
-  const described = (field: keyof Values) =>
-    errors[field] ? { "aria-invalid": true, "aria-describedby": `${uid}-${field}-error` } : {};
 
   return (
-    <section className={styles.page}>
-      <h1>{editing ? `Edit ${editing.name}` : "Add a monitor"}</h1>
-      <form className={styles.form} onSubmit={submit} noValidate>
+    <section className={s.screen}>
+      <div className={s.screenTitle}>
+        <h1>{title}</h1>
+      </div>
+      <form ref={form} className={cx(ex.ex, styles.form)} onSubmit={submit} noValidate>
         {errors.root?.message && (
-          <p className={styles.formError} role="alert" data-testid="form-error">
+          <p className={styles.formError} role="alert" tabIndex={-1} data-testid="form-error">
             {errors.root.message}
           </p>
         )}
 
-        <div className={styles.field}>
-          <label htmlFor={`${uid}-name`}>Name</label>
-          <input id={`${uid}-name`} {...described("name")} placeholder="Defaults to the URL's host" {...register("name", { maxLength: { value: 100, message: "At most 100 characters" } })} />
-          {err("name")}
-        </div>
-
-        <div className={styles.field}>
+        <div className={s.field}>
           <label htmlFor={`${uid}-target`}>URL</label>
           <input
-            id={`${uid}-target`}
+            className={s.input}
             type="url"
             inputMode="url"
             placeholder="https://example.com/health"
-            {...described("target")}
+            {...field("target")}
             {...register("target", {
               required: "Enter the URL to check",
               pattern: { value: /^https?:\/\/\S+$/i, message: "Use an http:// or https:// URL" },
@@ -256,20 +307,32 @@ function MonitorFields(props: FieldsProps) {
           {err("target")}
         </div>
 
+        <div className={s.field}>
+          <label htmlFor={`${uid}-name`}>Name</label>
+          <input
+            className={s.input}
+            placeholder={/^\s*https?:\/\/./i.test(address) ? defaultName(address) : "The address's host"}
+            {...field("name")}
+            {...register("name", { maxLength: { value: 100, message: "At most 100 characters" } })}
+          />
+          {err("name")}
+        </div>
+
         <div className={styles.row}>
-          <div className={styles.field}>
+          <div className={s.field}>
             <label htmlFor={`${uid}-type`}>Type</label>
-            <select id={`${uid}-type`} disabled={editing !== null} {...register("type")}>
+            <select className={s.input} disabled={editing !== null} {...field("type")} {...register("type")}>
               <option value="HTTP">HTTP status</option>
               <option value="KEYWORD">Keyword</option>
             </select>
+            {err("type")}
           </div>
-          <div className={styles.field}>
-            <label htmlFor={`${uid}-interval`}>Interval</label>
-            <select id={`${uid}-interval`} {...described("intervalS")} {...register("intervalS")}>
-              {intervals.map((s) => (
-                <option key={s} value={String(s)}>
-                  Every {formatInterval(s)}
+          <div className={s.field}>
+            <label htmlFor={`${uid}-intervalS`}>Interval</label>
+            <select className={s.input} {...field("intervalS")} {...register("intervalS")}>
+              {intervals.map((i) => (
+                <option key={i} value={String(i)}>
+                  Every {formatInterval(i)}
                 </option>
               ))}
             </select>
@@ -279,30 +342,38 @@ function MonitorFields(props: FieldsProps) {
 
         {type === "KEYWORD" && (
           <div className={styles.row}>
-            <div className={styles.field}>
+            <div className={s.field}>
               <label htmlFor={`${uid}-keyword`}>Keyword</label>
-              <input id={`${uid}-keyword`} {...described("keyword")} {...register("keyword", { required: "Enter the keyword" })} />
+              <input className={s.input} {...field("keyword")} {...register("keyword", { required: "Enter the keyword" })} />
               {err("keyword")}
             </div>
-            <div className={styles.field}>
+            <div className={s.field}>
               <label htmlFor={`${uid}-keywordMode`}>The page must</label>
-              <select id={`${uid}-keywordMode`} {...register("keywordMode")}>
+              <select className={s.input} {...field("keywordMode")} {...register("keywordMode")}>
                 <option value="CONTAINS">contain it</option>
                 <option value="NOT_CONTAINS">not contain it</option>
               </select>
+              {err("keywordMode")}
             </div>
           </div>
         )}
 
-        <fieldset className={styles.regions} {...described("regions")}>
-          <legend>Regions</legend>
+        <fieldset className={styles.cities} {...field("regions")}>
+          <legend>Check from</legend>
           {(regions.data ?? []).map((r) => (
             <label key={r.code} className={styles.check}>
-              <input type="checkbox" value={r.code} {...register("regions")} /> {r.displayName}{" "}
-              <span className={styles.code}>{r.code}</span>
+              <input type="checkbox" value={r.code} {...register("regions")} /> {city(r.code)}
             </label>
           ))}
-          {regions.isPending && <span className={styles.muted}>Loading regions…</span>}
+          {regions.isPending && <span className={s.muted}>Loading cities…</span>}
+          {regions.isError && (
+            <span role="alert">
+              The cities could not be loaded.{" "}
+              <button type="button" className={s.linkbtn} onClick={() => void regions.refetch()}>
+                Try again
+              </button>
+            </span>
+          )}
           {err("regions")}
         </fieldset>
 
@@ -310,79 +381,88 @@ function MonitorFields(props: FieldsProps) {
           <summary>Advanced</summary>
           <div className={styles.advancedBody}>
             <div className={styles.row}>
-              <div className={styles.field}>
+              <div className={s.field}>
                 <label htmlFor={`${uid}-method`}>Method</label>
-                <select id={`${uid}-method`} {...register("method")}>
+                <select className={s.input} {...field("method")} {...register("method")}>
                   <option value="GET">GET</option>
                   <option value="HEAD">HEAD</option>
                   <option value="POST">POST</option>
                 </select>
                 {err("method")}
               </div>
-              <div className={styles.field}>
-                <label htmlFor={`${uid}-expect`}>Expected status</label>
-                <input id={`${uid}-expect`} {...described("expectStatus")} {...register("expectStatus")} />
+              <div className={s.field}>
+                <label htmlFor={`${uid}-expectStatus`}>Expected status</label>
+                <input className={s.input} {...field("expectStatus", true)} {...register("expectStatus")} />
+                {help("expectStatus", "Codes or ranges that count as up, such as 200-299, 301. Any other code fails the check.")}
                 {err("expectStatus")}
               </div>
             </div>
             <div className={styles.row}>
-              <div className={styles.field}>
-                <label htmlFor={`${uid}-timeout`}>Timeout (ms)</label>
-                <input id={`${uid}-timeout`} type="number" min={1000} max={30000} step={500} {...described("timeoutMs")} {...register("timeoutMs")} />
+              <div className={s.field}>
+                <label htmlFor={`${uid}-timeoutMs`}>Timeout (ms)</label>
+                <input className={s.input} type="number" min={1000} max={30000} step={500} {...field("timeoutMs", true)} {...register("timeoutMs", range(1000, 30000))} />
+                {help("timeoutMs", "How long a city waits for the full answer before its check fails. 1000 to 30000.")}
                 {err("timeoutMs")}
               </div>
-              <div className={styles.field}>
-                <label htmlFor={`${uid}-maxlat`}>Max latency (ms)</label>
-                <input id={`${uid}-maxlat`} type="number" min={1} placeholder="No limit" {...described("maxLatencyMs")} {...register("maxLatencyMs")} />
+              <div className={s.field}>
+                <label htmlFor={`${uid}-maxLatencyMs`}>Max latency (ms)</label>
+                <input className={s.input} type="number" min={1} max={30000} placeholder="No limit" {...field("maxLatencyMs", true)} {...register("maxLatencyMs", range(1, 30000))} />
+                {help("maxLatencyMs", "A correct answer that takes longer than this fails the check. Empty means no limit.")}
                 {err("maxLatencyMs")}
               </div>
-              <div className={styles.field}>
-                <label htmlFor={`${uid}-quorum`}>Quorum</label>
-                <input id={`${uid}-quorum`} type="number" min={1} placeholder="Majority" {...described("quorum")} {...register("quorum")} />
+              <div className={s.field}>
+                <label htmlFor={`${uid}-quorum`}>Cities that must agree</label>
+                <input className={s.input} type="number" min={1} placeholder="Majority" {...field("quorum", true)} {...register("quorum", { min: { value: 1, message: "At least 1" } })} />
+                {help("quorum", "How many cities must fail in the same round before it counts as down. Empty means a majority.")}
                 {err("quorum")}
               </div>
             </div>
-            <div className={styles.field}>
-              {editing && !replaceHeaders ? <span>Headers</span> : <label htmlFor={`${uid}-headers`}>Headers</label>}
+            <div className={s.field}>
               {editing && !replaceHeaders ? (
-                <div className={styles.headerNames}>
-                  <span>
-                    {editing.headerNames.length ? editing.headerNames.join(", ") : "None"}
-                    <span className={styles.muted}> (values are never shown)</span>
-                  </span>
-                  <button type="button" onClick={() => setReplaceHeaders(true)}>
-                    Replace headers
-                  </button>
-                </div>
+                <>
+                  <span className={styles.label}>Headers</span>
+                  <div className={styles.headerNames}>
+                    <span>{editing.headerNames.length ? editing.headerNames.join(", ") : "None"}</span>
+                    <span className={s.muted}>Values are never shown.</span>
+                    <button type="button" className={cx(s.btn, s.line, s.sm)} onClick={() => setReplaceHeaders(true)}>
+                      Replace headers
+                    </button>
+                  </div>
+                </>
               ) : (
-                <textarea
-                  id={`${uid}-headers`}
-                  rows={3}
-                  placeholder={"Authorization: Bearer …\nX-Env: production"}
-                  {...described("headers")}
-                  {...register("headers")}
-                />
+                <>
+                  <label htmlFor={`${uid}-headers`}>Headers</label>
+                  <textarea
+                    className={cx(s.input, styles.area)}
+                    rows={3}
+                    placeholder={"Authorization: Bearer …\nX-Env: production"}
+                    {...field("headers")}
+                    {...register("headers")}
+                  />
+                </>
               )}
               {err("headers")}
             </div>
             {method === "POST" && (
-              <div className={styles.field}>
+              <div className={s.field}>
                 <label htmlFor={`${uid}-body`}>Body</label>
-                <textarea id={`${uid}-body`} rows={3} {...described("body")} {...register("body")} />
+                <textarea className={cx(s.input, styles.area)} rows={3} {...field("body")} {...register("body")} />
                 {err("body")}
               </div>
             )}
             <label className={styles.check}>
-              <input type="checkbox" {...register("followRedirects")} /> Follow redirects
+              <input type="checkbox" {...field("followRedirects")} {...register("followRedirects")} /> Follow redirects
             </label>
           </div>
         </details>
 
         <div className={styles.buttons}>
-          <button className={styles.submit} type="submit" disabled={isSubmitting}>
+          <button className={cx(s.btn, s.primary)} type="submit" disabled={isSubmitting}>
             {isSubmitting ? "Saving…" : editing ? "Save changes" : "Create monitor"}
           </button>
-          <Link to={editing ? `/app/monitors/${editing.id}` : "/app"}>Cancel</Link>
+          <Link className={cx(s.btn, s.line)} to={editing ? `/app/monitors/${editing.id}` : "/app"}>
+            Cancel
+          </Link>
         </div>
       </form>
     </section>
@@ -394,7 +474,7 @@ export default MonitorForm;
 // "Try it" asks only for a URL (spec 5.3), so an empty name falls back to the target's host.
 function defaultName(target: string): string {
   try {
-    return new URL(target.trim()).hostname || target.trim().slice(0, 100);
+    return new URL(target.trim()).hostname.slice(0, 100) || target.trim().slice(0, 100);
   } catch {
     return target.trim().slice(0, 100);
   }

@@ -183,12 +183,16 @@ func HTTP(ctx context.Context, spec *kapb.CheckSpec, opts Options) *kapb.CheckRe
 	defer tr.CloseIdleConnections()
 	client := &http.Client{
 		Transport: tr,
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		CheckRedirect: func(next *http.Request, via []*http.Request) error {
 			if !spec.GetFollowRedirects() {
 				return http.ErrUseLastResponse
 			}
 			if len(via) > MaxRedirects {
 				return errTooManyRedirects
+			}
+			// Mail servers aren't web pages, and only the probe sees where a redirect goes.
+			if p, _ := strconv.Atoi(next.URL.Port()); p == 25 {
+				return &classErr{BlockedUnsafeTarget, errMailPort}
 			}
 			return nil
 		},

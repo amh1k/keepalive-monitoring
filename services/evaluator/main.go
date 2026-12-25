@@ -59,8 +59,10 @@ func main() {
 	}
 	rdb := redis.NewClient(opts)
 	defer rdb.Close()
+	streamRDB := evaluator.StreamClient(opts)
+	defer streamRDB.Close()
 
-	stream := &evaluator.Consumer{RDB: rdb, Stream: pipeline.ResultsStream, Group: pipeline.EvaluatorsGroup,
+	stream := &evaluator.Consumer{RDB: streamRDB, Stream: pipeline.ResultsStream, Group: pipeline.EvaluatorsGroup,
 		Name: evaluator.ConsumerName(), Dead: pipeline.DeadLetterStream}
 	s := evaluator.NewService(evaluator.Config{Metrics: metrics}, &evaluator.Store{Pool: pool}, stream, rdb, log)
 	elector := leader.New(dbURL, leader.EvaluatorLockKey, leader.Options{Logger: log})

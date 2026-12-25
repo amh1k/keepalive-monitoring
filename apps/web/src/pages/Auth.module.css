@@ -19,6 +19,20 @@
   padding: 24px;
 }
 
+.panel {
+  display: grid;
+  gap: 14px;
+}
+
+/* A refused provider sign-in, from the callback's ?oauth_error=. */
+.oauthErr {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--alert);
+  color: var(--ink);
+  font-size: 15px;
+}
+
 .panel form {
   max-width: none;
 }
@@ -37,4 +51,21 @@
   .panel {
     padding: 18px;
   }
+}
+
+/* "Check your inbox" after sign-up. */
+.sent p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.sent b {
+  font-family: var(--mono);
+  font-weight: 500;
+  word-break: break-all;
+}
+
+.quiet {
+  color: var(--muted);
 }

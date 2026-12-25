@@ -1,4 +1,5 @@
-.page :where(h1, h2, h3, p) {
+/* No specificity, so the exhibits keep their own margins. */
+:where(.page) :where(h1, h2, h3, p) {
   margin: 0;
 }
 
@@ -43,6 +44,8 @@ h1.display {
 
 .hint {
   margin-top: 12px;
+  max-width: 600px;
+  text-wrap: pretty;
   font-size: 14px;
   color: var(--muted);
 }
@@ -60,6 +63,77 @@ h1.display {
 .notice {
   border-left-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+/* The check button keeps its width while three cells stand in for the three cities being asked. */
+.check {
+  min-width: 204px;
+  gap: 12px;
+}
+
+.check.checking:disabled {
+  opacity: 1;
+}
+
+.trio {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.trio i {
+  width: 8px;
+  height: 8px;
+  background: var(--on-accent);
+  animation: asking 0.9s steps(2, jump-none) infinite;
+}
+
+.trio i:nth-child(2) {
+  animation-delay: 0.3s;
+}
+
+.trio i:nth-child(3) {
+  animation-delay: 0.6s;
+}
+
+@keyframes asking {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+/* Inside the field: the button beside or under it would cover an outer ring. */
+.address.address:focus-visible {
+  outline-offset: -2px;
+}
+
+.address[aria-invalid="true"] {
+  border-color: var(--alert);
+}
+
+.demo {
+  display: block;
+  margin-top: 14px;
+  padding: 0;
+  min-height: 28px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: 400 16px/1.5 var(--sans);
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
+.demo:hover:not(:disabled) {
+  text-decoration-thickness: 2px;
+}
+
+.demo:disabled {
+  color: var(--muted);
+  cursor: default;
 }
 
 /* Sections */

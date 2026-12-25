@@ -127,7 +127,7 @@ export async function createMonitor(deps: Deps, user: User, input: CreateMonitor
     const limit = u.is_guest ? GUEST_LIMIT : MEMBER_LIMIT;
     const [counts] = await tx.$queryRaw<{ mine: number; total: number }[]>`
       SELECT count(*) FILTER (WHERE user_id = ${user.id}::uuid)::int AS mine, count(*)::int AS total
-      FROM monitors WHERE deleted_at IS NULL`;
+      FROM monitors WHERE deleted_at IS NULL AND NOT is_demo`;
     if (counts!.mine >= limit) {
       throw new HttpError(409, "LIMIT_REACHED", `An account can have at most ${limit} monitors`);
     }
@@ -192,6 +192,7 @@ export async function getMonitor(deps: Deps, userId: string, id: string) {
 }
 
 export async function updateMonitor(deps: Deps, user: User, id: string, patch: UpdateMonitor) {
+  await assertWritable(deps, user.id, id);
   const cur = await loadOwned(deps, user.id, id);
   const merged: Merged = {
     type: cur.type,
@@ -234,6 +235,7 @@ export async function updateMonitor(deps: Deps, user: User, id: string, patch: U
 }
 
 export async function setPaused(deps: Deps, userId: string, id: string, paused: boolean) {
+  await assertWritable(deps, userId, id);
   const count = paused
     ? await deps.prisma.$executeRaw`
         UPDATE monitors SET paused_at = COALESCE(paused_at, now())
@@ -247,11 +249,24 @@ export async function setPaused(deps: Deps, userId: string, id: string, paused: 
 }
 
 export async function deleteMonitor(deps: Deps, userId: string, id: string): Promise<void> {
-  const count = await deps.prisma.$executeRaw`
-    UPDATE monitors SET deleted_at = now()
-    WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL`;
+  await assertWritable(deps, userId, id);
+  // Its incidents go with it (their events, outbox rows and deliveries cascade).
+  const count = await deps.prisma.$transaction(async (tx) => {
+    const n = await tx.$executeRaw`
+      UPDATE monitors SET deleted_at = now()
+      WHERE id = ${id}::uuid AND user_id = ${userId}::uuid AND deleted_at IS NULL AND NOT is_demo`;
+    if (n === 1) await tx.$executeRaw`DELETE FROM incidents WHERE monitor_id = ${id}::uuid AND user_id = ${userId}::uuid`;
+    return n;
+  });
   if (count !== 1) throw notFound();
   await publishMonitorEvent(deps, id, MonitorEvent_Op.DELETED);
+}
+
+/** Demo monitors (D55) can be read but not changed. */
+async function assertWritable(deps: Deps, userId: string, id: string): Promise<void> {
+  const m = await deps.prisma.monitors.findFirst({ where: { id, user_id: userId, deleted_at: null }, select: { is_demo: true } });
+  if (!m) throw notFound();
+  if (m.is_demo) throw new HttpError(403, "DEMO_MONITOR_READONLY", "Demo monitors can't be changed");
 }
 
 async function assertOwned(deps: Deps, userId: string, id: string): Promise<void> {
@@ -274,6 +289,34 @@ export async function listRounds(deps: Deps, userId: string, id: string, limit: 
   }));
 }
 
+export type HistoryRound = { scheduledAt: Date; verdict: string; regions: Record<string, boolean | null> };
+
+/**
+ * The newest closed rounds of every monitor the user has, oldest first, with each region's answer (null: none came).
+ * One call for the whole dashboard. Two days back at most, so it reads three daily chunks.
+ */
+export async function history(deps: Deps, userId: string, rounds: number): Promise<Record<string, HistoryRound[]>> {
+  const rows = await deps.prisma.$queryRaw<{ id: string; scheduled_at: Date; verdict: string; regions: Record<string, boolean | null> | null }[]>`
+    SELECT m.id, r.scheduled_at, r.verdict::text AS verdict, c.regions
+    FROM monitors m
+    CROSS JOIN LATERAL (
+      SELECT scheduled_at, verdict, expected_regions FROM rounds
+      WHERE monitor_id = m.id AND closed_at IS NOT NULL AND scheduled_at > now() - interval '2 days'
+      ORDER BY scheduled_at DESC LIMIT ${rounds}
+    ) r
+    LEFT JOIN LATERAL (
+      SELECT jsonb_object_agg(e.region, cr.ok) AS regions
+      FROM unnest(r.expected_regions) AS e(region)
+      LEFT JOIN check_results cr ON cr.monitor_id = m.id AND cr.scheduled_at = r.scheduled_at AND cr.region = e.region
+        AND cr.scheduled_at > now() - interval '2 days' -- true already; lets the planner skip the older chunks
+    ) c ON true
+    WHERE m.user_id = ${userId}::uuid AND m.deleted_at IS NULL
+    ORDER BY m.id, r.scheduled_at`;
+  const out: Record<string, HistoryRound[]> = {};
+  for (const r of rows) (out[r.id] ??= []).push({ scheduledAt: r.scheduled_at, verdict: r.verdict, regions: r.regions ?? {} });
+  return out;
+}
+
 /** DATABASE 5.6, latency chart; the window is `hours` instead of a fixed 24. */
 export async function latency(deps: Deps, userId: string, id: string, hours: number) {
   await assertOwned(deps, userId, id);
@@ -289,12 +332,12 @@ export async function latency(deps: Deps, userId: string, id: string, hours: num
 export async function checks(deps: Deps, userId: string, id: string, minutes: number) {
   await assertOwned(deps, userId, id);
   const rows = await deps.prisma.$queryRaw<Record<string, unknown>[]>`
-    SELECT scheduled_at, region, ok, dns_ms, connect_ms, tls_ms, ttfb_ms, total_ms, is_anomaly, is_cold_start
+    SELECT scheduled_at, region, ok, error_class, dns_ms, connect_ms, tls_ms, ttfb_ms, total_ms, is_anomaly, is_cold_start
     FROM check_results
     WHERE monitor_id = ${id}::uuid AND scheduled_at > now() - make_interval(mins => ${minutes}::int)
     ORDER BY scheduled_at, region`;
   return rows.map((r) => ({
-    scheduledAt: r.scheduled_at, region: r.region, ok: r.ok, dnsMs: r.dns_ms, connectMs: r.connect_ms,
+    scheduledAt: r.scheduled_at, region: r.region, ok: r.ok, errorClass: r.error_class, dnsMs: r.dns_ms, connectMs: r.connect_ms,
     tlsMs: r.tls_ms, ttfbMs: r.ttfb_ms, totalMs: r.total_ms, isAnomaly: r.is_anomaly, isColdStart: r.is_cold_start,
   }));
 }

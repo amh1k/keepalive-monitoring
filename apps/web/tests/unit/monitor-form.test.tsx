@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -91,6 +91,112 @@ describe("monitor form", () => {
 
     await submit();
     expect(await screen.findByTestId("form-error")).toHaveTextContent("at most 20 monitors");
+  });
+
+  it("a rejected form moves the focus to the first bad field, or to the message", async () => {
+    stub(member);
+    const answers = [
+      // The API's order is not the page's order: the interval comes first on the page.
+      apiError(400, "VALIDATION_FAILED", "The request is invalid", [
+        { path: ["timeoutMs"], message: "Too long" },
+        { path: ["intervalS"], message: "Too often" },
+      ]),
+      apiError(400, "VALIDATION_FAILED", "The request is invalid", [{ path: ["timeoutMs"], message: "Too long" }]),
+      apiError(409, "LIMIT_REACHED", "An account can have at most 20 monitors"),
+    ];
+    server.use(http.post(url("/api/v2/monitors"), () => answers.shift()!));
+    renderApp("/app/monitors/new");
+    await fillCreate();
+
+    await submit();
+    await waitFor(() => expect(screen.getByLabelText("Interval")).toHaveFocus());
+
+    // A bad field inside the closed "Advanced" part opens it.
+    const advanced = screen.getByText("Advanced").closest("details")!;
+    expect(advanced.open).toBe(false);
+    await submit();
+    await waitFor(() => expect(screen.getByLabelText("Timeout (ms)")).toHaveFocus());
+    expect(advanced.open).toBe(true);
+
+    await submit();
+    await waitFor(() => expect(screen.getByTestId("form-error")).toHaveFocus());
+  });
+
+  it("an empty address keeps the focus on the address", async () => {
+    stub(member);
+    renderApp("/app/monitors/new");
+    await screen.findByLabelText("URL");
+    await submit();
+    await waitFor(() => expect(screen.getByLabelText("URL")).toHaveFocus());
+    expect(screen.getByTestId("error-target")).toHaveTextContent("Enter the URL to check");
+  });
+
+  it("asks for the address first and offers its host as the name", async () => {
+    stub(member);
+    renderApp("/app/monitors/new");
+    const address = await screen.findByLabelText("URL");
+    const name = screen.getByLabelText("Name");
+    expect(address.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await userEvent.type(address, "https://shop.example.com/health");
+    expect(name).toHaveAttribute("placeholder", "shop.example.com");
+    expect(name).toHaveValue("");
+    expect(document.title).toBe("Add a monitor | Keepalive");
+  });
+
+  it("names cities, not region codes, and explains the advanced fields", async () => {
+    stub(member);
+    renderApp("/app/monitors/new");
+    const cities = await screen.findByRole("group", { name: "Check from" });
+    await within(cities).findByRole("checkbox", { name: "Frankfurt" });
+    expect(within(cities).getAllByRole("checkbox").map((c) => c.closest("label")!.textContent!.trim())).toEqual([
+      "Frankfurt", "Virginia", "Singapore",
+    ]);
+    await userEvent.click(screen.getByText("Advanced"));
+    expect(screen.getByLabelText("Cities that must agree")).toHaveAccessibleDescription(/must fail in the same round.*majority/);
+    expect(screen.getByLabelText("Timeout (ms)")).toHaveAccessibleDescription(/1000 to 30000/);
+    expect(screen.getByLabelText("Expected status")).toHaveAccessibleDescription(/count as up/);
+    expect(screen.getByLabelText("Max latency (ms)")).toHaveAccessibleDescription(/no limit/);
+  });
+
+  it("more agreeing cities than picked cities is caught before sending", async () => {
+    stub(member);
+    let posts = 0;
+    server.use(http.post(url("/api/v2/monitors"), () => (posts++, apiError(500, "INTERNAL"))));
+    renderApp("/app/monitors/new");
+    await fillCreate();
+    await userEvent.click(screen.getByText("Advanced"));
+    await userEvent.type(screen.getByLabelText("Cities that must agree"), "4");
+    await submit();
+    expect(await screen.findByTestId("error-quorum")).toHaveTextContent("You picked 3 cities, so at most 3 can agree");
+    await waitFor(() => expect(screen.getByLabelText("Cities that must agree")).toHaveFocus());
+    expect(posts).toBe(0);
+  });
+
+  it("a timeout outside the allowed range is caught in plain words", async () => {
+    stub(member);
+    renderApp("/app/monitors/new");
+    await fillCreate();
+    await userEvent.click(screen.getByText("Advanced"));
+    const timeout = screen.getByLabelText("Timeout (ms)");
+    await userEvent.clear(timeout);
+    await userEvent.type(timeout, "60000");
+    await submit();
+    expect(await screen.findByTestId("error-timeoutMs")).toHaveTextContent("Use 1000 to 30000");
+    await waitFor(() => expect(timeout).toHaveFocus());
+  });
+
+  it("a monitor that can't be loaded for editing offers another try", async () => {
+    stub(member);
+    let fail = true;
+    server.use(
+      http.get(url(`/api/v2/monitors/${MID}`), () => (fail ? apiError(500, "INTERNAL") : HttpResponse.json({ monitor: detail() }))),
+    );
+    renderApp(`/app/monitors/${MID}/edit`);
+    expect(await screen.findByRole("alert")).toHaveTextContent("The monitor could not be loaded.");
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByLabelText("Name")).toHaveValue("Shop");
+    expect(document.title).toBe("Edit Shop | Keepalive");
   });
 
   it("guests cannot pick an interval under 60 s", async () => {

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { sha256 } from "../../src/lib/tokens.js";
 import {
-  CLOSED_PORT, client, closeOwnerDb, cookieValue, makeApp, ownerDb, sessionCookies, type TestApp, uniqueEmail,
+  CLOSED_PORT, client, closeOwnerDb, confirmEmail, cookieValue, makeApp, ownerDb, sessionCookies, type TestApp, uniqueEmail,
 } from "./helpers.js";
 import { describeDb, env } from "./setup.js";
 
@@ -17,8 +17,11 @@ describeDb("auth", () => {
     await closeOwnerDb();
   });
 
-  const register = (email = uniqueEmail(), c = client(t.app)) =>
-    c.post("/api/v2/auth/register").send({ email, password: PASSWORD });
+  /** Signs up and clicks the confirmation link: the answer carries the member's session. */
+  const register = async (email = uniqueEmail(), c = client(t.app)) => {
+    const r = await c.post("/api/v2/auth/register").send({ email, password: PASSWORD });
+    return r.status === 201 ? confirmEmail(t.app, r.body.user.id) : r;
+  };
   const refreshWith = (rt: string, c = client(t.app)) =>
     c.post("/api/v2/auth/refresh").set("Cookie", `ka_rt=${encodeURIComponent(rt)}`);
   const ageToken = (rt: string, seconds: number) =>
@@ -27,10 +30,10 @@ describeDb("auth", () => {
       seconds,
     ]);
 
-  it("register sets a session", async () => {
+  it("confirming sets a session", async () => {
     const email = uniqueEmail();
     const res = await register(email);
-    expect(res.status).toBe(201);
+    expect(res.status).toBe(200);
     const at = res.headers["set-cookie"] as unknown as string[];
     expect(at.find((c) => c.startsWith("ka_at="))).toMatch(/Path=\/api;.*HttpOnly.*SameSite=Strict/);
     expect(at.find((c) => c.startsWith("ka_rt="))).toMatch(/Path=\/api\/v2\/auth;.*HttpOnly.*SameSite=Strict/);
@@ -47,7 +50,7 @@ describeDb("auth", () => {
 
   it("email is case-insensitive", async () => {
     const id = crypto.randomUUID().slice(0, 8);
-    expect((await register(`Bob-${id}@Example.io`)).status).toBe(201);
+    expect((await register(`Bob-${id}@Example.io`)).status).toBe(200);
     const login = await client(t.app).post("/api/v2/auth/login").send({ email: `bob-${id}@example.io`, password: PASSWORD });
     expect(login.status).toBe(200);
     expect(login.body.user.email).toBe(`bob-${id}@example.io`);
@@ -58,7 +61,7 @@ describeDb("auth", () => {
 
   it("an email with LIKE wildcards matches only itself", async () => {
     const id = crypto.randomUUID().slice(0, 8);
-    expect((await register(`a_b-${id}@example.io`)).status).toBe(201);
+    expect((await register(`a_b-${id}@example.io`)).status).toBe(200);
     const login = await client(t.app).post("/api/v2/auth/login").send({ email: `axb-${id}@example.io`, password: PASSWORD });
     expect(login.status).toBe(401);
   });
@@ -157,7 +160,9 @@ describeDb("auth", () => {
     const email = uniqueEmail("upgraded");
     const up = await client(t.app).post("/api/v2/auth/upgrade").set("Cookie", sessionCookies(g)).send({ email, password: PASSWORD });
     expect(up.status).toBe(200);
-    expect(up.body.user).toMatchObject({ id, email, isGuest: false, guestExpiresAt: null });
+    expect(up.body.user).toMatchObject({ id, pendingEmail: email, isGuest: true });
+    const confirmed = await confirmEmail(t.app, id);
+    expect(confirmed.body.user).toMatchObject({ id, email, isGuest: false, guestExpiresAt: null });
     const login = await client(t.app).post("/api/v2/auth/login").send({ email, password: PASSWORD });
     expect(login.body.user.id).toBe(id);
 
@@ -197,7 +202,7 @@ describeDb("auth", () => {
 
   it("login works while Redis is down", async () => {
     const email = uniqueEmail();
-    expect((await register(email)).status).toBe(201);
+    expect((await register(email)).status).toBe(200);
     const down = await makeApp({ REDIS_URL: `redis://127.0.0.1:${CLOSED_PORT}/0` });
     try {
       const res = await client(down.app).post("/api/v2/auth/login").send({ email, password: PASSWORD });

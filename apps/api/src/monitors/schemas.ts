@@ -141,6 +141,8 @@ export type UpdateMonitor = z.infer<typeof updateMonitorSchema>;
 const intParam = (def: number, min: number, max: number) =>
   z.coerce.number().int().min(min).max(max).default(def);
 export const roundsQuery = z.object({ limit: intParam(60, 1, 500) });
+/** The dashboard's squares: how many closed rounds per monitor. */
+export const historyQuery = z.object({ rounds: intParam(40, 1, 60) });
 export const latencyQuery = z.object({ hours: intParam(24, 1, 48) });
 export const checksQuery = z.object({ minutes: intParam(60, 1, 180) });
 export const idParam = z.object({ id: z.uuid() });

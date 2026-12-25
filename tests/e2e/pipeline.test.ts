@@ -1,6 +1,7 @@
 // End to end against the local stack (npm run dev:stack): scheduler -> probes -> ka:results ->
 // evaluator -> TimescaleDB -> SSE, with both leaders killed along the way.
 import { afterAll, describe, expect, it } from "vitest";
+import { confirmationToken } from "./hooks.js";
 import { apiJson, closeDb, closedRounds, compose, deleteUser, leader, liveEvents, sleep, type Round } from "./stack.js";
 
 const INTERVAL_S = 30;
@@ -25,11 +26,11 @@ describe.sequential("pipeline", () => {
   });
 
   it("registers and creates a monitor", async () => {
-    const { user } = await apiJson("/api/v2/auth/register", {
-      method: "POST",
-      json: { email: `e2e-${Date.now()}@example.com`, password: "e2e-password-123" },
-    });
+    const email = `e2e-${Date.now()}@example.com`;
+    const { user } = await apiJson("/api/v2/auth/register", { method: "POST", json: { email, password: "e2e-password-123" } });
     userId = user.id;
+    // A member only once the emailed link is clicked (30 s intervals are for members).
+    await apiJson("/api/v2/auth/confirm-email", { method: "POST", json: { token: await confirmationToken(email) } });
     const { monitor } = await apiJson("/api/v2/monitors", {
       method: "POST",
       json: { type: "HTTP", name: "e2e target", target: "http://target/", intervalS: INTERVAL_S, regions: ["fra", "iad", "sin"] },

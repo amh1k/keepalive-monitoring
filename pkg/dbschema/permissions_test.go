@@ -34,7 +34,7 @@ var documentedPermissions = map[string]map[string][]string{
 		"monitor_state": readOnly, "incident_groups": readOnly, "rounds": readOnly,
 		"regressions": readOnly, "accuracy_measurements": readOnly, "check_results": readOnly,
 		"latency_1m": readOnly, "latency_1h": readOnly, "uptime_1h": readOnly,
-		"incidents":        {"SELECT", "UPDATE(status)", "UPDATE(acknowledged_at)", "UPDATE(acknowledged_by)"},
+		"incidents":        {"SELECT", "UPDATE(status)", "UPDATE(acknowledged_at)", "UPDATE(acknowledged_by)", "DELETE"},
 		"incident_events":  readInsert,
 		"outbox":           {"SELECT", "INSERT", "UPDATE(status)", "UPDATE(attempts)", "UPDATE(next_attempt_at)", "UPDATE(last_error)"},
 		"alert_deliveries": readOnly, "system_events": readOnly,

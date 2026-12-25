@@ -43,15 +43,37 @@ describe("pages", () => {
     server.use(...signedOut);
     renderApp("/bot");
     const main = await screen.findByRole("main");
-    expect(main).toHaveTextContent("KeepaliveBot/2");
+    expect(main).toHaveTextContent(`KeepaliveBot/2 (+${window.location.origin}/bot)`);
+    expect(main).not.toHaveTextContent("<domain>");
+    expect(document.title).toBe("KeepaliveBot | Keepalive");
     for (const r of ["fra", "iad", "sin"]) expect(main).toHaveTextContent(r);
-    expect(screen.getByRole("heading", { name: "How to ask for exclusion" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "How to be excluded" })).toBeInTheDocument();
     expect(main).toHaveTextContent(/denylist/);
   });
 
-  it("unknown paths show not found", async () => {
+  it("unknown paths show not found, with a way home", async () => {
     server.use(...signedOut);
     renderApp("/nope");
     expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
+    expect(screen.getByText(/This page doesn't exist\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Go to the home page" })).toHaveAttribute("href", "/");
+    expect(document.title).toBe("Page not found | Keepalive");
+  });
+
+  it("not found leads back to the dashboard when signed in", async () => {
+    server.use(http.get(url("/api/v2/auth/me"), () => HttpResponse.json({ user: member })));
+    renderApp("/nope");
+    expect(await screen.findByRole("link", { name: "Go to the dashboard" })).toHaveAttribute("href", "/app");
+    expect(screen.queryByRole("link", { name: "Go to the home page" })).not.toBeInTheDocument();
+  });
+
+  it("a sign-in the server failed says what failed", async () => {
+    server.use(...signedOut, http.post(url("/api/v2/auth/login"), () => apiError(500, "INTERNAL", "Something went wrong")));
+    renderApp("/login");
+    await userEvent.type(await screen.findByLabelText("Email"), "ada@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "a-password");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't sign you in. Try again in a moment.");
+    expect(document.title).toBe("Sign in | Keepalive");
   });
 });

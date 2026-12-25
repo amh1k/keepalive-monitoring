@@ -98,6 +98,7 @@ const (
 	MonitorEvent_OP_UPDATED     MonitorEvent_Op = 2 // includes resuming a paused monitor
 	MonitorEvent_OP_PAUSED      MonitorEvent_Op = 3
 	MonitorEvent_OP_DELETED     MonitorEvent_Op = 4
+	MonitorEvent_OP_FAST_LANE   MonitorEvent_Op = 5 // break-it: send a round now, then follow_ups more, every 10 s (D59)
 )
 
 // Enum value maps for MonitorEvent_Op.
@@ -108,6 +109,7 @@ var (
 		2: "OP_UPDATED",
 		3: "OP_PAUSED",
 		4: "OP_DELETED",
+		5: "OP_FAST_LANE",
 	}
 	MonitorEvent_Op_value = map[string]int32{
 		"OP_UNSPECIFIED": 0,
@@ -115,6 +117,7 @@ var (
 		"OP_UPDATED":     2,
 		"OP_PAUSED":      3,
 		"OP_DELETED":     4,
+		"OP_FAST_LANE":   5,
 	}
 )
 
@@ -351,6 +354,7 @@ type MonitorEvent struct {
 	MonitorId     string                 `protobuf:"bytes,1,opt,name=monitor_id,json=monitorId,proto3" json:"monitor_id,omitempty"`
 	Op            MonitorEvent_Op        `protobuf:"varint,2,opt,name=op,proto3,enum=keepalive.v1.MonitorEvent_Op" json:"op,omitempty"`
 	Traceparent   string                 `protobuf:"bytes,3,opt,name=traceparent,proto3" json:"traceparent,omitempty"`
+	FollowUps     uint32                 `protobuf:"varint,4,opt,name=follow_ups,json=followUps,proto3" json:"follow_ups,omitempty"` // OP_FAST_LANE only; the scheduler caps it at 6
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -404,6 +408,13 @@ func (x *MonitorEvent) GetTraceparent() string {
 		return x.Traceparent
 	}
 	return ""
+}
+
+func (x *MonitorEvent) GetFollowUps() uint32 {
+	if x != nil {
+		return x.FollowUps
+	}
+	return 0
 }
 
 // ka:events:heartbeat, API -> scheduler: a cron job ping was recorded, publish it now.
@@ -530,12 +541,14 @@ const file_keepalive_v1_events_proto_rawDesc = "" +
 	"\x06result\x18\x01 \x01(\v2\x19.keepalive.v1.CheckResultR\x06result\x12\x12\n" +
 	"\x04late\x18\x02 \x01(\bR\x04late\x12\x1d\n" +
 	"\n" +
-	"is_anomaly\x18\x03 \x01(\bR\tisAnomaly\"\xd7\x01\n" +
+	"is_anomaly\x18\x03 \x01(\bR\tisAnomaly\"\x88\x02\n" +
 	"\fMonitorEvent\x12\x1d\n" +
 	"\n" +
 	"monitor_id\x18\x01 \x01(\tR\tmonitorId\x12-\n" +
 	"\x02op\x18\x02 \x01(\x0e2\x1d.keepalive.v1.MonitorEvent.OpR\x02op\x12 \n" +
-	"\vtraceparent\x18\x03 \x01(\tR\vtraceparent\"W\n" +
+	"\vtraceparent\x18\x03 \x01(\tR\vtraceparent\x12\x1d\n" +
+	"\n" +
+	"follow_ups\x18\x04 \x01(\rR\tfollowUps\"i\n" +
 	"\x02Op\x12\x12\n" +
 	"\x0eOP_UNSPECIFIED\x10\x00\x12\x0e\n" +
 	"\n" +
@@ -544,7 +557,8 @@ const file_keepalive_v1_events_proto_rawDesc = "" +
 	"OP_UPDATED\x10\x02\x12\r\n" +
 	"\tOP_PAUSED\x10\x03\x12\x0e\n" +
 	"\n" +
-	"OP_DELETED\x10\x04\"Q\n" +
+	"OP_DELETED\x10\x04\x12\x10\n" +
+	"\fOP_FAST_LANE\x10\x05\"Q\n" +
 	"\x0eHeartbeatEvent\x12\x1d\n" +
 	"\n" +
 	"monitor_id\x18\x01 \x01(\tR\tmonitorId\x12 \n" +

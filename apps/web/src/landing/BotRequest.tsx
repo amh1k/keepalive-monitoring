@@ -15,7 +15,7 @@ const STILL = "sin";
 const request = (code: string): [string, string][] => [
   ["", "GET /health HTTP/1.1"],
   ["Host: ", "shop.example.com"],
-  ["User-Agent: ", "KeepaliveBot/2 (+https://keepalive.example/bot)"],
+  ["User-Agent: ", `KeepaliveBot/2 (+${window.location.origin}/bot)`],
   ["X-Keepalive-Region: ", code],
 ];
 
@@ -26,7 +26,7 @@ export function BotRequest() {
   return (
     <div className={ex.ex} ref={ref}>
       <div className={ex.head}>
-        <span className={ex.title}>What your server sees</span>
+        <span className={ex.title}>The request your server receives</span>
         <span className={ex.meta}>One request per city, per round</span>
       </div>
       <div className={s.term} aria-hidden="true" data-term />
@@ -40,7 +40,7 @@ export function BotRequest() {
           </div>
         ))}
       </div>
-      <p className={ex.vh}>Each request carries the user agent KeepaliveBot/2 and a header naming the region that sent it.</p>
+      <p className={ex.vh}>Each request carries the user agent KeepaliveBot/2 and a header naming the city that sent it.</p>
     </div>
   );
 }

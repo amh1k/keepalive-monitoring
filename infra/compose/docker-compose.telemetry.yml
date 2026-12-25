@@ -46,3 +46,5 @@ services:
     environment: { <<: *otel_env, OTEL_RESOURCE_ATTRIBUTES: service.instance.id=evaluator-a }
   evaluator-b:
     environment: { <<: *otel_env, OTEL_RESOURCE_ATTRIBUTES: service.instance.id=evaluator-b }
+  notifier:
+    environment: { <<: *otel_env, OTEL_RESOURCE_ATTRIBUTES: service.instance.id=notifier }

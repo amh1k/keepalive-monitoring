@@ -3,11 +3,15 @@ import ex from "./exhibit.module.css";
 import { cx, makeClock, useExhibitMotion, type ExhibitMotion } from "./motion";
 import s from "./VoteTape.module.css";
 
-/** An hour of rounds, every 30 seconds, looped. Singapore fails alone a few times; rounds 112 to 116 are a real outage. */
+/**
+ * One night of rounds, looped. Singapore's own network fails again and again; rounds 112 to 116 are a real outage.
+ * Two of Singapore's false alarms sit close on each side of the outage, so even the 15 columns of a 320 px phone
+ * always show at least three alerts for Singapore alone when they show Keepalive's one.
+ */
 const L = 160;
 const TICK = 450;
 const STILL_POS = 118;
-const SIN_FAILS = [12, 30, 31, 32, 33, 55, 78, 79, 101, 130, 131, 132];
+const SIN_FAILS = [4, 5, 13, 22, 23, 24, 36, 37, 48, 49, 50, 57, 68, 69, 81, 82, 83, 92, 93, 102, 103, 106, 107, 118, 119, 122, 123, 134, 135, 136, 147, 148];
 const OUTAGE = [112, 113, 114, 115, 116];
 const DATA = Array.from({ length: L }, (_, i) => {
   const o = OUTAGE.includes(i);
@@ -20,7 +24,7 @@ const fails = (i: number) => {
   return Number(c.FRA) + Number(c.IAD) + Number(c.SIN);
 };
 const down = (i: number) => fails(i) >= 2;
-/** A monitor in Singapore alone alerts after two failed rounds in a row; Keepalive after two rounds the majority called down. */
+/** Singapore alone alerts after two failed rounds in a row; Keepalive after two rounds the majority called down. */
 const sinAlert = (i: number) => at(i).SIN && at(i - 1).SIN && !at(i - 2).SIN;
 const kaAlert = (i: number) => down(i) && down(i - 1) && !down(i - 2);
 
@@ -40,7 +44,7 @@ const ROWS: Row[] = [
       return cx(ex.cell, f === 0 ? OK : f === 1 ? ex.deg : ex.fail);
     },
   },
-  { label: "Singapore alone alerts", gap: true, tick: true, cls: (i) => cx(s.tick, sinAlert(i) && s.on, sinAlert(i) && s.alone) },
+  { label: "Singapore only", gap: true, tick: true, cls: (i) => cx(s.tick, sinAlert(i) && s.on, sinAlert(i) && s.alone) },
   { label: "Keepalive alerts", strong: true, tick: true, cls: (i) => cx(s.tick, kaAlert(i) && s.on) },
 ];
 
@@ -51,12 +55,12 @@ export function VoteTape() {
   return (
     <div className={cx(ex.ex, s.tape)} ref={ref}>
       <div className={ex.head}>
-        <span className={ex.title}>An hour of shop.example.com, sped up</span>
-        <span className={cx(ex.meta, ex.hideSm)}>One column is one round, every 30 seconds</span>
+        <span className={ex.title}>Example: one night of checks on shop.example.com</span>
+        <span className={cx(ex.meta, ex.hideSm)}>One column is one round</span>
       </div>
       <p className={ex.vh}>
-        An example hour of checks. Singapore fails on its own several times, which a Singapore-only monitor would report
-        as outages. Keepalive reports only the one time all three cities failed.
+        An example night of checks. Singapore fails on its own several times, and a monitor in Singapore alone sends an
+        alert each time. Keepalive sends one, for the outage that all three cities saw.
       </p>
       <div className={ex.body} aria-hidden="true">
         <div className={s.rows}>
@@ -70,7 +74,7 @@ export function VoteTape() {
           ))}
         </div>
         <div className={s.axis}>
-          <span>An hour ago</span>
+          <span>Earlier</span>
           <span>Now</span>
         </div>
       </div>
@@ -80,8 +84,8 @@ export function VoteTape() {
             0
           </span>
           <p>
-            <strong>alerts from a monitor in Singapore alone</strong>
-            <span data-t="alone">Each time its own network failed for a minute.</span>
+            <strong>alerts if only Singapore were checking</strong>
+            <span>Sent each time Singapore failed twice in a row.</span>
           </p>
         </div>
         <div className={s.count}>
@@ -90,7 +94,7 @@ export function VoteTape() {
           </span>
           <p>
             <strong data-h="ka">alerts from Keepalive</strong>
-            <span data-t="ka">Only when most cities agree.</span>
+            <span data-t="ka">Sent only when at least two cities fail.</span>
           </p>
         </div>
       </div>
@@ -137,11 +141,9 @@ function createTapeMotion(root: HTMLElement): ExhibitMotion {
     q('[data-n="alone"]').textContent = String(a);
     q('[data-n="ka"]').textContent = String(b);
     q('[data-h="ka"]').textContent = b === 1 ? "alert from Keepalive" : "alerts from Keepalive";
-    q('[data-t="alone"]').textContent =
-      a === 1 ? "When its own network failed for a minute." : "Each time its own network failed for a minute.";
     q('[data-t="ka"]').textContent = b
-      ? "For the real outage, when all three cities failed."
-      : "Your site never really went down in this hour.";
+      ? "Sent when all three cities failed."
+      : "Sent only when at least two cities fail.";
   }
 
   // Each tick shifts the data by one column and slides the strip one step left, so the motion is continuous.

@@ -36,6 +36,15 @@ type Consumer struct {
 	Stream, Group, Name, Dead string
 }
 
+// StreamClient connects a Consumer to Redis without go-redis' own retries. A read that fails after
+// Redis delivered leaves its entries pending; if the client retried it and that succeeded, the leader
+// would not know to finish them (OwnPending). The leader retries the consumer's calls itself.
+func StreamClient(opts *redis.Options) *redis.Client {
+	o := *opts
+	o.MaxRetries = -1
+	return redis.NewClient(&o)
+}
+
 // ConsumerName returns "<hostname>-<8 hex>".
 func ConsumerName() string {
 	host, err := os.Hostname()

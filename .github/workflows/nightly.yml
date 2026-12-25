@@ -27,4 +27,6 @@ jobs:
         env:
           KA_BROWSER_BASE_URL: https://v2.${{ vars.KA_DOMAIN }}
           KA_BROWSER_TARGET: https://example.com/
-        run: npm run test:browser
+          # No database access in production: guests (and their demo sessions) expire on their own.
+          KA_BROWSER_SKIP_CLEANUP: "1"
+        run: npm run test:browser # every spec, break-it.spec.ts included

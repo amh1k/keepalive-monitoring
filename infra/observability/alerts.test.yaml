@@ -246,3 +246,44 @@ tests:
         exp_alerts:
           - exp_labels: { severity: page }
             exp_annotations: { summary: "No successful backup for over 26 h" }
+
+  # OutboxBacklog fires when more than 50 alerts wait for 10 min
+  - interval: 1m
+    input_series:
+      - series: 'outbox_pending{status="PENDING"}'
+        values: '55x15'
+      - series: 'outbox_pending{status="SENDING"}'
+        values: '5x15'
+      - series: 'outbox_pending{status="FAILED"}'
+        values: '100x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: OutboxBacklog
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "Over 50 alerts waiting to be sent for 10 min" }
+      - eval_time: 11m
+        alertname: NotifierMissing
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'outbox_pending{status="PENDING"}'
+        values: '40x15'
+      - series: 'outbox_pending{status="FAILED"}'
+        values: '100x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: OutboxBacklog
+        exp_alerts: []
+
+  # NotifierMissing fires when no outbox_pending series exists
+  - interval: 1m
+    input_series:
+      - series: 'leader_status{job="scheduler",instance="a"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NotifierMissing
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "The notifier reports no outbox metrics" }

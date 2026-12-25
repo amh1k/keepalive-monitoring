@@ -144,7 +144,7 @@ Each feature lists: **what the user sees**, **behaviour rules**, and **the engin
 **Configurable per monitor:** name, target, method (GET/HEAD/POST), headers (encrypted at rest), body (POST), expected status ranges, keyword, timeout (1–30 s), interval (30 s–1 h; guests ≥ 60 s), regions (subset of available ones), quorum (default: majority), failure threshold (consecutive failed **rounds**, default 2), tags, paused flag.
 
 **Behaviour rules**
-- Redirects are **not** followed by default (keeps the SSRF guarantee). An option "follow up to 3 redirects" re-validates each hop against the SSRF rules.
+- Redirects are **not** followed by default (keeps the SSRF guarantee). An option "follow up to 3 redirects" re-validates each hop against the SSRF rules and refuses a hop to port 25.
 - Each probe request sends `User-Agent: KeepaliveBot/2 (+https://v2.<domain>/bot)` and `X-Keepalive-Region: <region>`, so users can recognise or allowlist our traffic.
 - **Bot page (D30):** `KA_BOT_URL` is `https://v2.<domain>/bot`, a static page of the web app. It says what the bot is, that it runs from `fra`, `iad` and `sin`, how often it calls, and how a site owner asks for exclusion: the host is added to the target denylist (D34), so new monitors for it are refused and existing ones are paused.
 - Response bodies are never stored, only the keyword verdict and the first 512 bytes of error bodies (truncated, for diagnosis).
@@ -180,7 +180,7 @@ The probe decides whether a check is up from every rule of its monitor (status r
 
 **Incident page shows:**
 - a **phase waterfall per region** (horizontal bars: DNS | TCP | TLS | TTFB),
-- a **plain-English summary** generated from rules (not an LLM): *"Failing from 2/3 regions with TLS_HANDSHAKE. DNS and TCP are healthy, so the server is reachable but the TLS layer is failing. The certificate was last seen valid 4 min ago."*
+- a **plain-English summary** generated from rules (not an LLM, D51), written once by the evaluator into `incidents.summary` and every alert: *"Failing from 2 of 3 regions (fra, iad) with TLS_HANDSHAKE. DNS and TCP connect work, so the server is reachable, but the TLS handshake fails."* The first sentence is "Down in all M regions with CLASS." or "Failing from N of M regions (list) with CLASS."; the second is fixed per error-class family (DNS_*, TCP_REFUSED, TCP_TIMEOUT, TCP_RESET, TLS_HANDSHAKE, TLS_EXPIRED, TLS_UNTRUSTED, TLS_HOSTNAME, HTTP_5XX, HTTP_4XX/HTTP_UNEXPECTED_STATUS, TIMEOUT_TTFB, TIMEOUT_BODY, LATENCY_EXCEEDED, KEYWORD_MISSING, KEYWORD_PRESENT; other classes get none). A recovery reads *"Recovered after 3 min 10 s. It was failing with HTTP_5XX."*
 - the resolved IP addresses per region (useful for spotting a CDN or anycast problem),
 - correlated events (section 4.6): deploys, other monitors failing at the same time, a cert change.
 
@@ -189,6 +189,9 @@ The probe decides whether a check is up from every rule of its monitor (status r
 - **Timeline:** an append-only list of events: opened, region verdicts changed, alert sent (per channel, with delivery status), acknowledged, note added, deploy detected, resolved. Shown as a vertical timeline.
 - **Grouping:** related monitor failures attach to one *incident group* (section 8.4), so the user sees "3 monitors affected, likely common cause: same IP / ASN 13335 (Cloudflare)".
 - **Metrics per incident:** time to detect (first failing check → opened), time to acknowledge, duration.
+- **API (M4):** `GET /api/v2/incidents?status=open|all&monitorId=&limit=` (own incidents, newest first; `open` includes acknowledged), `GET /api/v2/incidents/:id` (the timeline from `incident_events`, oldest first, with `actor` `system`, `user` or `link`, plus the incident's alerts with channel names and delivery status), `POST /api/v2/incidents/:id/ack`.
+- **Acknowledging (D63):** a conditional update (`WHERE status = 'OPEN'`) plus an `ACKNOWLEDGED` event in one transaction. Acknowledging an incident that is already acknowledged or resolved answers 200 with its current state and writes nothing; an acknowledged incident still resolves on its own.
+- **Ack links (D54):** alerts carry `https://v2.<domain>/ack/<token>`, a 7-day HMAC-signed link for that incident only. The link opens a web page; `GET /api/v2/ack/:token` only shows the monitor name, status, opened time and summary (chat apps prefetch links), and the page's button sends `POST /api/v2/ack/:token`, which acknowledges with no user (`data.via = "link"`). Bad tokens are 400 `LINK_INVALID`, expired ones 410 `LINK_EXPIRED`; the routes allow 20 requests per 15 minutes per IP.
 
 ### 4.5 Latency intelligence
 - **Anomaly:** a check much slower than the recent pattern for *that region* (EWMA, section 8.2). Shown as a dot on the chart; optional notification (off by default, so we don't cry wolf).
@@ -220,6 +223,19 @@ The probe decides whether a check is up from every rule of its monitor (status r
 - **Escalation [phase 6]:** if not acknowledged within N minutes, notify the next channel or person.
 - **Delivery log** per alert: attempts, HTTP status from the receiver, latency, final state. "Test this channel" button.
 - **Exactly-once *effect*:** every alert carries an idempotency key `incidentId:eventType:occurrence:channelId`, where `occurrence` counts re-notifications, so each reminder gets its own key while retries reuse it. The notifier records successful deliveries and skips duplicates (section 8.6).
+- **Channels (M4, D67):** at most 10 per member; guests can't create channels or policies (403 `GUEST_NOT_ALLOWED`), and their demo-feed channel is listed read-only. The config is encrypted at rest and never returned: lists show a masked target (`discord.com/api/webhooks/1234…/••••`, `a•••@example.com`, `https://hooks.example.com/…`). A webhook's signing secret (32 random bytes, base64url) is shown once, at creation.
+- **Email verification (D64):** an EMAIL channel alerts only once its address is confirmed. Creating it, or changing its address, queues a verification email with a 24 h signed link (`/verify-email/<token>`, bound to the channel and the address); the page's button POSTs `/api/v2/channels/verify`. Test sends to an unverified address answer 409 `EMAIL_NOT_VERIFIED`.
+- **Test sends:** `POST /api/v2/channels/:id/test` queues a `TEST` outbox row (`test:<uuid>`), at most 5 per 10 minutes per user.
+- **Retry (D52):** a `FAILED` alert can be retried from the app: it goes back to `PENDING` with `attempts = 0`, due at once. Retrying anything else is 409 `NOT_FAILED`.
+
+**Message content (M4, D53, D62):**
+- **DOWN:** title `DOWN · <name>`; the plain-English summary; regions failing (`fra, iad of fra, iad, sin`); since `<openedAt>` UTC; the host. Links "Open incident" and "Acknowledge" (a 7-day signed link to `/ack/<token>`; the page's button acknowledges, a GET never does).
+- **RECOVERED:** title `RECOVERED · <name>`; the recovered summary; "Open incident".
+- **TEST:** "Test from Keepalive: this channel works."; for an email channel, the verification email with its 24 h link.
+- **Discord:** one embed (colour `0xFF5D4D` DOWN, `0xF3DDAF` RECOVERED), `allowed_mentions: {parse: []}`, posted to `<webhook>?wait=true`. Markdown characters and `@` in user text are escaped (a zero-width space after `@`).
+- **Slack:** `text` fallback plus Block Kit (header, summary, context with regions and time, URL buttons "Open incident" and "Acknowledge"); `&`, `<`, `>` in user text become entities.
+- **Email (Resend):** `POST /emails` with `Idempotency-Key` = the outbox key, subject `[DOWN] <name>`, text and HTML-escaped HTML. At most `KA_EMAIL_DAILY_CAP` (90) per UTC day, counted in Redis (`ka:email:<YYYYMMDD>`); past it the row fails with `EMAIL_DAILY_CAP`. An email channel alerts only once verified.
+- **Generic webhook:** body `{id, idempotencyKey, event, occurredAt, payload}` with headers `X-Keepalive-Event`, `X-Keepalive-Idempotency-Key`, `X-Keepalive-Timestamp` (Unix seconds) and `X-Keepalive-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`, using the channel's own secret.
 
 ### 4.9 Public status pages
 - `https://<domain>/s/<slug>` or a custom domain **[stretch]**.
@@ -229,6 +245,8 @@ The probe decides whether a check is up from every rule of its monitor (status r
 
 ### 4.10 Accounts, guests and limits
 - **Guest mode:** "Try it" creates an anonymous session (signed cookie), with demo monitors pre-created (section 5). Guest data expires 24 h after last activity. "Save my monitors" converts the guest to a full account (email and password, Google or GitHub); the data is kept.
+- **Email confirmation (decided 2026-12-21):** an email and password account becomes a member only when its email is confirmed. `POST /auth/register` and `POST /auth/upgrade` leave a guest holding a pending email and password (register makes a new guest, with the demo, unless the browser already has one) and mail a link to `/confirm-account/<token>` (24 h, fixed text). The page confirms on a button press (`POST /auth/confirm-email {token}`): the guest becomes a member, keeps everything, and is signed in. Until then it works as a guest; password sign-in answers 403 `EMAIL_NOT_CONFIRMED` and the sign-in page offers "Send the link again" (`POST /auth/confirm-email/resend`, with the email and password, or with a session). Sends are limited to 2 an hour per account (429 `RESEND_LIMIT`) and share the per-account daily limit (3) and the daily cap with alert-address confirmations. A pending address reserves nothing: the first click wins and other guests' links for it stop working (`LINK_INVALID`). Members made before this keep working with a "Confirm your email" banner; until they confirm, a GitHub or Google sign-in for their address is not refused: it takes the address, and the old account keeps its data with the address as pending.
+- **A guest signing into an account (decided 2026-12-21):** "Continue with GitHub/Google" with a new identity turns the guest itself into the account. Signing into an account that already exists (password, provider, or a confirmation link opened in a guest's browser) moves the guest's own monitors, with their history and incidents, into the account and deletes the guest; demo monitors aren't moved. If they don't all fit under the 20-monitor limit, sign-in completes and `/app/keep-monitors` asks once: "Your account has room for N more. Pick the guest monitors to keep; the rest will be deleted." (`POST /auth/merge {keep}`; `GET /auth/me` returns `pendingMerge` until it is answered). The choice waits 24 h in Redis while the guest is kept; closing the tab brings the screen back on the next visit, and an unanswered choice lapses with the guest.
 - **Full account [decided]:** three ways to sign in, usable together on one account:
   - **email and password** (existing),
   - **Sign in with Google** (OpenID Connect: authorization code flow with PKCE; the ID token's signature, issuer, audience, expiry and nonce are verified),
@@ -236,6 +254,13 @@ The probe decides whether a check is up from every rule of its monitor (status r
 - **Identities, not columns:** each external login is a row in `user_identities`, keyed by `(provider, provider subject)` (section 9.1). An account can have a password, a Google login and a GitHub login at the same time, and can unlink any of them except the last one.
 - **Account linking rules:** a provider login whose `(provider, subject)` is unknown creates a new account, unless the user is already signed in, in which case it is linked to that account. Accounts are **never** merged automatically because two emails match: that is a known account-takeover path. If the email already belongs to another account, the user is told to sign in to it first and link from settings.
 - **Sessions are ours:** whichever way the user signs in, Keepalive then issues its own access token (JWT cookie) and refresh token (hashed, per device, rotated). Google and GitHub tokens are used once to read the identity and are never stored.
+- **As built (M4 Task 16, D69–D73):**
+  - Routes under `/api/v2/auth`: `GET /providers` (the providers with keys), `POST /oauth/:provider/start {returnTo?, link?}` → `{url}`, `GET /oauth/:provider/callback` (always a 302 to the web: `returnTo`, default `/app`; a link lands on `/app/settings?linked=<p>`; a refusal on `/login` or `/app/settings` with `?oauth_error=<CODE>&provider=<p>`), `GET /identities` and `DELETE /identities/:provider` (members only).
+  - The browser-binding cookie `ka_oauth` is `SameSite=Lax` on path `/api/v2/auth/oauth`, the only cookie the provider's redirect back carries; the session cookies stay `Strict` (D69).
+  - **Linking is asked for, not inferred:** Settings sends `link: true` with the member's session (D70). A guest's browser is different since 2026-12-21: whether or not it asks to link, a new identity converts the guest, and a known one signs in and brings the guest's monitors (see "A guest signing into an account").
+  - A verified email is required. Codes: `CANCELLED`, `STATE_INVALID`, `ACCOUNT_EXISTS`, `NO_VERIFIED_EMAIL`, `IDENTITY_IN_USE`, `PROVIDER_ALREADY_LINKED`, `OAUTH_FAILED`; the web shows each as a sentence.
+  - Settings → "Sign-in methods" lists the password and the linked providers, links and unlinks; the last method can't be unlinked (409 `LAST_SIGN_IN_METHOD`). Adding or changing a password there comes later (January).
+  - A provider is on only when its client id and secret are both set (`KA_GITHUB_*`, `KA_GOOGLE_*`, with `KA_API_URL` for the callback URL); off, its button isn't shown.
 - **Limits** (configurable; values are initial proposals):
 
 | Limit | Guest | Free account |
@@ -247,6 +272,7 @@ The probe decides whether a check is up from every rule of its monitor (status r
 | Status pages | 0 | 2 |
 | History retention (raw) | 24 h | 30 days raw, 1 year of hourly roll-ups |
 
+- **Demo set (M4, D55):** when the demo is on (`KA_DEMO_TARGET_URL`) and fewer than `KA_MAX_DEMO_SESSIONS` (50) sessions are active, a new guest gets a chaos session (24 h, extended by each click), three read-only demo monitors (the chaos target `/t/<id>` at 60 s, the sleepy target `/sleepy/<id>` at 120 s, the public site at 60 s), a read-only demo-feed channel and one policy (demo target → feed, DOWN and RECOVERED). Demo monitors don't count toward the guest's 3 or the global cap, and can't be edited, paused or deleted (403 `DEMO_MONITOR_READONLY`). A guest's own monitors get no policies. Upgrading to a member deletes the demo set and ends the session.
 - **Launch capacity (M3 D46):** a global cap of `KA_MAX_MONITORS_TOTAL=300` monitors. At the 30 s minimum interval that is at most ~200 checks per 20 s tick per region: 4 probe calls, within the 5 in flight (section 6.7). The cap is raised only together with the Lambdas' reserved concurrency and `KA_PROBE_CONCURRENCY`.
 
 ### 4.11 Live dashboard
@@ -292,6 +318,11 @@ Landing page  ──"Try it live (no signup)"──►  Guest dashboard (already
 - A dismissible **guided tour** (4 tooltips): region chips → live chart → break-it panel → under the hood.
 - A visible **demo Discord feed** panel showing the alerts that land in a public demo Discord channel, so the recruiter sees the alert arrive without needing Discord. Alerts for guest monitors go *only* to this panel and the guest's own channels; never to anyone else.
 
+
+**As built (M4, D66):** "Try it" without a typed URL starts a guest session and lands on the guest dashboard (`/app`), where the break-it exhibit and the demo feed sit above the guest's monitors; with a typed URL it opens the new-monitor form with the URL filled in, as in M3. The demo feed is a terminal-style log of the guest's demo alerts (time, event, fixed text, delivery time or status), newest first, with a link to the public Discord channel when `VITE_DEMO_DISCORD_INVITE` is set. Members never see either.
+
+**Demo feed (D62):** alerts for the demo target go to one public Discord channel (`KA_DEMO_DISCORD_WEBHOOK_URL`) and to the in-app feed, never to a guest's own channels. The messages use fixed text: `DOWN · Demo target` / `RECOVERED · Demo target`, the target host from `KA_DEMO_TARGET_URL`, the diagnosis; never the payload's monitor name, and no ack link. The trusted env URL skips the official-host rule but not the dial-time guard. The notifier keeps that webhook under 25 messages per minute; a row over the limit is deferred without using an attempt.
+
 ### 5.2 "Break something" panel
 Controls a **per-session instance** of the chaos target (section 6.9), so two recruiters never interfere with each other.
 
@@ -301,11 +332,26 @@ Controls a **per-session instance** of the chaos target (section 6.9), so two re
 | **Fail everywhere** | 503 for all regions | DOWN after the threshold → incident opens → alert appears in the Discord feed → timeline fills in |
 | **Slow down** | Adds 1.5 s delay before responding | Anomaly dots, then a regression band |
 | **TLS breaks** | Serves an expired cert (separate hostname) | Error class `TLS_EXPIRED`, plain-English diagnosis |
-| **Flaky 30%** | Random 30% failures | Occasional single-region failures, **no** incident; shows quorum plus threshold smoothing out noise |
+| **Flaky 30%** | One region at a time fails, in 30 % of 10 s slots (never two at once, D56) | Occasional single-region failures, **no** incident; shows quorum plus threshold smoothing out noise |
 | **Simulate deploy + regression** | Posts a deploy event, then slows down | Deploy marker, regression tagged "possibly caused by deploy" |
 | **Restore** | Healthy | Recovery, incident resolved, RECOVERED alert |
 
 Each button triggers an **immediate round** on the session's demo monitor through the scheduler's fast lane (section 6.5.1), followed by fast rounds every 10 s until the verdict settles (at most 6), so the reaction shows up in seconds instead of waiting for the next scheduled check. Clicks are limited to one per 5 s per session (the buttons are disabled in between); only if the global monthly fast-lane budget is used up do rounds fall back to the 20 s batch window, and the panel says so. Each button shows a small **"expected result"** caption before clicking, and a **"what just happened"** card after the system reacts, linking to the relevant trace in the under-the-hood view. Explaining as it goes is what turns the demo into a portfolio piece.
+
+**API (M4, D58, D59):** `GET /api/v2/demo` (mode, recent rounds of the demo target with per-region cells, the current incident, the demo feed, click limits and `fastLane`) and `POST /api/v2/demo/chaos {mode}` with modes `healthy`, `down_all`, `down_region:fra|iad|sin`, `slow:1500`, `flaky:30`, `tls_expired`; the session is always the caller's. Limits: 1 click per 5 s (429 `CHAOS_TOO_FAST` with `retryAfterMs`) and 30 per hour (429 `CHAOS_HOURLY_LIMIT`). Each click sets `ka:chaos:<id>` (48 h), records `chaos_truth`, swaps the target to the expired-TLS host for `tls_expired` (and back), then asks the scheduler for a fast-lane round plus follow-ups every 10 s: 3 for most modes, 2 for `slow`, 6 for `flaky`. Redis or database failures answer 503 and leave the mode unchanged.
+
+**The panel as built (M4):** one framed exhibit with three parts. The **switchboard** lists the modes (Fail in one region with a FRA/IAD/SIN picker, Fail everywhere, Slow down, Flaky, Break TLS, Restore), each with its expected result; after a click every switch is disabled until `limits.nextClickAt`, with a countdown and the clicks left this hour, and a 429 `CHAOS_HOURLY_LIMIT` says "30 clicks an hour; try again at hh:mm UTC". The **tape** draws the demo target's rounds as columns of square cells (Frankfurt, Virginia, Singapore, verdict, incident, alert), newest on the right under the playhead; new columns drop in, and with reduced motion or "Pause motion" the latest rounds show as a still frame. The **ledger** pairs "Expected" with "What happened": each expected step gets the time it was observed, counting only rounds at or after the click. While a scenario settles (90 s after a click) the panel polls `GET /demo` every 2 s, then every 60 s; a live result for the demo target also refetches it. When `fastLane` is false the footer says "Demo is busy: results in up to 20 s".
+
+| Mode | Expected steps | Observed when |
+|---|---|---|
+| `down_region:<r>` | `<City>` fails; verdict DEGRADED; no incident; no alert | `r` fails in a round; a DEGRADED round; 3 rounds with no incident; 3 rounds with no feed row (then: "this is the false alarm other tools would have sent") |
+| `down_all` | all three fail; verdict DOWN; incident opens; one alert in the feed | a round with 3 failures; a DOWN round; an unresolved incident ("already open since hh:mm" if it predates the click); a feed DOWN row DELIVERED |
+| `healthy` | all three pass; incident resolves; RECOVERED in the feed | a round with no failures; `resolvedAt` after the click; a feed RECOVERED row DELIVERED. With no incident: "nothing to recover" |
+| `slow:1500` | every region about 1.5 s slower; verdict stays UP | `totalMs` ≥ 1,500 in all three regions of a round; an UP round |
+| `flaky:30` | now and then one city fails; no incident | after 6 rounds, the count of single-region failures; no incident in 6 rounds |
+| `tls_expired` | TLS_EXPIRED everywhere; incident with the diagnosis; alert in the feed | all three regions `TLS_EXPIRED`; an incident, its summary shown; a feed DOWN row DELIVERED |
+
+"Simulate deploy + regression" is not in M4's panel (deploy markers are M5).
 
 ### 5.3 Demo reliability requirements
 - Demo target and core infra are monitored by **an external free uptime service** as well. (Dogfooding alone isn't enough: if we're down we can't tell ourselves.)
@@ -427,13 +473,15 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 - **Batching:** to stay within the Lambda free tier, batches go out at most **once per 20 s per region** (configurable, see 6.7). A check due at 12:00:03 runs by 12:00:20 at the latest. The real start time is recorded, so drift stays measurable. *(Trade-off for the ADR: cost vs schedule precision. With a paid always-on probe the window drops to 0.)*
 - **Aligned ticks, bounded calls:** every region is dispatched on the **same** 20 s tick, so a round's checks leave for all of its regions together and share one deadline (section 8.1). A single Lambda call carries **at most 50 checks**, the size of the probe's worker pool (section 6.7), so no check waits for a free worker and a call never takes longer than its slowest check. A region with more due checks gets several calls in parallel.
 - **Fast lane:** two cases skip the batch window and are sent immediately as a small batch of their own: a monitor's **first** check after it is created (so a new URL shows results from all regions in ~5 s), and rounds triggered by the demo's **Break something** panel (section 5.2). Each fast round costs 3 Lambda invocations, so it is capped. **Button clicks always get an immediate round:** the cap applies to the clicks themselves (the API accepts at most 1 click per 5 s and 30 per hour per session; the UI disables the buttons in between), not to the rounds they trigger. The follow-up rounds after a click run every 10 s, at most 6 per click. First checks of new monitors are capped per session (1 per 10 s). A global cap of 100k fast-lane invocations per month protects the free tier; only past that cap do fast rounds fall back to the normal batch window, and the panel then says so ("demo is busy: results in up to 20 s").
+  - **Break-it rounds (D59):** the API publishes `MonitorEvent{op: OP_FAST_LANE, follow_ups}`. The scheduler reloads the monitor (so a TLS swap's new target is used; unknown, paused or deleted → nothing), sends one round now, then `min(follow_ups, 6)` follow-ups every 10 s. A new click for the same monitor replaces the pending follow-ups. Follow-ups by mode: `down_all`, `healthy`, `down_region`, `tls_expired` 3; `slow` 2; `flaky` 6. Each fast round's scheduled time is its dispatch time, its deadline the fast-lane deadline. Follow-ups live in the leader's memory; after a failover the normal schedule carries on.
+  - **Monthly budget (D60):** before each fast round (a new monitor's first check or a break-it round) the scheduler runs `INCRBY ka:fastlane:<YYYYMM> <regions>` (expiry 40 days). Past `KA_FAST_LANE_MONTHLY_CAP` (100,000) the round goes out with the next normal tick instead (tick deadline). A Redis error lets the round through. The API reads the key to report `fastLane: false`.
 - Each item carries `roundId = monitorId:scheduledAtUnixMs` (deterministic), so a round re-sent after a failover has the same ID and the evaluator ignores the duplicate.
 - **Config changes:** the API publishes a `MonitorEvent {monitorId, op}` on `ka:events:monitor` after every create, update, pause or delete; the scheduler reloads that monitor from Postgres and updates the map and heap. Redis pub/sub is fire-and-forget (a missed message is gone), so the scheduler also runs a **re-sync every 5 minutes**: a full reload of the load query (DATABASE.md 5.1, at most ~10,000 rows), diffed against the map by `(id, config_version)`. New or changed monitors are updated, and monitors missing from the result (paused, deleted) are removed, with no separate deleted-ID query. A missed event therefore delays a change by at most 5 minutes, never loses it.
 - **Takeover catch-up:** a new leader's first tick also sends every monitor's slot in `(now − (tick + 5 s), now]`. Rounds the old leader may not have sent go out again with the same `roundId`, and the evaluator drops duplicates, so a failover leaves no gap in rounds.
 - **Database outage:** while Postgres is unreachable the scheduler **stops sending checks**: the leader loses its advisory lock connection and steps down, and no replica can lead. When the database returns, a replica takes the lock and catches up only the slots in the takeover window above. Rounds therefore have a gap for the outage, and that is expected: dispatching without the lock could mean two leaders.
 - **Heartbeat deadlines** use the same heap: an item "deadline for heartbeat H at T". At T, the scheduler reads `heartbeats.last_ping_at` from Postgres (the source of truth); if no ping arrived in time, it appends a synthetic failed result to `ka:results`.
 - **Heartbeat pings are published by the scheduler too,** so the scheduler is the stream's **only producer**. The API only records a ping in Postgres (section 6.10). The scheduler polls every 2 s, and at once when the API's `ka:events:heartbeat` nudge arrives, for pings not yet published (`last_ping_at > published_ping_at`, a small partial index). For each one it appends a `HEARTBEAT_PING` result, then sets `published_ping_at`. If the append fails, `published_ping_at` stays behind and the next poll retries. An append can also succeed and then be lost if Redis crashes before its AOF is flushed (up to ~1 s, section 7.3), so the evaluator records the last ping it **processed** (`processed_ping_at`, in the same transaction as the result). The scheduler checks Redis's `run_id` on every poll; when it changes (Redis restarted), it rewinds `published_ping_at` to `processed_ping_at` for every heartbeat where they differ and publishes those pings again. Duplicates are harmless (the result row's unique key absorbs them), so a ping recorded in Postgres can never be lost. Several pings between two polls collapse into the latest, which is all the state machine needs.
-- **Metrics:** `schedule_drift_ms` (actual dispatch time − scheduled time), heap size, batch sizes, leader status.
+- **Metrics:** `schedule_drift_ms` (actual dispatch time − scheduled time), heap size, batch sizes, leader status, `fast_lane_rounds_total{kind, lane}`.
 
 #### 6.5.2 Probe dispatcher
 - Calls each regional Lambda **function URL** over HTTPS with the batch, signed with HMAC (shared secret per region, timestamp included to block replays). Calls to different regions run in parallel.
@@ -472,9 +520,9 @@ Responsibilities, in order, per batch of entries:
 4. **State machine:** apply closed rounds to the consecutive counters **in `scheduled_at` order per monitor**: a closed round waits until every earlier round of the same monitor has closed, and a verdict not newer than `monitor_state.last_round_at` is ignored. A slow failed round therefore can't count towards an incident after later rounds have shown recovery (fast-lane rounds can overlap). Then open or resolve incidents.
 5. **Latency models:** update EWMA and CUSUM per (monitor, region) (sections 8.2, 8.3, 8.5).
 6. **Correlation:** check whether a new incident joins an existing group (section 8.4). Deploys are read from the `deploys` table.
-7. **Outbox:** in the **same Postgres transaction** as steps 4–6, insert rows into `outbox` describing the alerts to send (section 8.6).
+7. **Outbox:** in the **same Postgres transaction** as steps 4–6, insert rows into `outbox` describing the alerts to send (section 8.6): one `DOWN` row per qualifying channel for an incident this transaction opened, one `RECOVERED` row for one it resolved (D49), each with payload v1 (D50) and an `ALERT_QUEUED` timeline event. DEGRADED never alerts.
 8. **Acknowledge:** `XACK` the processed entries.
-9. **Live:** `PUBLISH ka:live:<monitorId>` for the SSE gateway in the API, and `PUBLISH ka:events:outbox` if outbox rows were written.
+9. **Live:** `PUBLISH ka:live:<monitorId>` for the SSE gateway in the API, and `PUBLISH ka:events:outbox` (an `OutboxEvent` with a traceparent) if outbox rows were written. A failed nudge is logged and counted in `redis_publish_errors_total{channel="ka:events:outbox"}`; the notifier also polls.
 
 Evaluator state (`monitor_state`: verdict, counters, EWMA and CUSUM values) is snapshotted to Postgres every minute and on shutdown, so a new leader resumes with warm models.
 
@@ -491,36 +539,33 @@ Evaluator state (`monitor_state`: verdict, counters, EWMA and CUSUM values) is s
   - **Identical checks** (byte-identical deterministic `CheckSpec`) are sent once; the result is fanned out to every round with its own round id, monitor id, slot, expected regions, quorum and traceparent.
   - **Host cap:** a token bucket per (region, target host) of 1 request/s with a burst of the tick in seconds (20). Checks over it become `PROBE_UNAVAILABLE` entries with detail `skipped: per-host rate limit`: a missing vote, never a failure.
   - **Concurrency cap:** at most `KA_PROBE_CONCURRENCY` (default 5) calls in flight per region, matching the reserved concurrency; a sixth would be throttled (429) and waste the one retry. Further calls queue; a call that can't start by `deadline − call timeout` is never sent and its checks become `PROBE_UNAVAILABLE` with detail `skipped: probe concurrency limit`. A retry reuses the call's slot.
+  - **Exempt hosts (D61):** hosts listed in `KA_POLITENESS_EXEMPT_HOSTS` (our own demo targets, `target.<domain>` and `expired.target.<domain>`) skip the host cap; deduplication still applies. Every demo monitor shares one host, so past about 20 demo sessions the cap would turn the demo into missing votes; the cap protects third parties, and these hosts are ours.
   - Skips are counted in `politeness_skipped_total{region,reason}`.
 - **Launch capacity (M3 D46):** reserved concurrency 5 per region, and the scheduler keeps at most `KA_PROBE_CONCURRENCY` (5) calls in flight per region. If the AWS account's concurrency quota is too low to reserve 5 (new accounts can have 10; AWS refuses a reservation that leaves fewer than 100 unreserved), `KA_PROBE_RESERVED_CONCURRENCY=-1` deploys unreserved functions. With the 300-monitor cap (section 4.10) a tick needs at most 4 calls per region.
 - **Why Lambda (cost):** AWS's always-free Lambda allowance is reportedly **1M requests and 400,000 GB-seconds per month**, not tied to the 12-month trial (verify on the AWS free tier page). One batch per region every 10 s = 3 × 259,200 ≈ **780k invocations/month**: within 1M, but close. **[Proposal]** default to **one batch per region every 20 s** (≈ 390k/month) and a 60 s minimum monitor interval; with the fast lane's 100k/month cap (section 6.5.1) the total stays under ~490k, leaving plenty of headroom. Compute: 128 MB × ~3 s × 390k ≈ 150k GB-s (under 400k).
 - **Upgrade path:** keep the check logic in a shared Go package (`pkg/checks`) with a small Lambda `main()`. If budget appears later, a second `main()` can run it as an always-on container in other regions, removing the batching delay (section 7.4 covers how it would connect).
 
 ### 6.8 Notifier
-- A TypeScript service that reads the **outbox table directly**; there is no message broker between the evaluator and the notifier.
-- Loop: every 1 s (or immediately when woken, see below), claim work:
-  ```sql
-  UPDATE outbox SET status = 'SENDING', locked_until = now() + interval '60 seconds'
-  WHERE id IN (
-    SELECT id FROM outbox
-    WHERE (status = 'PENDING' AND next_attempt_at <= now())
-       OR (status = 'SENDING' AND locked_until < now())    -- reclaim work from a crashed notifier
-    ORDER BY created_at
-    LIMIT 20
-    FOR UPDATE SKIP LOCKED
-  )
-  RETURNING *;
-  ```
-  `SKIP LOCKED` lets several notifier copies share the table without taking the same row twice.
+- A second entrypoint of the API package (D48): `apps/api/src/notifier/main.ts`, built into the `keepalive-api` image and run as compose service `notifier` (`node apps/api/dist/src/notifier/main.js`) with its own database login `ka_notifier_svc`, using `pg` directly (no Prisma). It shares the key ring, SSRF guard, logger, metrics setup, channel rules and link signing with the API. It reads the **outbox table directly**; there is no message broker between the evaluator and the notifier.
+- Loop: every 1 s (or immediately when woken, see below), claim up to 20 due rows with the query in DATABASE 5.5: `PENDING` rows that are due and `SENDING` rows whose 60 s lease (`next_attempt_at`) has run out, `FOR UPDATE SKIP LOCKED`, `attempts + 1`, `claimed_by` = the instance. `SKIP LOCKED` lets several notifier copies share the table without taking the same row twice.
+- Rows of one channel are sent one after another in claim order; different channels in parallel, at most 5 sends in flight. Each send has a 10 s timeout, well inside the lease.
+- Before sending (D52): already delivered (a success in `alert_deliveries` for the key) → `DELIVERED` without a send; `attempts > 8` → `FAILED`; channel disabled, or an EMAIL channel not verified (except its own verification email) → `DELIVERED` with `last_error = 'skipped: …'`; a `DOWN` whose `RECOVERED` for the same incident and channel is already delivered → skipped.
+- Outcomes: 2xx → `DELIVERED` and an `ALERT_DELIVERED` timeline event; 408, 429, 5xx and network errors → `PENDING` with the backoff (429 waits at least its `Retry-After`); 3xx, other 4xx, an invalid config or a blocked address → `FAILED` at once with `ALERT_FAILED`. A rate-limited demo-feed row is *deferred*: released without using an attempt.
+- Every finishing write is conditional on the claim (`id`, `claimed_by`, `attempts`, `SENDING`), so a worker whose lease expired cannot overwrite a newer claim; its attempt is still logged in `alert_deliveries`.
+- On SIGTERM it claims nothing more and waits at most 15 s for sends in flight.
 - **Wake-up nudge:** after committing outbox rows, the evaluator publishes `ka:events:outbox` on Redis; the notifier wakes immediately instead of waiting up to 1 s. If the nudge is lost, the 1 s poll catches the row anyway.
 - Sending, retries, de-duplication and the dead-letter state are described in section 8.6.
 
 ### 6.9 Chaos target
-- Hostnames: `target.<domain>` (normal TLS) and `expired.target.<domain>` (serves a deliberately expired cert; static files for that cert are generated once).
-- Path per guest session: `/t/<sessionTargetId>`. Each session's mode is stored in Redis (`ka:chaos:<sessionTargetId>`) with a TTL.
-- Modes: `healthy`, `down_all`, `down_region:<r>` (uses `X-Keepalive-Region`), `slow:<ms>`, `flaky:<pct>`, `sleepy` (first request after 60 s idle takes 2–4 s).
-- Control API: called only by the `api` service on behalf of the guest session; rate limited.
+- **As built (M4, D56):** `services/chaos-target`, a small Go service in the `keepalive-go` image (entrypoint `/usr/local/bin/chaos-target`). It reads Redis only and never touches Postgres.
+- **Hostnames (D57):** `target.<domain>` is Cloudflare-proxied to Caddy, then to the chaos target on `127.0.0.1:3100` (container `:8080`). `expired.target.<domain>:8443` is DNS-only, straight to the chaos target, which serves the same routes over TLS with a self-signed certificate that expired on 2020-01-02, made at start (no files). Go reports an expired leaf before an unknown issuer, so the probes class it `TLS_EXPIRED`, not `TLS_UNTRUSTED` (pinned by a test). "Break TLS" swaps the demo monitor's target to `https://expired.target.<domain>:8443/t/<id>`; any other mode swaps it back.
+- **Routes:** `GET|HEAD|POST /t/<uuid>` (the session's mode), `/sleepy/<uuid>` (always sleepy), `GET /healthz`; anything else, or a non-UUID id, is 404. A 200 answers `ok <mode>`, a failure 503 `simulated outage`. Every response is `text/plain`, `Cache-Control: no-store` and `X-Robots-Tag: noindex`.
+- **Mode:** `ka:chaos:<sessionId>` (TTL 48 h), read on **every** request with a 200 ms timeout and no cache, so the first fast-lane round after a click sees the new mode. A missing key or a Redis error means `healthy` (a Redis problem must never look like an outage), with at most one warning per 10 s.
+- **Modes:** `healthy` 200; `down_all` 503; `down_region:<r>` 503 when `X-Keepalive-Region` is `r`; `slow:<ms>` (1–10000) waits, then 200; `flaky:<pct>`; `sleepy`: the first request after 60 s idle waits 2–4 s (last-seen times for at most 10,000 ids); `tls_expired` answers 200 (the failure is the certificate on 8443).
+- **Flaky, honestly (D56):** time is cut into 10 s slots; in a slot, with probability `pct` %, exactly **one** region (picked by an FNV hash of the session and the slot) gets 503. Independent random failures would contradict the panel's promise: with three regions each failing 30 %, two of three fail in 21.6 % of rounds, and two DOWN rounds in a row (an incident) come up in about 1 in 4 bursts of 7 rounds.
+- **Control:** only the `api` changes a mode, for the caller's own session, rate limited (section 5.2, D58).
 - **Ground truth log:** every mode change is recorded in Postgres (`chaos_truth`) with a timestamp, so the accuracy meter (section 8.7) knows what the right verdict was at every moment.
+- `chaos-target --healthcheck` GETs `http://127.0.0.1:8080/healthz` and exits 0 or 1, for the compose healthcheck in the distroless image.
 
 ### 6.10 API service
 - REST under `/api/v2/...`. The OpenAPI spec is generated from the Zod schemas (e.g. `zod-to-openapi`) and published at `/api/docs`.
@@ -595,13 +640,17 @@ Footprint figures come from vendor docs and community reports; measure them your
 |---|---|---|---|
 | `ka:results` | **stream**, group `evaluators` | scheduler → evaluator (the only producer) | `d`: `ResultEntry` protobuf (result + round metadata); `tp`: traceparent |
 | `ka:live:<monitorId>` | pub/sub | evaluator → api | `LiveUpdate` JSON: latest result(s) + verdict + region chips |
-| `ka:events:monitor` | pub/sub | api → scheduler, evaluator | `MonitorEvent` JSON `{monitorId, op: OP_CREATED\|OP_UPDATED\|OP_PAUSED\|OP_DELETED}` |
-| `ka:events:outbox` | pub/sub | evaluator → notifier | `OutboxEvent` JSON (a wake-up nudge, only a traceparent) |
+| `ka:events:monitor` | pub/sub | api → scheduler, evaluator | `MonitorEvent` JSON `{monitorId, op: OP_CREATED\|OP_UPDATED\|OP_PAUSED\|OP_DELETED\|OP_FAST_LANE, followUps}` (`followUps` only with `OP_FAST_LANE`, D59) |
+| `ka:events:outbox` | pub/sub | evaluator, api → notifier | `OutboxEvent` JSON (a wake-up nudge, only a traceparent) |
 | `ka:events:heartbeat` | pub/sub | api → scheduler | `HeartbeatEvent` JSON `{monitorId}` (a cron job ping was recorded; publish it now) |
 | `ka:rl:*` | keys with TTL | api | rate-limit counters (rate-limit-redis) |
 | `ka:sess:*` | keys with TTL | api | guest sessions |
 | `ka:oauth:<state>` | keys with TTL (10 min) | api | sign-in in progress: PKCE verifier, OIDC nonce, return URL, and the hash of the browser-binding cookie; deleted on first use |
-| `ka:chaos:*` | keys with TTL | api → chaos-target | demo target mode per session |
+| `ka:chaos:<sessionId>` | key, TTL 48 h | api → chaos-target | demo target mode per session, e.g. `down_region:sin` (read on every request, no cache) |
+| `ka:fastlane:<YYYYMM>` | counter, TTL 40 d | scheduler → api | fast-lane Lambda invocations this UTC month (D60) |
+| `ka:rl:chaos:<sessionId>:gap` | key, PX 5000 | api | one break-it click per 5 s (D58) |
+| `ka:rl:chaos:<sessionId>:h:<unix hour>` | counter, TTL 3700 s | api | break-it clicks this hour (30 max) |
+| `ka:email:<YYYYMMDD>` | counter, TTL 2 d | notifier | emails sent this UTC day (`KA_EMAIL_DAILY_CAP`, D64) |
 
 ### 7.4 When to revisit
 | Trigger | Change |
@@ -723,14 +772,16 @@ Over time, if > 50% of post-idle checks are cold starts, show a suggestion: *"Th
 Goal: an alert is sent **once** even if processes crash at any point.
 
 1. The evaluator writes the incident change **and** one `outbox` row per channel to notify (`id`, `idempotency_key = incidentId:eventType:occurrence:channelId`, `payload`, `status = PENDING`, `attempts = 0`, `next_attempt_at = now()`) in **one Postgres transaction**. Both happen or neither.
+   - `payload` is **payload v1** (D50): `{v: 1, event, incidentId, monitor: {id, name, host}, errorClass, failingRegions, expectedRegions, summary, firstFailureAt, openedAt, resolvedAt}`. `host` is the target's host only, never the full URL (a path or query can hold secrets). The notifier can't read `monitors`, so the payload carries everything a message needs. Fixtures: `proto/testdata/alert_payload_{down,recovered}.json`.
+   - A channel qualifies when a policy for the monitor lists the event, the channel is enabled and, for EMAIL, verified. Key `inc:<incidentId>:<EVENT>:<occurrence>:<channelId>`.
    - `occurrence` is 0 for the first notification of an event and increases by 1 for each **re-notification** (section 4.8). The evaluator stores it on the incident (`notify_count`, `last_notified_at`) and increments it in the same transaction that writes the new outbox rows, so every reminder gets a new key while retries of one notification keep the same key.
-2. The notifier claims rows with `FOR UPDATE SKIP LOCKED` (section 6.8), setting `status = SENDING` and a `locked_until` lease. A notifier that crashes mid-send loses its lease, and the row is reclaimed after it expires.
-3. Before sending, it checks `alert_deliveries` for that `idempotency_key` with status `DELIVERED`; if found, it marks the row `DELIVERED` and skips it.
-4. It sends, records the attempt in `alert_deliveries` (HTTP status, latency, error), and sets the outbox row to `DELIVERED`.
-5. On failure: `attempts += 1`, `next_attempt_at = now() + backoff(attempts)` with backoff `5s, 30s, 2m, 10m, 30m, 1h, 2h, 4h`, `status = PENDING`. After 8 attempts: `status = FAILED` (the dead-letter state), visible in the UI with a **"retry"** button that resets it to `PENDING`.
+2. The notifier claims rows with `FOR UPDATE SKIP LOCKED` (section 6.8), setting `status = SENDING`, `attempts + 1` and a 60 s lease in `next_attempt_at`. A notifier that crashes mid-send loses its lease, and the row is reclaimed after it expires.
+3. Before sending, it checks `alert_deliveries` for a success with that `idempotency_key` (the unique index `alert_deliveries_one_success`); if found, it marks the row `DELIVERED` and skips it. Disabled channels, unverified email channels and a `DOWN` whose `RECOVERED` already went out are skipped the same way.
+4. It sends, then in one transaction records the attempt in `alert_deliveries` (HTTP status, latency, error) and sets the outbox row to `DELIVERED`, conditional on still holding the claim (`id`, `claimed_by`, `attempts`).
+5. On a retryable failure (408, 429, 5xx, network): `next_attempt_at = now() + backoff(attempts)` with backoff `5s, 30s, 2m, 10m, 30m, 1h, 2h, 4h` (a 429's `Retry-After` wins when longer), `status = PENDING`. A permanent failure (3xx, other 4xx, invalid config, blocked address) fails at once. After 8 attempts: `status = FAILED` (the dead-letter state) and an `ALERT_FAILED` event, visible in the UI with a **"retry"** button that resets it to `PENDING` with `attempts = 0`.
 6. A cleanup job deletes `DELIVERED` outbox rows older than 7 days (the `alert_deliveries` log is kept for 90 days).
 
-*Honest note for the ADR:* the receiver (Discord, Slack) is not transactional, so a crash **after** a successful send but **before** step 4 is recorded can still double-send. This is "at least once delivery, effectively once in practice". The generic webhook includes the idempotency key in a header so receivers can de-dup.
+*Honest note for the ADR:* the receiver (Discord, Slack) is not transactional, so a crash **after** a successful send but **before** step 4 is recorded can still double-send. This is "at least once delivery, effectively once in practice": at most one duplicate, never a lost alert. Email (Resend `Idempotency-Key`) and the generic webhook (`X-Keepalive-Idempotency-Key`) carry the outbox key so receivers can de-dup. Ordering is kept per channel only: one channel's rows are sent one after another in claim order.
 
 ### 8.7 Accuracy meter (ground truth)
 The chaos target knows the true state at every moment (from its mode change log). A background job compares it with what Keepalive concluded for the demo monitors:
@@ -844,9 +895,12 @@ chaos_truth(session_id, at, mode)                                  -- accuracy m
 | `probe_batch_duration_ms` | histogram | region, outcome | Scheduler: one probe call, retry included; `outcome` is `ok` or `unavailable` |
 | `redis_publish_errors_total` | counter | channel | Failed `PUBLISH` calls (`ka:live` for the evaluator) |
 | `dead_letter_total` | counter | | Evaluator: entries moved to `ka:results:dead` |
+| `alert_delivery_ms` | histogram | channel_type, outcome | Notifier (`service.name = notifier`, D65): the row's finish time minus `outbox.created_at`, for `delivered` and final `failed` |
+| `outbox_pending` | gauge | status | Notifier: outbox rows that are `PENDING`, `SENDING` or `FAILED`, counted at collection (2 s timeout) |
 | `leader_status` | gauge | | Scheduler and evaluator: 1 while this replica holds its leader lock, else 0 |
 | `probe_health` | gauge | region | Scheduler: the region's last reported probe health |
 | `politeness_skipped_total` | counter | region, reason | Scheduler: checks not sent because of the per-host or concurrency limits |
+| `fast_lane_rounds_total` | counter | kind (`created`, `break_it`), lane (`fast`, `tick`) | Scheduler: fast-lane rounds, and whether they went out at once or waited for the tick because the monthly budget was spent (D60) |
 | `schedule_size` | gauge | | Scheduler: monitors in the schedule |
 | `backup_last_success_timestamp_seconds` | gauge | | Backup job: Unix time of the last successful backup |
 | `alert_delivery_ms` | histogram | channel_type, outcome | |
@@ -887,8 +941,10 @@ Plus operator alerts (to you). They live in `infra/observability/alerts.yaml` as
 | `ResultsDropped` | Any result was dropped in the last 10 min |
 | `DiskAlmostFull` | The VM's root filesystem is > 80 % full for 10 min |
 | `BackupFailed` | No successful backup for 26 h, or none recorded in 3 days |
+| `OutboxBacklog` (M4, D65) | `sum(outbox_pending{status=~"PENDING\|SENDING"}) > 50` for 10 min |
+| `NotifierMissing` (M4, D65) | `absent(outbox_pending)` for 5 min: the notifier is down or not exporting |
 
-Outbox backlog and `FAILED` rows are not alerted yet.
+`FAILED` rows are not alerted (the user sees them and can retry); a growing backlog is.
 
 ---
 
@@ -899,12 +955,13 @@ A public demo that makes requests to user-supplied URLs is an attractive tool fo
 | Threat | Control |
 |---|---|
 | **SSRF** (reach internal networks / cloud metadata) | Validate in the API (existing `ssrf.ts`); **enforce at dial time in the probe** (Go `Dialer.Control` blocks private, loopback, link-local, CGNAT, metadata, reserved, IPv4-mapped IPv6). No redirects by default; when enabled, each hop re-validated. Probes run in VMs with no access to anything internal anyway |
-| **DDoS amplification** via many monitors on one victim | Identical checks sent once per region per dispatch, and a per-(region, target host) cap of 1 req/s on average (burst = tick seconds), both enforced by the scheduler leader; excess checks become missing votes, never DOWN (section 6.7, M3 D31); at most `KA_PROBE_CONCURRENCY` calls in flight per region (D32); per-account monitor caps; minimum intervals; a target-host denylist (`KA_TARGET_DENYLIST`: comma-separated host suffixes; a monitor whose host is a listed suffix or one of its subdomains is refused with 400 `TARGET_DENIED` on create and update, checked before DNS resolution; monitors that already exist when a host is added are paused by the operator with one SQL `UPDATE`, D34); guests limited further |
+| **DDoS amplification** via many monitors on one victim | Identical checks sent once per region per dispatch, and a per-(region, target host) cap of 1 req/s on average (burst = tick seconds), both enforced by the scheduler leader (only our own demo target hosts in `KA_POLITENESS_EXEMPT_HOSTS` skip the host cap, D61); excess checks become missing votes, never DOWN (section 6.7, M3 D31); at most `KA_PROBE_CONCURRENCY` calls in flight per region (D32); per-account monitor caps; minimum intervals; a target-host denylist (`KA_TARGET_DENYLIST`: comma-separated host suffixes; a monitor whose host is a listed suffix or one of its subdomains is refused with 400 `TARGET_DENIED` on create and update, checked before DNS resolution; monitors that already exist when a host is added are paused by the operator with one SQL `UPDATE`, D34); guests limited further |
 | **Guest abuse** | Guest creation rate limited per IP (e.g. 5 per hour) through Redis; Cloudflare Turnstile (free) on "Try it" if abuse appears; guest data expires after 24 h |
 | **Probe impersonation / misuse** | Probe function URLs accept only HMAC-signed batches (per-region secret, timestamp, 30 s replay window). Lambda reserved concurrency capped (e.g. 5) so a leaked URL can't run up a bill. Results only enter the system through the dispatcher's response, never by direct publishing |
 | **Secrets in monitor headers** (e.g. API keys) | Encrypted at rest (AES-256-GCM, key from env / a secrets file); never returned in full by the API; never logged |
 | **Webhook receivers spoofing** | Outgoing webhooks signed with HMAC-SHA256 per channel secret |
-| **SSRF through notification webhooks** (a webhook URL pointing at an internal service) | Generic webhook URLs are checked when saved **and** at connection time by the notifier, with the same rules as the probe: private, loopback, link-local, CGNAT, metadata and reserved ranges are blocked after DNS resolution. HTTPS only, redirects not followed. Discord and Slack channels only accept their official webhook hosts |
+| **Message injection** (a monitor named `@everyone` or `<https://evil\|click>`) | User text is escaped per channel: Discord markdown and mentions (`allowed_mentions` empty), Slack `&`, `<`, `>`, HTML in email |
+| **SSRF through notification webhooks** (a webhook URL pointing at an internal service) | Generic webhook URLs are checked when saved **and** at connection time by the notifier, with the same rules as the probe: private, loopback, link-local, CGNAT, metadata and reserved ranges are blocked after DNS resolution (D53: `node:https` with a checking `lookup`, private IP literals refused before connecting, since Node skips `lookup` for literals). HTTPS only; redirects are never followed (Node has no redirect logic, so a 3xx fails the row). Discord (`discord.com`/`discordapp.com` `/api/webhooks/<id>/<token>`) and Slack (`hooks.slack.com/services/…`) channels only accept their official webhook hosts. On save a webhook URL must also resolve only to public addresses (400 `UNSAFE_TARGET`), and Discord/Slack off their hosts give 400 `UNOFFICIAL_HOST`. Every rule is checked again at send time, so rows written before a rule changed are refused too. Responses are read up to 4 KB |
 | **Heartbeat token leakage** | Tokens are random 128-bit values, stored hashed; the URL is the only secret; can be rotated |
 | **Auth** | Existing JWT cookies, plus: refresh tokens hashed and stored per device; login doesn't reveal whether an email exists; `trust proxy` set correctly; CSRF protection is covered by SameSite=strict cookies plus checking the `Origin` header on state-changing requests |
 | **Social sign-in (Google, GitHub)** | Authorization code flow with PKCE and a single-use `state` (stored in Redis, 10 min TTL) against login CSRF. The flow is **bound to the browser that started it**: a random value in a short-lived, HttpOnly, `SameSite=Lax` cookie is set when sign-in starts, its hash is stored with the `state`, and the callback is rejected unless they match, so an attacker can't hand a victim the callback of a flow the attacker started; Google ID tokens verified (signature from Google's published keys, `iss`, `aud`, `exp`, `nonce`); GitHub email used only if verified; exact redirect URIs registered; accounts linked only by an already signed-in user, never by matching email; provider tokens discarded after sign-in |
@@ -952,6 +1009,8 @@ A public demo that makes requests to user-supplied URLs is an attractive tool fo
 All images must be built for **arm64** (multi-arch builds in CI).
 
 **As built (M3):** `infra/compose/docker-compose.prod.yml`, compose project `keepalive`: `db` (`shared_buffers=2GB`, `effective_cache_size=6GB`), `redis`, `api`, `scheduler-a/b`, `evaluator-a/b`, `otel-collector` and `caddy`, plus the one-shot `migrate` and `db-roles` (profile `tools`). Every container logs to json-file (10 MB × 3), which the collector tails and ships to Grafana Cloud.
+
+**As built (M4):** two more services. `notifier` runs the API image with `node apps/api/dist/src/notifier/main.js` and its own login `ka_notifier_svc` (D48); no ports. `chaos-target` runs the Go image with `/usr/local/bin/chaos-target` (D56) and publishes `127.0.0.1:3100` (Caddy's `target.<domain>` site proxies to it) and `8443` on all interfaces: `expired.target.<domain>` is a DNS-only record, so the probes reach the chaos target's own expired certificate directly. 8443 is the one port besides Caddy that faces the internet, on purpose; Docker-published ports bypass ufw, which here is what we want (D57). The Oracle security list needs ingress TCP 8443.
 
 ### 12.3 Making a free core reliable enough for a public demo
 
@@ -1166,6 +1225,8 @@ Conventions:
 - **The probe decides `ok`**: `CheckSpec` carries every rule (status ranges, keyword, `follow_redirects`, `max_latency_ms`, `tls_warn_days`), and the result carries what the evaluator stores (timings, `resolved_ip`, `tls_not_after_ms`, `tls_issuer`).
 - **Pub/sub consumers ignore unknown JSON fields** (`kapb.UnmarshalJSON` in Go, `ignoreUnknownFields: true` in TypeScript).
 - **Fixtures** in `proto/testdata/` are read by both the Go and the TypeScript tests, so the two languages can't silently disagree.
+- **`MonitorEvent.OP_FAST_LANE = 5`** with **`follow_ups = 4`** (M4, D59): the break-it panel asks the scheduler for one round now and `follow_ups` more every 10 s (capped at 6).
+- **Alert payload v1** (D50) is JSON, not protobuf: `outbox.payload` = `{v, event, incidentId, monitor: {id, name, host}, errorClass, failingRegions, expectedRegions, summary, firstFailureAt, openedAt, resolvedAt}`. `host` is the target's host only, never the full URL (a path or query can hold secrets). The notifier can't read `monitors`, so the payload carries everything a message needs. The Go writer (evaluator) and the TypeScript reader (notifier) both test against `proto/testdata/alert_payload_{down,recovered}.json`.
 
 Note: decrypted monitor headers are sent to the probes inside the batch. They travel over HTTPS to the function URL, and the batch is HMAC-signed. The ADR should note this trade-off. The alternative (encrypt per probe with the probe's public key) is a stretch goal.
 
@@ -1176,7 +1237,7 @@ Note: decrypted monitor headers are sent to the probes inside the batch. They tr
 ├── apps/
 │   ├── api/            # TypeScript Express API (from current src/)
 │   ├── web/            # React frontend (from monitoring-frontend/)
-│   └── notifier/       # TypeScript notifier
+│   └── notifier/       # (none: the notifier is apps/api/src/notifier, a second entrypoint of the API package, D48)
 ├── services/
 │   ├── scheduler/      # Go: timers + probe dispatcher
 │   ├── evaluator/      # Go: rounds, quorum, incidents, outbox writes

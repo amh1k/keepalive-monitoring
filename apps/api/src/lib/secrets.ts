@@ -3,6 +3,9 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 export const AAD_MONITOR_HEADERS = "ka:monitors.headers_enc";
+export const AAD_CHANNEL_CONFIG = "ka:notification_channels.config_enc";
+export const AAD_CHANNEL_SECRET = "ka:notification_channels.signing_secret_enc";
+export const AAD_ACCOUNT_EMAIL = "ka:outbox.payload.toEnc";
 
 export type KeyRing = { current: number; keys: Map<number, Buffer> };
 

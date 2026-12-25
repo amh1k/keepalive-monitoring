@@ -7,7 +7,7 @@ import { LiveUpdateSchema, Verdict } from "../../src/gen/keepalive/v1/events_pb.
 import { apiMetrics } from "../../src/lib/metrics.js";
 import { createRedis } from "../../src/lib/redis.js";
 import { LiveHub } from "../../src/live/hub.js";
-import { client, closeOwnerDb, makeApp, ownerDb, sessionCookies, type TestApp, uniqueEmail } from "./helpers.js";
+import { signUp, client, closeOwnerDb, makeApp, ownerDb, sessionCookies, type TestApp, uniqueEmail } from "./helpers.js";
 import { describeDb, env } from "./setup.js";
 
 type Stream = { status: number; headers: http.IncomingHttpHeaders; text: () => string; ended: Promise<void>; close(): void };
@@ -46,9 +46,8 @@ describeDb("live SSE", () => {
   };
 
   async function user() {
-    const res = await client(t.app).post("/api/v2/auth/register").send({ email: uniqueEmail("live"), password: "correct horse battery" });
-    expect(res.status).toBe(201);
-    return { id: res.body.user.id as string, cookie: sessionCookies(res) };
+    const s = await signUp(t.app, "live");
+    return { id: s.id, cookie: s.cookie };
   }
   async function monitor(userId: string) {
     const r = await ownerDb().query<{ id: string }>(

@@ -1,10 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../api/client";
 import {
   keys,
   useChecks,
+  useIncidents,
   useDeleteMonitor,
   useLatency,
   useMonitor,
@@ -12,31 +13,221 @@ import {
   useResumeMonitor,
   useRounds,
 } from "../api/queries";
-import type { CheckPoint, MonitorSummary } from "../api/types";
+import type { CheckPoint, MonitorDetail, MonitorSummary, VerdictName } from "../api/types";
+import { usePageTitle } from "../app/usePageTitle";
+import { useMe } from "../auth/session";
+import app from "../components/app.module.css";
+import parts from "../components/components.module.css";
+import { Loading, LoadError } from "../components/LoadState";
+import { PolicyPicker } from "../components/PolicyPicker";
+import { formatDuration, StatusCell } from "../components/StatusCell";
 import { LatencyChart } from "../components/LatencyChart";
-import { PhaseWaterfall } from "../components/PhaseWaterfall";
-import { RegionChips } from "../components/RegionChips";
+import { useCityName } from "../components/regions";
+import { RoundAnswer } from "../components/RoundAnswer";
+import { checkMinutes, MAX_ROUNDS, scaleOf } from "../components/rounds";
 import { RoundsTable } from "../components/RoundsTable";
-import { VerdictBadge } from "../components/VerdictBadge";
+import { RoundTimeline } from "../components/RoundTimeline";
+import { useFit, useRoundTimeline } from "../components/useRoundTimeline";
+import { VerdictAnnouncer } from "../components/VerdictAnnouncer";
+import { usePreviousVerdict, VERDICT, VerdictBadge } from "../components/VerdictBadge";
+import { utcWhen } from "../components/when";
 import type { LiveUpdate } from "../gen/keepalive/v1/events_pb";
+import ex from "../landing/exhibit.module.css";
+import { cx, useMotion } from "../landing/motion";
 import { applyLive, applyLiveToList, checkFromLive, mergeChecks, type MonitorData } from "../live/merge";
 import { useLive } from "../live/useLive";
 import styles from "./MonitorPage.module.css";
 
-const HOUR_MS = 60 * 60_000;
+/** The table is for reading back a few rounds; the line above it reaches further. */
+const TABLE_ROWS = 20;
+const IS: Record<VerdictName, string> = { UP: "is up", DEGRADED: "is degraded", DOWN: "is down", UNKNOWN: "" };
+
+/** The name, and the one word that matters: the verdict, or "Paused" while nothing is checked. */
+function Header({ m, children }: { m: MonitorDetail; children: ReactNode }) {
+  const verdict = m.state?.verdict;
+  const was = usePreviousVerdict(verdict);
+  return (
+    <header className={styles.header}>
+      <div className={styles.title}>
+        <span className={app.kicker}>
+          <Link to="/app">Dashboard</Link> / {m.name}
+        </span>
+        <h1>{m.name}</h1>
+        <a href={m.target} className={styles.target} rel="noreferrer noopener" target="_blank">
+          {m.target}
+        </a>
+      </div>
+      <div className={styles.verdict}>
+        {m.pausedAt ? <span className={styles.paused}>Paused</span> : <VerdictBadge verdict={verdict} />}
+        {m.pausedAt ? (
+          <span className={styles.since}>since {utcWhen(m.pausedAt)} UTC, no checks are sent</span>
+        ) : m.state ? (
+          <span className={styles.since}>
+            since {utcWhen(m.state.verdictSince)} UTC
+            {was && was !== "UNKNOWN" && <span>, was {VERDICT[was]} until then</span>}
+          </span>
+        ) : (
+          <span className={styles.since}>Waiting for the first round</span>
+        )}
+      </div>
+      {children}
+    </header>
+  );
+}
+
+/** A panel with a heading. `load` replaces its content while the data is on its way or could not be loaded. */
+function Panel({ id, title, meta, load, children }: { id: string; title: string; meta?: ReactNode; load?: ReactNode; children?: ReactNode }) {
+  return (
+    <section className={ex.ex} aria-labelledby={id}>
+      <div className={parts.head}>
+        <h2 id={id}>{title}</h2>
+        {meta}
+      </div>
+      {load ?? children}
+    </section>
+  );
+}
+
+/** What a panel shows instead of its content, or undefined once there is data (kept when a refresh fails). */
+function loadState(q: { data: unknown; isError: boolean; refetch(): unknown }, what: string, rows: number): ReactNode {
+  if (q.data !== undefined) return undefined;
+  return q.isError ? (
+    <div className={parts.failed}>
+      <LoadError what={what} onRetry={() => void q.refetch()} />
+    </div>
+  ) : (
+    <div className={parts.loading}>
+      <Loading rows={rows} />
+    </div>
+  );
+}
+
+/** The rounds of the last hour on one line, the one the marker is on in full, and the newest ones as a table. */
+function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; isMember: boolean }) {
+  const [view, setView] = useState<"rounds" | "day">("rounds");
+  const checks = useChecks(m.id, minutes);
+  const rounds = useRounds(m.id, MAX_ROUNDS);
+  const latency = useLatency(m.id, 24, view === "day");
+  const city = useCityName();
+  const still = useMotion().paused;
+  const line = useRef<HTMLDivElement>(null);
+  const [trackRef, fit] = useFit();
+  const t = useRoundTimeline({ monitor: m, checks: checks.data, checksAt: checks.dataUpdatedAt, rows: rounds.data, fit });
+
+  const paused = m.pausedAt !== null;
+  const { round, following } = t;
+  const open = round !== null && t.isOpen(round);
+  const when = round && `${utcWhen(round.at)} UTC`;
+  const roundsPending = rounds.data === undefined && !rounds.isError;
+
+  const onPick = (at: number) => {
+    setView("rounds");
+    t.goTo(at);
+    // The line and the round are above the table: bring them into view if they are not.
+    if ((line.current?.getBoundingClientRect().top ?? 0) < 0) line.current?.scrollIntoView?.({ block: "start", behavior: still ? "auto" : "smooth" });
+  };
+
+  const empty = paused
+    ? `Checks are paused, and none ran in the last ${minutes === 60 ? "hour" : `${minutes / 60} hours`}.`
+    : round
+      ? `No round ran in the last ${minutes === 60 ? "hour" : `${minutes / 60} hours`}.`
+      : "Each round will add a bar per city here. The first one hasn't finished yet.";
+
+  return (
+    <>
+      <div ref={line} className={styles.line}>
+        <Panel
+          id="line-h"
+          title={view === "rounds" ? "Recent rounds by city" : "Latency over 24 hours"}
+          meta={
+            <div className={styles.chartMeta}>
+              <span className={parts.meta}>Times in UTC</span>
+              <div className={app.seg} role="group" aria-label="What to show">
+                <button type="button" aria-pressed={view === "rounds"} onClick={() => setView("rounds")}>
+                  Rounds
+                </button>
+                <button type="button" aria-pressed={view === "day"} onClick={() => setView("day")}>
+                  24 h latency
+                </button>
+              </div>
+            </div>
+          }
+          load={
+            view === "day"
+              ? loadState(latency, "The latency of the last 24 hours", 4)
+              : (loadState(checks, "The last rounds", 4) ?? (roundsPending ? loadState(rounds, "The last rounds", 4) : undefined))
+          }
+        >
+          {view === "day" ? (
+            <LatencyChart latency={latency.data ?? []} />
+          ) : t.view.length === 0 ? (
+            <p className={parts.empty}>{empty}</p>
+          ) : (
+            <RoundTimeline
+              rounds={t.view}
+              slots={t.slots}
+              index={t.index}
+              following={following}
+              missed={t.missed}
+              paused={paused}
+              regions={m.regions}
+              city={city}
+              isOpen={t.isOpen}
+              goTo={t.goTo}
+              follow={t.follow}
+              trackRef={trackRef}
+            />
+          )}
+        </Panel>
+      </div>
+
+      <div className={cx(styles.top, isMember && styles.two)}>
+        <Panel
+          id="round-h"
+          title={!following ? `The round at ${when}` : !round && !paused ? "The first round" : paused || t.view.length === 0 ? "The last round" : "This round, live"}
+          meta={<span className={parts.meta}>{!following ? "Not live" : (when ?? (paused ? "Not checked yet" : "Waiting for the first answers"))}</span>}
+        >
+          <RoundAnswer
+            round={round}
+            open={open}
+            following={following}
+            loading={roundsPending}
+            before={t.before}
+            regions={m.regions}
+            latest={m.latest}
+            paused={paused}
+            followRedirects={m.followRedirects}
+            failureThreshold={m.failureThreshold}
+            top={scaleOf(t.view).top}
+          />
+        </Panel>
+        {isMember && <PolicyPicker monitorId={m.id} monitorName={m.name} />}
+      </div>
+
+      <Panel
+        id="rounds-h"
+        title="Recent rounds"
+        meta={<span className={parts.meta}>Newest first, times in UTC</span>}
+        load={loadState(rounds, "The recent rounds", 4)}
+      >
+        <RoundsTable rounds={(rounds.data ?? []).slice(0, TABLE_ROWS)} selected={round?.t ?? null} canPick={t.has} onPick={onPick} />
+      </Panel>
+    </>
+  );
+}
 
 export function MonitorPage() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [view, setView] = useState<"hour" | "day">("hour");
   const monitor = useMonitor(id);
-  const checks = useChecks(id, 60);
-  const rounds = useRounds(id);
-  const latency = useLatency(id, 24, view === "day");
+  const minutes = checkMinutes(monitor.data?.intervalS);
   const pause = usePauseMonitor(id);
   const resume = useResumeMonitor(id);
   const del = useDeleteMonitor(id);
+  const me = useMe();
+  const isMember = me.data != null && !me.data.isGuest;
+  const open = useIncidents({ status: "open", monitorId: id }, monitor.isSuccess);
 
   const onUpdate = useCallback(
     (u: LiveUpdate) => {
@@ -44,11 +235,11 @@ export function MonitorPage() {
       qc.setQueryData<MonitorData>(keys.monitor(id), (old) => (old ? applyLive(old, u) : old));
       const add = u.results.filter((r) => r.result).map(checkFromLive);
       qc.setQueriesData<CheckPoint[]>({ queryKey: keys.checks(id) }, (old) =>
-        old ? mergeChecks(old, add, HOUR_MS, Date.now()) : old,
+        old ? mergeChecks(old, add, minutes * 60_000, Date.now()) : old,
       );
       qc.setQueryData<MonitorSummary[]>(keys.monitors, (old) => (old ? applyLiveToList(old, u) : old));
     },
-    [qc, id],
+    [qc, id, minutes],
   );
   const onReady = useCallback(() => {
     void qc.invalidateQueries({ queryKey: keys.monitor(id), exact: true });
@@ -57,95 +248,66 @@ export function MonitorPage() {
   }, [qc, id]);
   useLive(monitor.isSuccess ? [id] : [], { onUpdate, onReady });
 
-  if (monitor.isPending) return <p role="status">Loading…</p>;
-  if (monitor.isError) {
+  const m = monitor.data;
+  const verdict = m?.state?.verdict;
+  const gone = monitor.error instanceof ApiError && monitor.error.status === 404;
+  const watched = useMemo(() => (m ? [{ id: m.id, name: m.name, verdict }] : []), [m?.id, m?.name, verdict]);
+  usePageTitle(gone ? "Monitor not found" : m && `${m.name} ${m.pausedAt ? "is paused" : verdict ? IS[verdict] : ""}`.trim());
+
+  if (gone) {
     return (
       <p role="alert">
-        {monitor.error instanceof ApiError && monitor.error.status === 404
-          ? "This monitor does not exist."
-          : "The monitor could not be loaded."}{" "}
-        <Link to="/app">Back to the dashboard</Link>
+        This monitor does not exist. <Link to="/app">Back to the dashboard</Link>
       </p>
     );
   }
+  if (!m) return monitor.isError ? <LoadError what="This monitor" onRetry={() => void monitor.refetch()} /> : <Loading rows={4} />;
 
-  const m = monitor.data;
   const onDelete = () => {
     if (!window.confirm(`Delete "${m.name}"? Its history is deleted too.`)) return;
     del.mutate(undefined, { onSuccess: () => void navigate("/app") });
   };
   const busy = pause.isPending || resume.isPending || del.isPending;
   const actionError = pause.error ?? resume.error ?? del.error;
+  const button = cx(app.btn, app.line, app.sm);
 
   return (
     <article className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.title}>
-          <h1>{m.name}</h1>
-          <a href={m.target} className={styles.target} rel="noreferrer noopener" target="_blank">
-            {m.target}
-          </a>
-        </div>
-        <div className={styles.verdict}>
-          <VerdictBadge verdict={m.state?.verdict} />
-          {m.pausedAt && <span className={styles.paused}>Paused</span>}
-          {m.state && (
-            <span className={styles.since}>since {new Date(m.state.verdictSince).toLocaleString()}</span>
-          )}
-        </div>
+      <VerdictAnnouncer monitors={watched} />
+      <Header key={m.id} m={m}>
         <div className={styles.actions}>
           {m.pausedAt ? (
-            <button type="button" disabled={busy} onClick={() => resume.mutate()}>
+            <button type="button" className={button} disabled={busy} onClick={() => resume.mutate()}>
               Resume
             </button>
           ) : (
-            <button type="button" disabled={busy} onClick={() => pause.mutate()}>
+            <button type="button" className={button} disabled={busy} onClick={() => pause.mutate()}>
               Pause
             </button>
           )}
-          <Link to={`/app/monitors/${m.id}/edit`} className={styles.button}>
+          <Link to={`/app/monitors/${m.id}/edit`} className={button}>
             Edit
           </Link>
-          <button type="button" className={styles.danger} disabled={busy} onClick={onDelete}>
+          <button type="button" className={cx(button, styles.danger)} disabled={busy} onClick={onDelete}>
             Delete
           </button>
+          {actionError && (
+            <span role="alert" className={app.err}>
+              {actionError.message}
+            </span>
+          )}
         </div>
-        {actionError && <p role="alert" className={styles.error}>{actionError.message}</p>}
-      </header>
+      </Header>
 
-      <section aria-labelledby="regions-h">
-        <h2 id="regions-h">Regions</h2>
-        <RegionChips regions={m.regions} status={m.state?.regionStatus} />
-      </section>
+      {(open.data ?? []).slice(0, 1).map((inc) => (
+        <p key={inc.id} className={styles.incident} data-testid="open-incident">
+          <StatusCell status={inc.status} />
+          <Link to={`/app/incidents/${inc.id}`}>{inc.summary ?? "An incident is open"}</Link>
+          <span className={styles.since}>open for {formatDuration(Date.now() - Date.parse(inc.openedAt))}</span>
+        </p>
+      ))}
 
-      <section aria-labelledby="latest-h">
-        <h2 id="latest-h">Latest check</h2>
-        <PhaseWaterfall latest={m.latest} />
-      </section>
-
-      <section aria-labelledby="latency-h">
-        <div className={styles.sectionHead}>
-          <h2 id="latency-h">Latency</h2>
-          <div className={styles.toggle} role="group" aria-label="Chart window">
-            <button type="button" aria-pressed={view === "hour"} onClick={() => setView("hour")}>
-              Last hour
-            </button>
-            <button type="button" aria-pressed={view === "day"} onClick={() => setView("day")}>
-              24 h
-            </button>
-          </div>
-        </div>
-        {view === "hour" ? (
-          <LatencyChart view="hour" checks={checks.data ?? []} />
-        ) : (
-          <LatencyChart view="day" latency={latency.data ?? []} />
-        )}
-      </section>
-
-      <section aria-labelledby="rounds-h">
-        <h2 id="rounds-h">Recent rounds</h2>
-        <RoundsTable rounds={rounds.data ?? []} />
-      </section>
+      <Rounds key={`rounds-${m.id}`} m={m} minutes={minutes} isMember={isMember} />
     </article>
   );
 }

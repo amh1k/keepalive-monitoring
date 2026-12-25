@@ -562,15 +562,14 @@ func TestRedisOutagePausesAndResumes(t *testing.T) {
 func TestEntriesDeliveredDuringAnOutageAreNotStranded(t *testing.T) {
 	e := newEnv(t)
 	mon, _ := e.newMonitor(t, 2)
-	proxy := e.leadViaProxy(t, "new")
+	outage := e.leadViaProxy(t, "new")
 	e.add(t, roundEntries(mon, sched(1), true)...)
 	e.waitClosed(t, mon, sched(1))
 
-	proxy.Cut()
-	time.Sleep(500 * time.Millisecond) // the evaluator's reads now fail
-	e.add(t, roundEntries(mon, sched(2), true)...)
-	e.deliverTo(t, "new") // the lost reply: Redis delivered round 2, the evaluator never saw it
-	proxy.Restore()
+	outage(func() {
+		e.add(t, roundEntries(mon, sched(2), true)...)
+		e.deliverTo(t, "new") // the lost reply: Redis delivered round 2, the evaluator never saw it
+	})
 
 	e.waitClosed(t, mon, sched(2))
 	e.waitAcked(t)
@@ -582,21 +581,20 @@ func TestEntriesDeliveredDuringAnOutageAreNotStranded(t *testing.T) {
 func TestEntriesHeldByTheOldLeaderComeFirstAfterALostReply(t *testing.T) {
 	e := newEnv(t)
 	mon, _ := e.newMonitor(t, 2)
-	proxy := e.leadViaProxy(t, "new")
+	outage := e.leadViaProxy(t, "new")
 	e.add(t, roundEntries(mon, sched(1), true)...)
 	e.waitClosed(t, mon, sched(1))
 	e.add(t, streamVote(mon, sched(2), "fra", true)) // round 2 opens with one vote
 	e.waitAcked(t)
 
-	proxy.Cut()
-	time.Sleep(500 * time.Millisecond)
-	// The previous leader read round 2's other votes and has not acked them yet.
-	e.add(t, streamVote(mon, sched(2), "iad", true), streamVote(mon, sched(2), "sin", true))
-	e.deliverTo(t, "old")
-	e.add(t, roundEntries(mon, sched(3), true)...)
-	e.add(t, watermark(sched(3)+60_000)) // past round 2's deadline
-	e.deliverTo(t, "new")                // the lost reply: round 3 and the watermark
-	proxy.Restore()
+	outage(func() {
+		// The previous leader read round 2's other votes and has not acked them yet.
+		e.add(t, streamVote(mon, sched(2), "iad", true), streamVote(mon, sched(2), "sin", true))
+		e.deliverTo(t, "old")
+		e.add(t, roundEntries(mon, sched(3), true)...)
+		e.add(t, watermark(sched(3)+60_000)) // past round 2's deadline
+		e.deliverTo(t, "new")                // the lost reply: round 3 and the watermark
+	})
 
 	e.waitClosed(t, mon, sched(3))
 	_, reason, reporting := e.waitClosed(t, mon, sched(2))
@@ -606,8 +604,25 @@ func TestEntriesHeldByTheOldLeaderComeFirstAfterALostReply(t *testing.T) {
 	e.waitAcked(t)
 }
 
-// leadViaProxy starts a leader named name whose Redis connection goes through a cuttable proxy.
-func (e *testEnv) leadViaProxy(t *testing.T, name string) *dbtest.Proxy {
+// signalStream says when a read starts, and makes that read wait long enough to be cut.
+type signalStream struct {
+	*Consumer
+	reading chan struct{}
+}
+
+func (s *signalStream) Read(ctx context.Context, count int64, block time.Duration) ([]redis.XMessage, error) {
+	select {
+	case s.reading <- struct{}{}:
+		block = 5 * time.Second
+	default:
+	}
+	return s.Consumer.Read(ctx, count, block)
+}
+
+// leadViaProxy starts a leader named name whose Redis connection goes through a proxy. The function
+// it returns cuts the connection in the middle of a read, the only time a reply can be lost, and
+// restores it after during.
+func (e *testEnv) leadViaProxy(t *testing.T, name string) (outage func(during func())) {
 	t.Helper()
 	opts, err := redis.ParseURL(dbtest.RedisURL(t))
 	if err != nil {
@@ -616,13 +631,20 @@ func (e *testEnv) leadViaProxy(t *testing.T, name string) *dbtest.Proxy {
 	proxy := dbtest.NewProxy(t, opts.Addr)
 	opts.Addr = proxy.Addr()
 	opts.DialTimeout = time.Second
-	viaProxy := redis.NewClient(opts)
+	viaProxy := StreamClient(opts)
 	t.Cleanup(func() { _ = viaProxy.Close() })
 	c := e.consumer(name)
 	c.RDB = viaProxy
+	st := &signalStream{Consumer: c, reading: make(chan struct{})}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	lead(t, NewService(Config{Block: 100 * time.Millisecond, Events: e.events}, &Store{Pool: e.pool}, c, viaProxy, log))
-	return proxy
+	lead(t, NewService(Config{Block: 100 * time.Millisecond, Events: e.events}, &Store{Pool: e.pool}, st, viaProxy, log))
+	return func(during func()) {
+		<-st.reading
+		time.Sleep(100 * time.Millisecond) // the read now waits in Redis
+		proxy.Cut()
+		during()
+		proxy.Restore()
+	}
 }
 
 // deliverTo reads every new entry as consumer, leaving them pending for it.

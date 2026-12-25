@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { COLLECTOR_IMAGE, ROOT, dbUser, exec, readYaml, type ComposeConfig } from "./helpers";
 
-const APPS = ["api", "scheduler-a", "scheduler-b", "evaluator-a", "evaluator-b"];
+const APPS = ["api", "scheduler-a", "scheduler-b", "evaluator-a", "evaluator-b", "notifier"];
 let cfg: ComposeConfig;
 
 beforeAll(async () => {

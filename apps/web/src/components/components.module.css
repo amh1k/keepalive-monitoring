@@ -1,210 +1,527 @@
-.muted {
-  color: var(--muted);
-  margin: 0;
-}
+/* The parts of the monitor page. */
 
-.badge {
-  display: inline-block;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  padding: 0.125rem 0.5rem;
-  border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  white-space: nowrap;
-}
-
-.badge[data-verdict="UP"] {
-  color: var(--ok);
-  border-color: currentColor;
-}
-
-.badge[data-verdict="DEGRADED"] {
-  color: var(--warn);
-  background: var(--warn-bg);
-  border-color: currentColor;
-}
-
-.badge[data-verdict="DOWN"] {
-  color: var(--danger);
-  background: var(--danger-bg);
-  border-color: currentColor;
-}
-
-.chips {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+/* A panel's header and the states it can hold (the frame is ex.ex) */
+.head {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.375rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-height: 46px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--line);
 }
 
-.chip {
-  display: inline-flex;
-  gap: 0.375rem;
-  align-items: baseline;
-  font-size: 0.8125rem;
-  padding: 0.125rem 0.5rem;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--surface);
+.head h2 {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: var(--display-weight) 17px/1.2 var(--display);
+  letter-spacing: var(--display-track);
+}
+
+.meta {
   color: var(--muted);
-  white-space: nowrap;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
-.chip[data-state="up"] {
-  color: var(--ok);
+.empty {
+  margin: 0;
+  padding: 18px;
+  color: var(--muted);
 }
 
-.chip[data-state="down"] {
-  color: var(--danger);
-  background: var(--danger-bg);
+.failed {
+  padding: 18px;
 }
 
-.code {
-  font-weight: 600;
-  text-transform: uppercase;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+/* The panel already has a frame, so the loading rows go without theirs. */
+.loading > * {
+  border: 0;
 }
 
+.loading > *::before {
+  content: none;
+}
+
+/* One round: one lane per city */
 .waterfall {
-  display: grid;
-  gap: 0.5rem;
+  --city: 104px;
+  --said: 104px;
+  --gap: 14px;
+  padding: 18px;
 }
 
-.legend {
-  list-style: none;
+.lanes {
+  display: grid;
+  gap: 20px;
   margin: 0;
   padding: 0;
+  list-style: none;
+}
+
+.lane {
+  display: grid;
+  grid-template-columns: var(--city) minmax(0, 1fr) var(--said);
+  gap: 7px var(--gap);
+  align-items: center;
+}
+
+/* The label is one thing (city and answer), drawn on both sides of the bar. */
+.laneLabel {
+  display: contents;
+}
+
+.city {
+  grid-area: 1 / 1;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.said {
+  grid-area: 1 / 3;
+  text-align: right;
+  font: 15px var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+[data-state="down"] > .said {
+  color: var(--alert);
+}
+
+[data-state="pending"] > .said,
+[data-state="none"] > .said {
+  color: var(--muted);
+}
+
+.track {
+  grid-area: 1 / 2;
+  position: relative;
+  display: block;
+  height: 18px;
+  overflow: hidden;
+  background: var(--cell-off);
+  /* Forty squares, like every other exhibit. */
+  mask: linear-gradient(90deg, #000 calc(100% - 2px), transparent 0) 0 0 / 2.5% 100%;
+}
+
+/* As wide as the lane, and scaled to its length from the left: a round turns into the next by transform alone. */
+.seg {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 50%;
+  transition:
+    transform 0.32s var(--e-out),
+    opacity 0.2s;
+}
+
+.lane[data-landed] .seg {
+  transition-duration: var(--t-move), 0.2s;
+}
+
+.waterfall[data-still] .seg {
+  transition: none;
+}
+
+/* What was left when the check failed: hatched to the end of the lane, under the phases. */
+.track .hatch {
+  opacity: 0;
+}
+
+.track .hatch[data-phase] {
+  opacity: 1;
+}
+
+.hatch {
+  background: var(--hatch);
+}
+
+.dns {
+  background: var(--ph-dns);
+}
+
+.connect {
+  background: var(--ph-connect);
+}
+
+.tls {
+  background: var(--ph-tls);
+}
+
+.ttfb {
+  background: var(--ph-ttfb);
+}
+
+.rest {
+  background: var(--edge);
+}
+
+.land {
+  animation: land var(--t-land) var(--e-land);
+}
+
+@keyframes land {
+  from {
+    transform: scale(0.2);
+  }
+}
+
+.under {
+  grid-area: 2 / 2 / auto / -1;
+  display: grid;
+  gap: 5px;
+  align-content: start;
+  min-width: 0;
+  /* The numbers take two lines, or one where there is room for them. */
+  min-height: 42px;
+}
+
+@media (min-width: 1300px) {
+  .under {
+    min-height: 20px;
+  }
+}
+
+.numbers {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.25rem 0.75rem;
-  font-size: 0.8125rem;
-  color: var(--muted);
+  gap: 3px 12px;
+  font: 13px/1.5 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.number {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
 }
 
 .swatch {
-  display: inline-block;
-  width: 0.75rem;
-  height: 0.75rem;
-  border-radius: 2px;
-  vertical-align: -0.0625rem;
+  flex: none;
+  width: 8px;
+  height: 8px;
 }
 
-.wfRow {
-  display: grid;
-  grid-template-columns: 10rem minmax(0, 1fr);
-  gap: 0.75rem;
-  align-items: center;
-  font-size: 0.875rem;
+.why {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
-.wfLabel {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.why b {
+  margin-right: 4px;
+  color: var(--alert);
+  font: 13px var(--mono);
 }
 
-.wfBar {
+.missed {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.axis {
   display: flex;
-  height: 0.875rem;
-  background: var(--surface);
-  border-radius: 3px;
-  overflow: hidden;
+  justify-content: space-between;
+  margin: 12px calc(var(--said) + var(--gap)) 0 calc(var(--city) + var(--gap));
+  color: var(--muted);
+  font: 12px var(--mono);
 }
 
-.seg {
-  display: block;
-  height: 100%;
-  min-width: 1px;
-}
-
-.seg[data-phase="dns"],
-.swatch[data-phase="dns"] {
-  background: #8b5cf6;
-}
-
-.seg[data-phase="connect"],
-.swatch[data-phase="connect"] {
-  background: #0ea5e9;
-}
-
-.seg[data-phase="tls"],
-.swatch[data-phase="tls"] {
-  background: #14b8a6;
-}
-
-.seg[data-phase="ttfb"],
-.swatch[data-phase="ttfb"] {
-  background: #f59e0b;
-}
-
-.seg[data-phase="rest"],
-.swatch[data-phase="rest"] {
-  background: #94a3b8;
-}
-
+/* Latency chart */
 .chart {
   width: 100%;
   min-width: 0;
+  padding: 14px 4px 0 8px;
 }
 
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  margin: 0;
+  padding: 10px 18px 14px;
+  list-style: none;
+  font-size: 13px;
+}
+
+.legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.legend svg {
+  flex: none;
+}
+
+.note {
+  margin: 0;
+  padding: 0 18px 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.tip {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--edge);
+  background: var(--night);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.tip b {
+  font: 13px var(--mono);
+  color: var(--muted);
+}
+
+.tip > span {
+  display: grid;
+  grid-template-columns: 26px minmax(70px, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+}
+
+.tip > span > span:last-child {
+  text-align: right;
+  font-family: var(--mono);
+}
+
+/* Recent rounds */
 .rounds {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.875rem;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
 }
 
 .rounds th,
 .rounds td {
+  padding: 7px 18px;
+  border-bottom: 1px solid var(--line);
   text-align: left;
-  padding: 0.375rem 0.5rem;
-  border-bottom: 1px solid var(--border);
+}
+
+.rounds tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .rounds th {
   color: var(--muted);
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 400;
 }
 
-@media (max-width: 600px) {
-  /* The waterfall stacks: the label above its bar. */
-  .wfRow {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.25rem;
+.rounds tr[data-pick] {
+  cursor: pointer;
+}
+
+.rounds tr[data-pick]:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+
+.rounds tr[data-selected] {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.rounds tr[data-selected] .rTime {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* The whole row can be pressed; this is the part the keyboard reaches. */
+.rPick {
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
+tr[data-pick]:hover .rPick,
+tr[data-selected] .rPick {
+  text-decoration-color: var(--accent);
+}
+
+.rTime {
+  font-family: var(--mono);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.rVerdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.rVerdict[data-verdict="UP"] {
+  color: var(--good);
+}
+
+.rVerdict[data-verdict="DOWN"] {
+  color: var(--alert);
+}
+
+.rVerdict[data-verdict="UNKNOWN"],
+.rVerdict[data-verdict="NONE"],
+.rFailed,
+.rEnd {
+  color: var(--muted);
+}
+
+.rFailed[data-some],
+.rEnd[data-late] {
+  color: var(--text);
+}
+
+/* Who gets told */
+.policy {
+  display: grid;
+  gap: 6px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.who {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.who b {
+  font-weight: 500;
+}
+
+.who span {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 22px;
+}
+
+.pick {
+  min-height: 32px;
+  font: 14px var(--sans);
+}
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 14px 18px;
+  font-size: 13px;
+}
+
+/* The saved note is always there for screen readers; empty, it takes no room. */
+.foot > :empty {
+  position: absolute;
+}
+
+@media (max-width: 640px) {
+  .head,
+  .empty,
+  .legend,
+  .note,
+  .policy,
+  .foot {
+    padding-inline: 12px;
   }
 
-  /* The rounds table becomes a list of small cards. */
+  .failed {
+    padding: 12px;
+  }
+
+  .waterfall {
+    padding: 14px 12px;
+  }
+
+  /* City and answer above the bar, which gets the full width. */
+  .lane {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 12px;
+  }
+
+  .said {
+    grid-area: 1 / 2;
+  }
+
+  .track {
+    grid-area: 2 / 1 / auto / -1;
+  }
+
+  .under {
+    grid-area: 3 / 1 / auto / -1;
+  }
+
+  .axis {
+    margin-inline: 0;
+  }
+
+  /* One compact row per round. The table keeps its meaning for screen readers through the visible words. */
   .rounds thead {
     display: none;
   }
 
   .rounds,
-  .rounds tbody,
-  .rounds tr,
-  .rounds td {
+  .rounds tbody {
     display: block;
-    width: 100%;
   }
 
   .rounds tr {
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 0.25rem 0.5rem;
-    margin-bottom: 0.5rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 10px;
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .rounds tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .rounds tr[data-selected] {
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+
+  .rounds tr[data-selected] .rTime {
+    box-shadow: none;
   }
 
   .rounds td {
-    display: flex;
-    justify-content: space-between;
-    gap: 1rem;
+    padding: 0;
     border: 0;
-    padding: 0.125rem 0;
+    font-size: 13px;
   }
 
-  .rounds td::before {
-    content: attr(data-label);
-    color: var(--muted);
+  .rVerdict {
+    min-width: 80px;
+  }
+
+  /* An ordinary round has nothing to add. */
+  .rFailed:not([data-some]),
+  .rEnd:not([data-late]) {
+    display: none;
   }
 }

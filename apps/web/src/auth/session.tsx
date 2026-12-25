@@ -4,7 +4,7 @@ import { Navigate, useLocation } from "react-router";
 import { api, ApiError, refreshSession } from "../api/client";
 import { keys } from "../api/queries";
 import type { User } from "../api/types";
-
+import { LoadError, Loading } from "../components/LoadState";
 
 const isUnauthenticated = (e: unknown) => e instanceof ApiError && e.status === 401;
 
@@ -32,15 +32,9 @@ export function useMe(): UseQueryResult<User | null> {
   return useQuery({ queryKey: keys.me, queryFn: fetchMe, retry: false, staleTime: 60_000 });
 }
 
-/** "Try it": reuse any session, and only then create a guest (D29). */
-export function useStartGuest(): () => Promise<User> {
-  const qc = useQueryClient();
-  return useCallback(async () => {
-    let user = await fetchMe();
-    user ??= (await api<{ user: User }>("/api/v2/auth/guest", { method: "POST" })).user;
-    qc.setQueryData(keys.me, user);
-    return user;
-  }, [qc]);
+/** "Try it": reuse any session, and only then create a guest (D29). The caller puts the user in the cache. */
+export async function startSession(): Promise<User> {
+  return (await fetchMe()) ?? (await api<{ user: User }>("/api/v2/auth/guest", { method: "POST" })).user;
 }
 
 /** Signs out: ends the refresh token family and clears every cached query. */
@@ -64,17 +58,13 @@ export function safeNext(next: string | null): string {
 export function RequireUser({ children }: { children: ReactNode }): ReactNode {
   const me = useMe();
   const location = useLocation();
-  if (me.isPending) return <p role="status">Loading…</p>;
-  if (me.isError) {
-    return (
-      <p role="alert">
-        The server could not be reached. <button type="button" onClick={() => void me.refetch()}>Try again</button>
-      </p>
-    );
-  }
+  if (me.isPending) return <Loading />;
+  if (me.isError) return <LoadError what="Your account" onRetry={() => void me.refetch()} />;
   if (!me.data) {
     const next = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/login?next=${next}`} replace />;
   }
+  // Guest monitors that didn't fit wait for a choice: that screen comes first (guest-to-account design).
+  if (me.data.pendingMerge && location.pathname !== "/app/keep-monitors") return <Navigate to="/app/keep-monitors" replace />;
   return children;
 }

@@ -57,3 +57,15 @@
 .msg.hot {
   color: var(--text);
 }
+
+.soon {
+  color: var(--accent);
+}
+
+.today {
+  margin: 14px -18px 0;
+  padding: 14px 18px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  text-wrap: balance;
+}

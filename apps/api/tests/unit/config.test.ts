@@ -7,6 +7,8 @@ const valid = {
   KA_JWT_SECRET: "x".repeat(32),
   KA_ENC_KEYS: `1:${Buffer.alloc(32, 1).toString("base64")}`,
   KA_WEB_ORIGIN: "http://localhost:5173, https://app.example.com/",
+  KA_LINK_SECRET: "l".repeat(32),
+  KA_WEB_URL: "https://v2.example.org/",
 };
 
 describe("config", () => {
@@ -17,7 +19,7 @@ describe("config", () => {
     } catch (e) {
       message = (e as Error).message;
     }
-    for (const name of ["DATABASE_URL", "REDIS_URL", "KA_JWT_SECRET", "KA_ENC_KEYS", "KA_WEB_ORIGIN"]) {
+    for (const name of ["DATABASE_URL", "REDIS_URL", "KA_JWT_SECRET", "KA_ENC_KEYS", "KA_WEB_ORIGIN", "KA_LINK_SECRET", "KA_WEB_URL"]) {
       expect(message).toContain(name);
     }
   });
@@ -57,5 +59,29 @@ describe("config", () => {
       "denied.test",
       "foo.org",
     ]);
+  });
+
+  it("config reads the M4 variables", () => {
+    const { KA_LINK_SECRET: _l, KA_WEB_URL: _w, ...withoutM4 } = valid;
+    expect(() => loadConfig(withoutM4)).toThrow(/KA_LINK_SECRET.*KA_WEB_URL/);
+    expect(() => loadConfig({ ...valid, KA_LINK_SECRET: "x".repeat(31) })).toThrow(/KA_LINK_SECRET/);
+    expect(() => loadConfig({ ...valid, KA_WEB_URL: "ftp://x" })).toThrow(/KA_WEB_URL/);
+    const c = loadConfig(valid);
+    expect(c.webUrl).toBe("https://v2.example.org");
+    expect(c.demo).toEqual({ targetUrl: null, expiredUrl: null, publicUrl: "https://www.cloudflare.com/", maxSessions: 50, sessionsPerIp: 3 });
+    expect(c.fastLaneMonthlyCap).toBe(100_000);
+    const d = loadConfig({
+      ...valid,
+      KA_DEMO_TARGET_URL: "https://target.example.org/",
+      KA_DEMO_EXPIRED_URL: "https://expired.target.example.org:8443",
+      KA_MAX_DEMO_SESSIONS: "3",
+      KA_FAST_LANE_MONTHLY_CAP: "10",
+    });
+    expect(d.demo).toMatchObject({
+      targetUrl: "https://target.example.org",
+      expiredUrl: "https://expired.target.example.org:8443",
+      maxSessions: 3,
+    });
+    expect(d.fastLaneMonthlyCap).toBe(10);
   });
 });

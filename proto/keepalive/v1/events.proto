@@ -59,10 +59,12 @@ message MonitorEvent {
     OP_UPDATED = 2; // includes resuming a paused monitor
     OP_PAUSED = 3;
     OP_DELETED = 4;
+    OP_FAST_LANE = 5; // break-it: send a round now, then follow_ups more, every 10 s (D59)
   }
   string monitor_id = 1;
   Op op = 2;
   string traceparent = 3;
+  uint32 follow_ups = 4; // OP_FAST_LANE only; the scheduler caps it at 6
 }
 
 // ka:events:heartbeat, API -> scheduler: a cron job ping was recorded, publish it now.

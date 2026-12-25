@@ -1,0 +1,309 @@
+/* The alert path: rounds, the incident, the channels, and the wires between them. */
+
+.path {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(150px, 0.8fr) minmax(190px, 0.95fr) minmax(0, 1.5fr);
+  gap: 0 90px;
+  align-items: center;
+  padding: 30px 26px;
+}
+
+.path p {
+  margin: 0;
+}
+
+.wires {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.wires path {
+  fill: none;
+  stroke-width: 1.5;
+}
+
+.wires .w0 {
+  stroke: var(--line-2);
+  stroke-dasharray: 2 5;
+}
+
+/* The squares on their way. */
+.layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.layer > i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  will-change: transform;
+}
+
+.rounds {
+  display: grid;
+  gap: 34px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.round {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 14px;
+}
+
+.round > i {
+  width: 34px;
+  height: 34px;
+}
+
+.round b {
+  display: block;
+  font-weight: 500;
+}
+
+.round small {
+  display: block;
+  font: 13px/1.55 var(--mono);
+  color: var(--muted);
+}
+
+.inc {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 16px;
+  background: var(--night);
+  border: 1px solid var(--line-2);
+  transition: border-color 0.3s;
+}
+
+.inc.open {
+  border-color: var(--accent);
+}
+
+.inc.done {
+  border-color: var(--good);
+}
+
+.strip {
+  position: relative;
+  height: 14px;
+  overflow: hidden;
+  background: var(--cell-off);
+}
+
+.strip i {
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(90deg, var(--accent) 0 3px, transparent 3px 6px);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.6s var(--e-out);
+}
+
+.open .strip i {
+  transform: none;
+}
+
+.ack .strip i {
+  background: var(--accent);
+}
+
+.done .strip i {
+  background: var(--good);
+}
+
+.title {
+  font-family: var(--display);
+  font-weight: var(--display-weight);
+  font-size: 20px;
+  letter-spacing: var(--display-track);
+  line-height: 1.25;
+}
+
+.text {
+  min-height: var(--path-text, 4.65em);
+  font-size: 14px;
+  color: var(--muted);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+.channels {
+  min-width: 0;
+}
+
+.channels ul {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.path .caption {
+  margin-bottom: 10px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.ch {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  min-height: 54px;
+  padding: 6px 14px;
+  background: var(--night);
+  border: 1px solid var(--line);
+  font-size: 14px;
+  overflow-x: clip;
+  transition: border-color 0.3s;
+}
+
+.ch > i {
+  width: 14px;
+  height: 14px;
+}
+
+/* Here and not shared, so they win over the plain cell in any stylesheet order. */
+.ch > .sent {
+  background: var(--accent);
+}
+
+.ch > .sent.back {
+  background: var(--good);
+}
+
+.ch b {
+  display: block;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ch small {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.ch .note {
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.st {
+  color: var(--muted);
+  text-align: right;
+}
+
+.ok {
+  border-color: var(--line-2);
+}
+
+.ok .st {
+  color: var(--text);
+}
+
+.bad .st,
+.bad .note {
+  color: var(--alert);
+}
+
+.empty {
+  padding: 14px;
+  border: 1px dashed var(--line-2);
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.roll {
+  position: relative;
+  display: inline-block;
+  /* Only up and down: the old word may be wider than the new one. */
+  overflow: visible clip;
+}
+
+.roll > span {
+  display: inline-block;
+}
+
+.roll::before {
+  content: attr(data-was) / "";
+  position: absolute;
+  inset: 0 auto auto 0;
+  opacity: 0;
+  white-space: nowrap;
+}
+
+.st .roll::before {
+  inset: 0 0 auto auto;
+}
+
+@media (max-width: 1060px) {
+  .path {
+    gap: 0 50px;
+  }
+}
+
+@media (max-width: 820px) {
+  .path {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 34px;
+    padding: 22px 18px;
+  }
+
+  .rounds {
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+
+  .channels {
+    padding-left: 30px;
+  }
+
+  .text {
+    min-height: var(--path-text, 0);
+  }
+}
+
+@media (max-width: 480px) {
+  .round {
+    gap: 10px;
+  }
+
+  .ch {
+    grid-template-columns: 14px minmax(0, 1fr);
+    gap: 4px 12px;
+    padding-block: 9px;
+  }
+
+  .st {
+    grid-column: 2;
+    text-align: left;
+  }
+
+  .st .roll::before {
+    inset: 0 auto auto 0;
+  }
+}

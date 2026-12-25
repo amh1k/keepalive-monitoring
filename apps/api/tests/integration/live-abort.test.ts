@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { LiveHub } from "../../src/live/hub.js";
-import { client, closeOwnerDb, makeApp, ownerDb, sessionCookies, type TestApp, uniqueEmail } from "./helpers.js";
+import { signUp, client, closeOwnerDb, makeApp, ownerDb, sessionCookies, type TestApp, uniqueEmail } from "./helpers.js";
 import { describeDb } from "./setup.js";
 
 describeDb("live: client gone before the stream is set up", () => {
@@ -12,8 +12,9 @@ describeDb("live: client gone before the stream is set up", () => {
   afterAll(async () => { await t?.close(); await closeOwnerDb(); });
 
   it("leaves no listener, timer or Redis subscription behind", async () => {
-    const reg = await client(t.app).post("/api/v2/auth/register").send({ email: uniqueEmail("rv"), password: "correct horse battery" });
-    const cookie = sessionCookies(reg);
+    const member = await signUp(t.app, "rv");
+    const reg = { body: { user: { id: member.id } } };
+    const cookie = member.cookie;
     const r = await ownerDb().query<{ id: string }>(
       `INSERT INTO monitors (user_id, type, name, target) VALUES ($1, 'HTTP', 'rv', 'https://example.com') RETURNING id`, [reg.body.user.id]);
     const id = r.rows[0]!.id;
