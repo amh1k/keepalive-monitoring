@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Decides whether a push to v2 needs a deploy. Prints deploy=false only when production completely
-# runs a known commit and everything since that commit is documentation; prints deploy=true in every
-# other case, errors included. The reason goes to stderr.
+# Decides whether a push to v2 needs a deploy. Prints deploy=false only when the last deploy finished
+# completely and everything since its commit is documentation; prints deploy=true in every other case,
+# errors included. The reason goes to stderr. A rollback by hand on the server isn't seen here: after
+# one, a documentation push changes nothing in production.
 #
 # Usage: GITHUB_REPOSITORY=owner/repo GH_TOKEN=... needs-deploy.sh <commit>
 # Needs the full git history. deploy.yml records each complete deploy as a deployment to the
