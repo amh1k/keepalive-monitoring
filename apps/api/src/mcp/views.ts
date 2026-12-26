@@ -159,7 +159,8 @@ function toTimelineEntry({ at, kind, actor, data: d }: TimelineEvent): z.infer<t
 export const incidentDetail = incidentSummary.extend({
   timeline: z.array(timelineEntry).describe(`Oldest first, the last ${TIMELINE_LIMIT}`), timelineTruncated: z.boolean(),
   alerts: z.array(z.object({
-    channelType: z.string(), event: z.string(), status: z.string(), attempts: z.number(), error: maybe.string, deliveredAt: maybe.time,
+    channelType: z.string(), event: z.string(), status: z.string().describe("SKIPPED: it was never sent, skipReason says why"),
+    skipReason: maybe.string, attempts: z.number(), error: maybe.string, deliveredAt: maybe.time,
   })).describe(`The last ${ALERT_LIMIT}`),
   suspectedDeploy: z.object({ id: z.string(), service: z.string(), version: z.string(), deployedAt: time }).nullable(),
 });
@@ -168,7 +169,8 @@ export const toIncidentDetail = (i: IncidentDetail): z.infer<typeof incidentDeta
   ...toIncidentSummary(i),
   timeline: i.timeline.slice(-TIMELINE_LIMIT).map(toTimelineEntry), timelineTruncated: i.timeline.length > TIMELINE_LIMIT,
   alerts: i.alerts.slice(-ALERT_LIMIT).map((a) => ({
-    channelType: a.channelType, event: a.event, status: a.status, attempts: a.attempts, error: alertError(a.lastError), deliveredAt: a.deliveredAt,
+    channelType: a.channelType, event: a.event, status: a.status, skipReason: a.skipReason && text(a.skipReason, 100), attempts: a.attempts,
+    error: alertError(a.lastError), deliveredAt: a.deliveredAt,
   })),
   suspectedDeploy: i.suspectedDeploy && {
     id: i.suspectedDeploy.id, service: i.suspectedDeploy.service, version: text(i.suspectedDeploy.version, 128),

@@ -313,7 +313,7 @@ For recruiters and engineers. Live numbers, refreshed every few seconds:
 | `list_monitors` (`status`) | Status, last check (null: none in the last 2 days), each region's newest answer, the open incident. At most 50 |
 | `get_monitor` (`monitorId`, `rounds` up to 30) | Settings and thresholds, each region's newest result of the last 24 hours with its phases, the last rounds with each region's answer. For a round older than 2 days the answers aren't looked up: `regions` is null |
 | `list_incidents` (`status`, `monitorId`, `limit` up to 50) | Start, end, error class, regions, diagnosis |
-| `get_incident` (`incidentId`) | The same, with the timeline and alerts (the last 50 of each) and the suspected deploy |
+| `get_incident` (`incidentId`) | The same, with the timeline and alerts (the last 50 of each; one that was never sent is `SKIPPED`, with the reason) and the suspected deploy |
 | `list_deploys` (`hours` up to 48, `monitorId`, `limit` up to 50) | Deploys of linked services |
 
 - **Never in an answer:** request header names and values, the request body, channel names, addresses and URLs, tokens, ping URLs and their prefix, resolved addresses, the account's email. An alert's error is only a status or a code: the full text can name the receiving host.

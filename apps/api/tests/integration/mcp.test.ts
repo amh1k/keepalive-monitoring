@@ -213,7 +213,7 @@ describeDb("the MCP server", () => {
       id: r.open, monitorId: r.monitor, monitorName: "Shop", status: "OPEN", errorClass: "HTTP_5XX", failingRegions: ["fra"],
       summary: "Frankfurt gets 503", timeToDetectMs: 60_000, durationMs: null, resolvedAt: null,
       suspectedDeploy: { id: r.deploy, service: "api", version: "v-Shop", deployedAt: expect.stringMatching(/Z$/) },
-      alerts: [{ channelType: "WEBHOOK", event: "DOWN", status: "FAILED", attempts: 5, error: "ENOTFOUND", deliveredAt: null }],
+      alerts: [{ channelType: "WEBHOOK", event: "DOWN", status: "FAILED", skipReason: null, attempts: 5, error: "ENOTFOUND", deliveredAt: null }],
       timelineTruncated: false,
     });
     const at = expect.stringMatching(/Z$/);
@@ -223,6 +223,24 @@ describeDb("the MCP server", () => {
       { at, kind: "ALERT_FAILED", actor: "system", channelType: "WEBHOOK", event: "DOWN", attempts: 5, httpStatus: null },
       { at, kind: "STATUS_UPDATE", actor: "system", message: "We are looking into it" },
     ]);
+  });
+
+  it("an alert that was never sent is not reported as delivered", async () => {
+    const s = await member();
+    const r = await fill(s, "Shop");
+    const secret = await readToken(s);
+    const alertWith = async (note: string) => {
+      // As the notifier leaves a row it decided not to send: only the note says so.
+      await ownerDb().query("UPDATE outbox SET status = 'DELIVERED', attempts = 1, delivered_at = now(), last_error = $2 WHERE incident_id = $1", [r.open, note]);
+      return (await ok(secret, "get_incident", { incidentId: r.open })).incident.alerts[0];
+    };
+    expect(await alertWith("skipped: channel disabled")).toEqual({
+      channelType: "WEBHOOK", event: "DOWN", status: "SKIPPED", skipReason: "channel disabled", attempts: 1, error: null, deliveredAt: null,
+    });
+    // The first send had gone through.
+    expect(await alertWith("skipped: already delivered")).toMatchObject({
+      status: "DELIVERED", skipReason: null, error: null, deliveredAt: expect.stringMatching(/Z$/),
+    });
   });
 
   it("deploys of linked services", async () => {
