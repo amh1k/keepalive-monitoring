@@ -87,6 +87,10 @@ jobs:
           npm run typecheck -w @keepalive/web
           npm test -w @keepalive/web
           npm run build -w @keepalive/web
+      - name: Chaos and load test calculations # unit tests only: the campaigns run by hand
+        run: |
+          npm run test:chaos
+          npm run test:load
 
   go:
     runs-on: ubuntu-24.04

@@ -11,3 +11,6 @@ playwright-report/
 # Chaos runs
 tests/chaos/results/
 tests/chaos/.generated/
+# Load test
+tests/load/results/
+tests/load/.generated/

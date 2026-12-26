@@ -26,7 +26,17 @@
     "chaos:run": "node tests/chaos/run.ts run",
     "chaos:summary": "node tests/chaos/run.ts summary",
     "chaos:stop": "node tests/chaos/run.ts stop",
-    "chaos:down": "node tests/chaos/run.ts down"
+    "chaos:down": "node tests/chaos/run.ts down",
+    "test:load": "vitest run --config tests/load/vitest.config.ts",
+    "load:check": "node --max-old-space-size=768 tests/load/run.ts check",
+    "load:up": "node --max-old-space-size=768 tests/load/run.ts up",
+    "load:seed": "node --max-old-space-size=768 tests/load/run.ts seed",
+    "load:run": "node --max-old-space-size=768 tests/load/run.ts run",
+    "load:redis-full": "node --max-old-space-size=768 tests/load/run.ts redis-full",
+    "load:compression": "node --max-old-space-size=768 tests/load/run.ts compression",
+    "load:summary": "node --max-old-space-size=768 tests/load/run.ts summary",
+    "load:stop": "node --max-old-space-size=768 tests/load/run.ts stop",
+    "load:down": "node --max-old-space-size=768 tests/load/run.ts down"
   },
   "devDependencies": {
     "@bufbuild/buf": "^1.76.0",
