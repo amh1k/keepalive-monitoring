@@ -179,7 +179,7 @@ export function McpSection() {
         </div>
 
         <div className={s.flow}>
-          <div ref={slip} className={cx(s.slip, shown(1))} onFocus={(e: FocusEvent) => e.target.matches(":focus-visible") && settle()}>
+          <div ref={slip} className={cx(s.slip, failed && s.byHand, shown(1))} onFocus={(e: FocusEvent) => e.target.matches(":focus-visible") && settle()}>
             {failed && <p className={s.failed}>Copying isn't available here. The whole prompt is selected: copy it by hand.</p>}
             <h3>The prompt you copy</h3>
             <pre id="mcp-prompt" ref={text} tabIndex={-1}>

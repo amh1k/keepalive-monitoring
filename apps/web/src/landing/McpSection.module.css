@@ -275,6 +275,11 @@
   transition: none;
 }
 
+/* In place at once: the page scrolls to it, and a slip that still grows would end somewhere else. */
+.slip.byHand {
+  transition: none;
+}
+
 .slip.wait {
   transform: translate(-45%, 40%) scale(0.5);
 }

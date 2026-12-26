@@ -42,6 +42,8 @@ test("without a clipboard the whole prompt is on the screen and selected", async
   await page.goto("/");
   const section = page.locator("#mcp");
   await section.getByRole("button", { name: "Copy prompt" }).click();
+  // The section's entrance moves parts for half a second: look where they end.
+  await expect.poll(() => section.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
   await expect(section.getByText("The whole prompt is selected: copy it by hand.").last()).toBeInViewport();
   const [selected, all] = await page.evaluate(() => [getSelection()!.toString(), document.getElementById("mcp-prompt")!.textContent!]);
   const plain = (s: string) => s.replace(/\s+/g, " ").trim();
