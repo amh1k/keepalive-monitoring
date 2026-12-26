@@ -432,6 +432,7 @@ Each button triggers an **immediate round** on the session's demo monitor throug
 
 ### 5.3 Demo reliability requirements
 - Demo target and core infra are monitored by **an external free uptime service** as well. (Dogfooding alone isn't enough: if we're down we can't tell ourselves.)
+- **MCP section** (`VITE_MCP=on`): "Copy prompt" copies the setup prompt of section 4.13, with the server address as the second way. It names only assistants that can sign in with what is switched on. Their logos aren't used: the owners don't allow it on such a page, or not clearly.
 - The landing page is static (Cloudflare Pages), so it loads even if the backend is down. In that case it shows "the live demo is temporarily unavailable" plus the GIF and the architecture write-up, never a blank error (anti-goal A4).
 - **Availability check (D29):** the landing page renders at once, then calls `GET /api/v2/regions` (public, cheap) with a 3 s timeout. A network error, a timeout or a 5xx shows "The live demo is temporarily unavailable." and disables "Try it". "Try it" calls `GET /auth/me` first (refreshing an expired access token once) and reuses any session, guest or full; only without one does it call `POST /auth/guest`. Reloads then never burn the 5-per-hour guest limit.
 - A nightly synthetic test runs the 2-minute path end to end (Playwright in GitHub Actions) and alerts you if it breaks.
