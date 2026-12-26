@@ -92,6 +92,15 @@ describe("config", () => {
     }
   });
 
+  it("writing and registration are off unless they and KA_MCP are on", () => {
+    const mcp = { ...valid, KA_MCP: "on", KA_API_URL: "https://api.example.org" };
+    expect(loadConfig(mcp)).toMatchObject({ mcpWrite: false, mcpRegistration: false });
+    expect(loadConfig({ ...mcp, KA_MCP_WRITE: "on" })).toMatchObject({ mcpWrite: true, mcpRegistration: false });
+    expect(loadConfig({ ...mcp, KA_MCP_REGISTRATION: "on" })).toMatchObject({ mcpWrite: false, mcpRegistration: true });
+    expect(loadConfig({ ...mcp, KA_MCP_WRITE: "true", KA_MCP_REGISTRATION: "1" })).toMatchObject({ mcpWrite: false, mcpRegistration: false });
+    expect(loadConfig({ ...mcp, KA_MCP: "", KA_MCP_WRITE: "on", KA_MCP_REGISTRATION: "on" })).toMatchObject({ mcpWrite: false, mcpRegistration: false });
+  });
+
   it("MCP needs the API's address, written as a browser writes it", () => {
     for (const url of ["", "api.example.org", "https://api.example.org/v2", "https://API.example.org", "https://api.example.org:443", "https://u@api.example.org"]) {
       expect(() => loadConfig({ ...valid, KA_MCP: "on", KA_API_URL: url }), url).toThrow("KA_MCP=on needs KA_API_URL");
