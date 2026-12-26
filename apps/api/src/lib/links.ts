@@ -19,6 +19,12 @@ const b64url = (b: Buffer) => b.toString("base64url");
 const mac = (secret: string, purpose: string, payload: string) =>
   createHmac("sha256", secret).update(`${purpose}.${payload}`).digest();
 
+/** Compares a signature in constant time. Re-encoding catches one that is written differently but decodes to the same bytes. */
+export function sameMac(signature: string, want: Buffer): boolean {
+  const got = Buffer.from(signature, "base64url");
+  return got.length === want.length && b64url(got) === signature && timingSafeEqual(got, want);
+}
+
 export function signLink(secret: string, purpose: LinkPurpose, subject: string, ttlS: number, now = new Date()): string {
   const e = Math.floor(now.getTime() / 1000) + ttlS;
   const payload = b64url(Buffer.from(JSON.stringify({ p: purpose, s: subject, e })));
@@ -33,12 +39,7 @@ export function verifyLink(secret: string, purpose: LinkPurpose, token: string, 
   const payload = token.slice(0, dot);
   const sig = token.slice(dot + 1);
   if (!PART.test(payload) || !PART.test(sig)) return { ok: false, reason: "invalid" };
-  const want = mac(secret, purpose, payload);
-  const got = Buffer.from(sig, "base64url");
-  // Re-encoding catches non-canonical base64url (trailing bits) that would decode to the same bytes.
-  if (got.length !== want.length || b64url(got) !== sig || !timingSafeEqual(got, want)) {
-    return { ok: false, reason: "invalid" };
-  }
+  if (!sameMac(sig, mac(secret, purpose, payload))) return { ok: false, reason: "invalid" };
   let body: unknown;
   try {
     body = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));

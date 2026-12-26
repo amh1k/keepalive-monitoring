@@ -51,7 +51,10 @@ export const targetDayKey = (userId: string, d: Date) =>
   `ka:rl:target:${userId}:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
 /** Who deleted or renamed the status page with this slug, 30 days. */
 export const freedSlugKey = (slug: string) => `ka:status:freed:${slug}`;
-/** An app's request to connect that waits for this user's answer, 10 min, read once. Under the user's id: nobody else finds it. */
-export const connectKey = (userId: string, id: string) => `ka:connect:ask:${userId}:${id}`;
+/**
+ * An app's request to connect that waits for this user's answer, 10 min, taken once. Under the user's id: nobody else
+ * finds it. The version before write access looks under "ask": it would allow more than what the user chose.
+ */
+export const connectKey = (userId: string, id: string) => `ka:connect:choice:${userId}:${id}`;
 /** What an app's own document says, by the hash of its address. */
 export const connectAppKey = (clientIdHash: string) => `ka:connect:app:${clientIdHash}`;

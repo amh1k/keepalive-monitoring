@@ -6,13 +6,17 @@ import type { Deps } from "../app.js";
 import { requireUser } from "../auth/middleware.js";
 import { noStore } from "../deploys/routes.js";
 import { HttpError } from "../lib/errors.js";
-import { isOurResource } from "./metadata.js";
+import { consentPage, isOurResource } from "./metadata.js";
+import { register, RegistrationError } from "./registration.js";
 import { answerRequest, guestsCant, openRequest } from "./requests.js";
 import { listConnections, removeConnection } from "./service.js";
 import { giveBack, isVerifier, redeemCode, renew, type TokenPair } from "./tokens.js";
 
 const openSchema = z.object({ query: z.string().max(8000) });
-const answerSchema = z.object({ allow: z.boolean() });
+/** Strict: a misspelled limit must not mean "no limit". */
+const answerSchema = z.strictObject({
+  allow: z.boolean(), access: z.enum(["read", "write"]).optional(), monitors: z.union([z.literal("all"), z.array(z.uuid())]).optional(),
+});
 /** 32 random bytes, as openRequest makes them. */
 const requestId = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{43}$/) });
 const connectionId = z.object({ id: z.uuid() });
@@ -33,8 +37,8 @@ export function connectRouter(deps: Deps, limit: RequestHandler): Router {
   r.post("/:id", async (req, res) => {
     const p = requestId.safeParse(req.params);
     if (!p.success) throw new HttpError(404, "NOT_FOUND", "Request not found");
-    const { allow } = answerSchema.parse(req.body ?? {});
-    res.json({ url: await answerRequest(deps, req.user!, p.data.id, allow) });
+    const answer = answerSchema.parse(req.body ?? {});
+    res.json({ url: await answerRequest(deps, req.user!, p.data.id, answer) });
   });
   return r;
 }
@@ -98,6 +102,34 @@ async function tokensFor(deps: Deps, form: Partial<Record<string, string>>): Pro
   return pair;
 }
 
+const registrationError: ErrorRequestHandler = (err: unknown, _req, res, next) => {
+  const status = (err as { status?: unknown }).status;
+  if (err instanceof RegistrationError) {
+    res.status(400).json({ error: err.error, error_description: err.description });
+  } else if (status === 429) {
+    res.status(429).json({ error: "temporarily_unavailable", error_description: "Too many registrations, try again later" });
+  } else if (typeof status === "number" && status < 500) {
+    // From the body parser: too large, or not JSON.
+    res.status(status).json({ error: "invalid_client_metadata", error_description: "The request could not be read" });
+  } else {
+    next(err);
+  }
+};
+
+/** For apps without a document of their own. */
+function addRegistration(r: Router, deps: Deps, limit: RequestHandler): void {
+  r.post("/register", limit, express.json({ limit: "16kb" }), (req, res) => {
+    res.status(201).json(register(deps.config, req.body));
+  });
+  r.use("/register", registrationError);
+  // The query goes on as it came. The page reads and checks it.
+  r.get("/authorize", (req, res) => {
+    const at = req.originalUrl.indexOf("?");
+    res.status(302).setHeader("Location", consentPage(deps.config) + (at < 0 ? "" : req.originalUrl.slice(at)));
+    res.end();
+  });
+}
+
 /**
  * The endpoints that apps call themselves: no cookies, no CORS. Only failed requests count, by address, because the
  * users of claude.ai share its addresses.
@@ -105,6 +137,7 @@ async function tokensFor(deps: Deps, form: Partial<Record<string, string>>): Pro
 export function tokenRouter(deps: Deps, limit: { failures: RequestHandler; register: RequestHandler }): Router {
   const r = Router();
   r.use(noStore);
+  if (deps.config.mcpRegistration) addRegistration(r, deps, limit.register);
   const form = express.urlencoded({ extended: false, limit: "16kb" });
   /** Counts a failure of this address, and says whether there were too many. */
   const isOver = (req: Request, res: Response) =>
