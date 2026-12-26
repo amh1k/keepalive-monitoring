@@ -3,7 +3,7 @@ import { useForm, type FieldPath } from "react-hook-form";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../api/client";
 import { useCreateCron, useCreateMonitor, useMonitor, useRegions, useUpdateMonitor } from "../api/queries";
-import type { CreateHttpInput, CreatePortInput, CronSchedule, MonitorDetail, MonitorType, StatusRange } from "../api/types";
+import type { CreateHttpInput, CreatePortInput, CronSchedule, MonitorDetail, MonitorType, StatusRange, UpdateMonitorInput } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import s from "../components/app.module.css";
@@ -152,6 +152,12 @@ const range = (min: number, max: number) => {
 const scheduleOf = (v: Pick<Values, "scheduleKind" | "periodS" | "cronExpr" | "timezone">): CronSchedule =>
   v.scheduleKind === "CRON" ? { cronExpr: cleanCron(v.cronExpr), timezone: v.timezone } : { periodS: Number(v.periodS) };
 
+/** Whether two values of a setting mean the same. Lists (cities, status ranges) have no order. */
+const same = (a: unknown, b: unknown) => {
+  const plain = (x: unknown) => JSON.stringify(Array.isArray(x) ? x.map((y) => JSON.stringify(y)).sort() : x);
+  return plain(a) === plain(b);
+};
+
 const optInt = (s: string) => (s.trim() === "" ? null : Number(s));
 
 /** Create at /app/monitors/new; edit at /app/monitors/:id/edit. */
@@ -248,9 +254,11 @@ function MonitorFields(props: FieldsProps) {
     const services = parseServices(v.services);
     // What the form began with, not the newest stored list: a change made elsewhere meanwhile isn't undone.
     const before = parseServices(String(formState.defaultValues?.services ?? ""));
-    const same = services.length === before.length && services.every((n) => before.includes(n));
-    return hasServices && !same ? { services } : {};
+    return hasServices && !same(services, before) ? { services } : {};
   };
+  // Settings the API refused. They are sent the next time even when they look unchanged: the refusal can be about a
+  // value that changed elsewhere, such as more agreeing cities than are left.
+  const refused = useRef(new Set<string>());
   const startTls = type === "TLS" ? /:(587|143)\s*$/.exec(address)?.[1] : undefined;
 
   const submit = handleSubmit(async (v) => {
@@ -272,45 +280,56 @@ function MonitorFields(props: FieldsProps) {
       return reject("quorum", `You picked ${cities} ${cities === 1 ? "city" : "cities"}, so at most ${cities} can agree`);
     }
 
+    // Headers are write-only: on edit they are sent only when the user replaces them.
+    const sent = http && replaceHeaders ? { headers } : {};
+    const certificate = hasCertificate(v.type, v.target);
+    if (!editing) return save(() => create.mutateAsync({ ...inputOf(v, certificate), ...sent, ...servicesPatch(v) }));
+    const before = inputOf(formState.defaultValues as Values, certificate);
+    const { type: _type, ...now } = inputOf(v, certificate);
+    void _type;
+    const changed = Object.entries(now).filter(([key, value]) => !same(value, before[key as keyof typeof before]) || refused.current.has(key));
+    return saveChanges({ ...(Object.fromEntries(changed) as UpdateMonitorInput), ...sent, ...servicesPatch(v) });
+  }, rejected);
+
+  /** The checked fields as the API takes them, without the headers and services. */
+  function inputOf(v: Values, certificate: boolean): CreateHttpInput | CreatePortInput {
     const shared = {
       name: v.name.trim() || defaultName(v.type, v.target),
       target: v.target.trim(),
       timeoutMs: Number(v.timeoutMs),
       intervalS: Number(v.intervalS),
       regions: v.regions,
-      quorum,
+      quorum: optInt(v.quorum),
       // Left out while the field is hidden: the API then keeps what is set.
-      ...(hasCertificate(v.type, v.target) && { tlsWarnDays: Number(v.tlsWarnDays) }),
-      ...servicesPatch(v),
+      ...(certificate && { tlsWarnDays: Number(v.tlsWarnDays) }),
     };
-    if (isPortType(v.type)) return save({ type: v.type, ...shared });
-    const input: CreateHttpInput = {
-      type: v.type,
+    if (isPortType(v.type)) return { type: v.type, ...shared };
+    return {
+      type: v.type as CreateHttpInput["type"],
       ...shared,
       method: v.method,
       body: v.method === "POST" && v.body !== "" ? v.body : null,
-      expectStatus,
+      expectStatus: parseStatus(v.expectStatus) ?? [],
       keyword: v.type === "KEYWORD" ? v.keyword : null,
       keywordMode: v.type === "KEYWORD" ? v.keywordMode : null,
       followRedirects: v.followRedirects,
       maxLatencyMs: optInt(v.maxLatencyMs),
     };
-    // Headers are write-only: on edit they are sent only when the user replaces them.
-    if (replaceHeaders) input.headers = headers;
-    return save(input);
-  }, rejected);
+  }
 
-  async function save(input: CreateHttpInput | CreatePortInput) {
+  /**
+   * Sends only what the user changed. An app or another tab may have changed the rest since this form was opened, and
+   * sending that would write the old values back.
+   */
+  function saveChanges(patch: UpdateMonitorInput) {
+    if (Object.keys(patch).length === 0) return void navigate(`/app/monitors/${editing!.id}`);
+    return save(() => update.mutateAsync(patch));
+  }
+
+  async function save(send: () => Promise<MonitorDetail>) {
     try {
-      if (editing) {
-        const { type: _type, ...patch } = input;
-        void _type;
-        await update.mutateAsync(patch);
-        void navigate(`/app/monitors/${editing.id}`);
-      } else {
-        const m = await create.mutateAsync(input);
-        void navigate(`/app/monitors/${m.id}`);
-      }
+      const m = await send();
+      void navigate(`/app/monitors/${editing?.id ?? m.id}`);
     } catch (e) {
       applyApiError(e);
       rejected();
@@ -321,22 +340,16 @@ function MonitorFields(props: FieldsProps) {
   async function submitCron(v: Values) {
     const name = v.name.trim();
     const graceS = Number(v.graceS);
-    try {
-      if (editing) {
-        // Only what the user changed: a new schedule or waiting time starts the count again.
-        const before = formState.defaultValues as Values;
-        const schedule = scheduleOf(v);
-        const same = JSON.stringify(schedule) === JSON.stringify(scheduleOf(before));
-        await update.mutateAsync({ name, ...(!same && schedule), ...(v.graceS !== before.graceS && { graceS }), ...servicesPatch(v) });
-        void navigate(`/app/monitors/${editing.id}`);
-      } else {
-        const m = await createCron.mutateAsync({ type: "HEARTBEAT", name, ...scheduleOf(v), graceS, ...servicesPatch(v) });
-        void navigate(`/app/monitors/${m.id}`);
-      }
-    } catch (e) {
-      applyApiError(e);
-      rejected();
-    }
+    const schedule = scheduleOf(v);
+    if (!editing) return save(() => createCron.mutateAsync({ type: "HEARTBEAT", name, ...schedule, graceS, ...servicesPatch(v) }));
+    // A new schedule or waiting time also starts the count again.
+    const before = formState.defaultValues as Values;
+    return saveChanges({
+      ...(name !== before.name.trim() && { name }),
+      ...(!same(schedule, scheduleOf(before)) && schedule),
+      ...(v.graceS !== before.graceS && { graceS }),
+      ...servicesPatch(v),
+    });
   }
 
   function applyApiError(e: unknown) {
@@ -357,6 +370,7 @@ function MonitorFields(props: FieldsProps) {
       let placed = false;
       for (const d of e.details) {
         const field = String(d.path[0] ?? "");
+        refused.current.add(field);
         if (FIELDS.has(field)) {
           setError(field as FieldPath<Values>, { message: d.message });
           placed = true;

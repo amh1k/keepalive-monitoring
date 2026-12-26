@@ -1,7 +1,8 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MonitorDetail } from "../../src/api/types";
 import { FakeEventSource } from "../fakeEventSource";
 import { detail, MID, regions } from "../fixtures";
 import { renderApp } from "../render";
@@ -233,10 +234,7 @@ describe("monitor form", () => {
     await userEvent.type(name, "Shop 2");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(router.state.location.pathname).toBe(`/app/monitors/${MID}`));
-    expect(bodies).toHaveLength(1);
-    expect(bodies[0]).not.toHaveProperty("headers");
-    expect(bodies[0]).not.toHaveProperty("type");
-    expect(bodies[0]!.name).toBe("Shop 2");
+    expect(bodies).toEqual([{ name: "Shop 2" }]);
 
     // Replacing them sends the new set.
     await userEvent.click(await screen.findByRole("link", { name: "Edit" }));
@@ -245,6 +243,91 @@ describe("monitor form", () => {
     await userEvent.type(screen.getByLabelText("Headers"), "X-Env: prod");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(bodies).toHaveLength(2));
-    expect(bodies[1]!.headers).toEqual({ "X-Env": "prod" });
+    expect(bodies[1]).toEqual({ headers: { "X-Env": "prod" } });
+  });
+});
+
+describe("saving an edited monitor sends only what was changed", () => {
+  let bodies: Record<string, unknown>[];
+  let answers: Response[];
+  async function edit(over: Partial<MonitorDetail> = {}) {
+    bodies = [];
+    answers = [];
+    stub(member);
+    server.use(
+      http.get(url(`/api/v2/monitors/${MID}`), () => HttpResponse.json({ monitor: detail(over) })),
+      http.get(url(`/api/v2/monitors/${MID}/*`), () => HttpResponse.json({ checks: [], rounds: [] })),
+      http.patch(url(`/api/v2/monitors/${MID}`), async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>);
+        return answers.shift() ?? HttpResponse.json({ monitor: detail(over) });
+      }),
+    );
+    const app = renderApp(`/app/monitors/${MID}/edit`);
+    await screen.findByDisplayValue("Shop");
+    await userEvent.click(screen.getByText("Advanced"));
+    return app;
+  }
+  const save = () => userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  const retype = async (label: string, text: string) => {
+    await userEvent.clear(screen.getByLabelText(label));
+    if (text) await userEvent.type(screen.getByLabelText(label), text);
+  };
+
+  beforeEach(() => {
+    FakeEventSource.reset();
+    vi.stubGlobal("EventSource", FakeEventSource);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("nothing changed: no request, back to the monitor's page", async () => {
+    const { router } = await edit();
+    // Typed and taken back is not a change either, and cities have no order.
+    await userEvent.type(screen.getByLabelText("Name"), " ");
+    await retype("Expected status", "200 - 399");
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Frankfurt" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Frankfurt" }));
+    await save();
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/app/monitors/${MID}`));
+    expect(bodies).toEqual([]);
+  });
+
+  it("a value that an app changed after the form was opened isn't sent back", async () => {
+    const { queryClient } = await edit();
+    // The page's data is read again while the form is open.
+    server.use(http.get(url(`/api/v2/monitors/${MID}`), () => HttpResponse.json({ monitor: detail({ intervalS: 300, name: "Renamed" }) })));
+    await act(() => queryClient.refetchQueries({ queryKey: ["monitors", MID], exact: true }));
+    await userEvent.selectOptions(screen.getByLabelText("Method"), "HEAD");
+    await save();
+    await waitFor(() => expect(bodies).toEqual([{ method: "HEAD" }]));
+  });
+
+  it.each<[string, Partial<MonitorDetail>, () => Promise<void>, object]>([
+    ["the keyword's mode alone", { type: "KEYWORD", keyword: "ok", keywordMode: "CONTAINS" },
+      () => userEvent.selectOptions(screen.getByLabelText("The page must"), "not contain it"), { keywordMode: "NOT_CONTAINS" }],
+    ["a body that goes with its method", { method: "POST", body: "{}" },
+      () => userEvent.selectOptions(screen.getByLabelText("Method"), "GET"), { method: "GET", body: null }],
+    ["a body with the method it needs", {}, async () => {
+      await userEvent.selectOptions(screen.getByLabelText("Method"), "POST");
+      await userEvent.type(screen.getByLabelText("Body"), "ping");
+    }, { method: "POST", body: "ping" }],
+    ["fewer cities, with a number that still fits", { quorum: 2 },
+      async () => userEvent.click(await screen.findByRole("checkbox", { name: "Singapore" })), { regions: ["fra", "iad"] }],
+    ["a limit that was removed", { maxLatencyMs: 900 }, () => retype("Max latency (ms)", ""), { maxLatencyMs: null }],
+  ])("%s", async (_, over, change, body) => {
+    await edit(over);
+    await change();
+    await save();
+    await waitFor(() => expect(bodies).toEqual([body]));
+  });
+
+  it("a setting the API refused is sent the next time, so its field can be corrected", async () => {
+    // An app has asked for 3 agreeing cities since the form was opened. The form still shows a majority.
+    await edit();
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Singapore" }));
+    answers = [apiError(400, "VALIDATION_FAILED", "The request is invalid", [{ path: ["quorum"], message: "quorum is at most the number of regions" }])];
+    await save();
+    expect(await screen.findByTestId("error-quorum")).toHaveTextContent("at most the number of regions");
+    await save();
+    await waitFor(() => expect(bodies).toEqual([{ regions: ["fra", "iad"] }, { regions: ["fra", "iad"], quorum: null }]));
   });
 });
