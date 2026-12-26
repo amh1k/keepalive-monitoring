@@ -2,7 +2,9 @@ import { createMcpHandler, isLegacyRequest, WebStandardStreamableHTTPServerTrans
 import express, { type Request as Req, type RequestHandler } from "express";
 import type { Deps } from "../app.js";
 import { noStore } from "../deploys/routes.js";
-import { requireToken } from "../deploys/tokens.js";
+import { RESOURCE_METADATA_PATH } from "../connect/metadata.js";
+import { findAccessToken } from "../connect/tokens.js";
+import { findApiToken, requireToken, tokenInvalid } from "../deploys/tokens.js";
 import { HttpError } from "../lib/errors.js";
 import { mcpServer } from "./server.js";
 
@@ -41,6 +43,8 @@ async function answer(deps: Deps, req: Req): Promise<Response> {
 
 /** Every method of /mcp. The body is parsed only for a token that may read, and under its user's limit. */
 export function mcpEndpoint(deps: Deps, limit: { user: RequestHandler; unknown: RequestHandler }): RequestHandler[] {
+  // An assistant that gets this reads the document and opens the browser to sign in.
+  const signIn = `Bearer resource_metadata="${deps.config.apiUrl}${RESOURCE_METADATA_PATH}", scope="read"`;
   return [
     noStore,
     (req, res, next) => {
@@ -54,9 +58,18 @@ export function mcpEndpoint(deps: Deps, limit: { user: RequestHandler; unknown: 
       if (origin !== undefined && !deps.config.webOrigins.includes(origin)) {
         throw new HttpError(403, "BAD_ORIGIN", "Web pages can't use this address");
       }
+      // The first request of every sign-in. It guesses nothing, so it isn't counted: many users share claude.ai's addresses.
+      if (req.get("authorization") === undefined) {
+        res.setHeader("WWW-Authenticate", signIn);
+        throw tokenInvalid();
+      }
       next();
     },
-    requireToken(deps, "read", limit.unknown),
+    // Made by hand in Settings, or given to a connected app. Each kind has its own prefix and its own table.
+    requireToken(
+      async (token) => (await findApiToken(deps, token, "read")) ?? findAccessToken(deps, token),
+      limit.unknown, `${signIn}, error="invalid_token"`,
+    ),
     limit.user,
     express.json({ limit: "64kb" }),
     async (req, res) => {

@@ -23,7 +23,7 @@ export type Config = {
   webUrl: string;
   /** Guest demo sessions (D55). No targetUrl means no demo sessions. */
   demo: { targetUrl: string | null; expiredUrl: string | null; publicUrl: string; maxSessions: number; sessionsPerIp: number };
-  /** KA_API_URL: the API's public origin, for the sign-in apps' callback URLs. No trailing slash. */
+  /** KA_API_URL: the API's public origin, for the sign-in apps' callback URLs and the MCP server. No trailing slash. */
   apiUrl: string | null;
   /** Sign in with GitHub and Google (D69): a provider is on only when both of its values are set. */
   oauth: { github: OAuthClient | null; google: OAuthClient | null };
@@ -33,7 +33,7 @@ export type Config = {
   statusUrl: string | null;
   /** KA_PORT_CHECKS=on: TCP and TLS monitors may be created (D105). */
   portChecks: boolean;
-  /** KA_MCP=on: /mcp answers AI assistants, and tokens that read may be created. */
+  /** KA_MCP=on: /mcp answers AI assistants, tokens that read may be created, and apps may ask to connect. */
   mcp: boolean;
 };
 
@@ -155,6 +155,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   };
   const oauth = { github: client("KA_GITHUB"), google: client("KA_GOOGLE") };
   if ((oauth.github || oauth.google) && !apiUrl) problems.push("KA_API_URL is required when a sign-in provider is set");
+
+  // Apps compare it character by character with the address they asked, so it must be written as a browser writes it.
+  if (mcp && !(apiUrl && httpUrl(apiUrl) && new URL(apiUrl).origin === apiUrl)) {
+    problems.push("KA_MCP=on needs KA_API_URL, an origin such as https://api.example.org");
+  }
 
   if (problems.length) throw new Error(`Invalid configuration: ${problems.join("; ")}`);
   return {

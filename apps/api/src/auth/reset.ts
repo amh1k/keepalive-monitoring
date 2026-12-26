@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import bcrypt from "bcrypt";
 import { publishOutboxNudge } from "../alerts/nudge.js";
 import type { Deps } from "../app.js";
+import { endAllGrants } from "../connect/tokens.js";
 import type { Scope } from "../deploys/tokens.js";
 import { type AccountMail, accountMailPayload, type RemainingAccess } from "../lib/accountmail.js";
 import { HttpError, isDbConnectionError, someErrorInChain } from "../lib/errors.js";
@@ -82,7 +83,22 @@ export async function requestReset(deps: Deps, email: string): Promise<void> {
 }
 
 /**
- * The link's form was sent: sets the password and ends every session. Linked sign-ins and API tokens stay;
+ * An app may have been connected with an old session after the reset ended the others, and before that session was
+ * marked as dead. From that mark on it can't happen again (connect/requests.ts), so this second look finds them all.
+ */
+async function endLateGrants(deps: Deps, userId: string): Promise<void> {
+  try {
+    await deps.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 AS x FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+      await endAllGrants(tx, userId);
+    });
+  } catch (err) {
+    deps.log.error("connected apps not checked again after a reset", { err: String(withoutValues(err)) });
+  }
+}
+
+/**
+ * The link's form was sent: sets the password, ends every session and every connected app. Linked sign-ins and API tokens stay;
  * the answer and the mail say which. The client gets `access`; `email` is for the sign-in limit.
  */
 export async function completeReset(deps: Deps, token: string, password: string): Promise<{ access: RemainingAccess; email: string }> {
@@ -111,6 +127,7 @@ export async function completeReset(deps: Deps, token: string, password: string)
       if (n !== 1) throw linkInvalid();
       await tx.$executeRaw`
         UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = ${userId}::uuid AND revoked_at IS NULL`;
+      await endAllGrants(tx, userId);
       // Read under the lock on the users row, which linking a provider and making a token take too.
       const ids = await tx.$queryRaw<{ provider: "github" | "google" }[]>`
         SELECT provider FROM user_identities WHERE user_id = ${userId}::uuid ORDER BY provider`;
@@ -130,6 +147,7 @@ export async function completeReset(deps: Deps, token: string, password: string)
     throw withoutValues(e);
   }
   await revokeSessions(deps, userId);
+  await endLateGrants(deps, userId);
   await publishOutboxNudge(deps.redis, deps.log);
   return { access, email: address };
 }

@@ -26,6 +26,9 @@ function cutTo(s: string, max: number): string {
   return s.length <= max ? s : `${s.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
 }
 
+/** One line of visible text, at most `max` long. For a value that is shown to a person and holds no address. */
+export const oneLine = (s: string, max: number): string => cutTo(visible(s), max);
+
 /** Free text. It has no address of the user's to look for, so it can only cut what looks like a query string. */
 export function text(s: string, max: number): string;
 export function text(s: string | null, max: number): string | null;
