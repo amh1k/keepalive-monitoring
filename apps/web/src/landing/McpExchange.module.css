@@ -1,0 +1,561 @@
+.head {
+  padding-right: 8px;
+}
+
+.tabs {
+  display: inline-flex;
+  border: 1px solid var(--line-2);
+}
+
+.tabs button {
+  min-height: 32px;
+  padding: 5px 14px;
+  border: 0;
+  border-left: 1px solid var(--line-2);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.tabs button:first-child {
+  border-left: 0;
+}
+
+.tabs button:hover {
+  color: var(--text);
+}
+
+.tabs button[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--night);
+}
+
+.caption {
+  margin: 0;
+  color: var(--muted);
+  font: 400 13px/1.4 var(--sans);
+}
+
+/* All examples lie on top of each other, so the tallest one sets the height. */
+.stage {
+  display: grid;
+}
+
+.exchange {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  visibility: hidden;
+}
+
+.exchange.active {
+  visibility: visible;
+}
+
+.question {
+  margin: 0;
+  padding: 30px 24px 14px;
+  font: 600 clamp(24px, 2.9vw, 38px) / 1.15 var(--display);
+  letter-spacing: var(--display-track);
+}
+
+.call {
+  display: flex;
+  gap: 16px;
+  align-items: baseline;
+  margin: 0;
+  padding: 0 24px 26px;
+}
+
+.code {
+  min-width: 0;
+  color: var(--accent);
+  font: 15px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.rest {
+  visibility: hidden;
+}
+
+.caret {
+  display: inline-block;
+  width: 0.5em;
+  height: 1em;
+  margin-right: -0.5em;
+  background: var(--accent);
+  vertical-align: -0.12em;
+}
+
+/* The answer on the left, the words on the right, the wires between them. */
+.board {
+  position: relative;
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.42fr) 112px minmax(0, 1fr);
+  border-top: 1px solid var(--line);
+}
+
+.json {
+  padding: 18px 0 24px 24px;
+  background: var(--night);
+}
+
+.json pre {
+  margin: 14px 0 0;
+  font: 13px/21px var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.row {
+  text-indent: -2ch;
+  opacity: 0;
+}
+
+.row.in {
+  opacity: 1;
+}
+
+.key,
+.mark,
+.fold {
+  color: var(--muted);
+}
+
+.fold {
+  background: repeating-linear-gradient(90deg, var(--line-2) 0 4px, transparent 4px 7px) 0 100% / 100% 1px no-repeat;
+}
+
+.value {
+  color: var(--muted);
+}
+
+.value.used {
+  color: var(--accent);
+}
+
+.value.used.bad {
+  color: var(--alert);
+}
+
+.value.used.good {
+  color: var(--good);
+}
+
+.channel {
+  background: var(--night);
+  border-right: 1px solid var(--line);
+}
+
+.written {
+  display: flex;
+  flex-direction: column;
+  padding: 18px 24px 24px 0;
+}
+
+.written .caption {
+  padding-left: 30px;
+}
+
+.narrow {
+  display: none;
+}
+
+.phrases {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-around;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.phrase {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  column-gap: 16px;
+  align-items: center;
+  font: 600 21px/1.2 var(--display);
+}
+
+.phrase .port {
+  width: 14px;
+  height: 14px;
+}
+
+.words {
+  opacity: 0;
+}
+
+.aside {
+  color: var(--muted);
+  font: 14px var(--mono);
+  opacity: 0;
+}
+
+.phrase.in .aside,
+.phrase.in .words {
+  opacity: 1;
+  transition: opacity 0.18s 0.34s;
+}
+
+.phrase.in .port {
+  animation: arrive 0.36s steps(1);
+}
+
+@keyframes arrive {
+  from {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--line-2);
+  }
+}
+
+.source {
+  display: none;
+}
+
+.factCell {
+  background: var(--accent);
+}
+
+.wires {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.wire {
+  --wire: var(--accent);
+  fill: none;
+  stroke: var(--wire);
+  visibility: hidden;
+}
+
+.wire.bad {
+  --wire: var(--alert);
+}
+
+.wire.good {
+  --wire: var(--good);
+}
+
+.wire.live {
+  visibility: inherit;
+}
+
+.lead {
+  stroke-width: 1px;
+  stroke-dasharray: 1 1;
+  stroke-dashoffset: 1;
+}
+
+.live .lead {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 0.36s linear;
+}
+
+/* A square that travels along the wire. */
+.pulse {
+  stroke-width: 7px;
+  stroke-dasharray: 0.018 2;
+  stroke-dashoffset: 0.02;
+}
+
+.live .pulse {
+  animation: travel 2.6s 0.36s linear infinite;
+}
+
+@keyframes travel {
+  from {
+    stroke-dashoffset: 0;
+  }
+  55%,
+  to {
+    stroke-dashoffset: -1;
+  }
+}
+
+/* What a connection can and can't reach */
+.access {
+  display: grid;
+  grid-template-columns: calc((100% - 112px) * 1.42 / 2.42 + 112px) minmax(0, 1fr);
+  border-top: 1px solid var(--line);
+}
+
+.access.three {
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 0.95fr);
+}
+
+.part {
+  padding: 18px 24px 22px;
+}
+
+.part + .part {
+  border-left: 1px solid var(--line);
+}
+
+.partHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 34px;
+}
+
+.partHead h3 {
+  margin: 0;
+  font: 500 15px/1.3 var(--sans);
+}
+
+.partHead .tabs button {
+  padding: 4px 10px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.tools {
+  display: grid;
+  gap: 7px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+
+.tools li {
+  display: grid;
+  grid-template-columns: 10px 136px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+
+.tools code {
+  font: 13px var(--mono);
+  white-space: nowrap;
+}
+
+.tools span {
+  color: var(--muted);
+}
+
+.tools.never li {
+  grid-template-columns: 10px minmax(0, 1fr);
+}
+
+.tools.never span {
+  color: var(--text);
+}
+
+.tools.off code {
+  color: var(--muted);
+}
+
+.idle {
+  background: var(--line-2);
+}
+
+.crossed {
+  background: linear-gradient(to top right, transparent 44%, var(--muted) 44% 56%, transparent 56%);
+  box-shadow: inset 0 0 0 1px var(--muted);
+}
+
+.note {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.connect {
+  display: grid;
+  grid-template-columns: calc((100% - 112px) * 1.42 / 2.42 + 112px + 30px) minmax(0, 1fr);
+  margin-top: 32px;
+}
+
+.address {
+  display: flex;
+  max-width: 600px;
+  margin-top: 8px;
+}
+
+.address code {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 48px;
+  padding: 8px 16px;
+  border: 1px solid var(--edge);
+  border-right: 0;
+  background: var(--panel);
+  font: 16px/1.4 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.said {
+  min-height: 21px;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.facts {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  padding-top: 26px;
+  color: var(--muted);
+  font-size: 16px;
+  text-wrap: pretty;
+}
+
+.facts p {
+  margin: 0;
+}
+
+/* Without room for wires, each phrase stands under the fields it comes from. */
+@media (max-width: 1060px) {
+  .board {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .narrow {
+    display: block;
+  }
+
+  .wide,
+  .json,
+  .channel,
+  .wires {
+    display: none;
+  }
+
+  .written {
+    padding: 18px 24px 24px;
+  }
+
+  .written .caption {
+    padding-left: 0;
+  }
+
+  .phrases {
+    justify-content: space-between;
+    gap: 0;
+  }
+
+  .phrase {
+    padding-bottom: 14px;
+  }
+
+  .source {
+    grid-column: 1 / -1;
+    display: block;
+    margin-left: 6px;
+    padding: 0 0 8px 23px;
+    border-left: 1px solid var(--line-2);
+    color: var(--muted);
+    font: 400 12px/18px var(--mono);
+    letter-spacing: -0.02em;
+    overflow-wrap: anywhere;
+    opacity: 0;
+  }
+
+  .source > span {
+    display: block;
+  }
+
+  .phrase.in .source {
+    opacity: 1;
+  }
+
+  .access,
+  .access.three,
+  .connect {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .part + .part {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .connect {
+    gap: 24px;
+  }
+
+  .facts {
+    padding-top: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .head {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 12px;
+  }
+
+  .head .tabs button {
+    flex: 1;
+    min-height: 40px;
+    padding: 5px 6px;
+    font-size: 13px;
+  }
+
+  .question {
+    padding: 22px 16px 12px;
+  }
+
+  .call {
+    display: block;
+    padding: 0 16px 20px;
+  }
+
+  .code {
+    display: block;
+    margin-top: 4px;
+    font-size: 13px;
+  }
+
+  .written {
+    padding: 16px;
+  }
+
+  .phrase {
+    font-size: 19px;
+  }
+
+  .part {
+    padding: 16px;
+  }
+
+  .tools li {
+    grid-template-columns: 10px minmax(0, 1fr);
+    gap: 2px 12px;
+  }
+
+  .tools li > span {
+    grid-column: 2;
+  }
+
+  .connect {
+    gap: 12px;
+  }
+
+  .address {
+    flex-direction: column;
+  }
+
+  .address code {
+    border-right: 1px solid var(--edge);
+    border-bottom: 0;
+    font-size: 14px;
+  }
+}

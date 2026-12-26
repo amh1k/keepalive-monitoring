@@ -16,6 +16,7 @@ import { CertCountdown } from "../landing/CertCountdown";
 import { Hero } from "../landing/HeroRound";
 import { KeywordScan } from "../landing/KeywordScan";
 import { LiveStream } from "../landing/LiveStream";
+import { McpSection } from "../landing/McpSection";
 import { makeClock, useExhibitMotion, type ExhibitMotion } from "../landing/motion";
 import { RequestAnatomy } from "../landing/RequestAnatomy";
 import { VoteTape } from "../landing/VoteTape";
@@ -313,6 +314,8 @@ export function Landing() {
           <LiveStream />
         </div>
       </section>
+
+      {features.mcp && <McpSection />}
 
       <section className={styles.sec} id="bot">
         <div className={`${styles.wrap} ${styles.split} ${styles.flip}`}>

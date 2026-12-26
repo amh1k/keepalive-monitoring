@@ -1,0 +1,39 @@
+/* About the height of the exhibit at each width, so that next to nothing moves when it arrives. */
+.place {
+  min-height: var(--now);
+  --now: 1083px;
+}
+
+.place.withWrite {
+  --now: 1230px;
+}
+
+@media (max-width: 1060px) {
+  .place {
+    --now: 1358px;
+  }
+
+  .place.withWrite {
+    --now: 1680px;
+  }
+}
+
+@media (max-width: 640px) {
+  .place {
+    --now: 1561px;
+  }
+
+  .place.withWrite {
+    --now: 1871px;
+  }
+}
+
+@media (max-width: 430px) {
+  .place {
+    --now: 1629px;
+  }
+
+  .place.withWrite {
+    --now: 2014px;
+  }
+}
