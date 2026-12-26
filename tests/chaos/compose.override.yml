@@ -1,0 +1,87 @@
+# The chaos stack: the dev compose file with its own project, ports, subnets, images and limits.
+# Only tests/chaos/run.ts starts it, always as project ka-m6 (paths are relative to infra/compose).
+# run.ts adds a third, generated file with the fleet's host names as extra_hosts.
+name: ka-m6
+
+x-probe: &probe
+  image: keepalive-go:m6
+  mem_limit: 96m
+
+services:
+  db:
+    # Without explicit sizes the image tunes itself to the machine, not to the limit.
+    command: ["postgres", "-c", "shared_buffers=192MB", "-c", "effective_cache_size=512MB",
+              "-c", "maintenance_work_mem=64MB", "-c", "work_mem=8MB"]
+    ports: !override ["127.0.0.1:5933:5432"]
+    mem_limit: 1024m
+  redis:
+    ports: !override ["127.0.0.1:6939:6379"]
+    mem_limit: 192m
+  migrate: { mem_limit: 128m }
+  db-roles: { mem_limit: 128m }
+
+  api:
+    image: keepalive-api:m6
+    environment:
+      KA_SSRF_ALLOW_CIDRS: 10.213.177.0/24
+      KA_API_URL: http://localhost:3900
+      KA_STATUS_URL: http://localhost:3900/s
+      # Finished runs stay in the database (paused), so that their numbers can be checked later.
+      KA_MAX_MONITORS_TOTAL: "100000"
+    ports: !override ["127.0.0.1:3900:3000"]
+    mem_limit: 384m
+
+  scheduler-a: &scheduler
+    image: keepalive-go:m6
+    environment: { KA_TICK: 20s } # production's
+    mem_limit: 96m
+  scheduler-b: *scheduler
+  evaluator-a: &evaluator
+    image: keepalive-go:m6
+    mem_limit: 128m
+  evaluator-b: *evaluator
+
+  probe-fra:
+    <<: *probe
+    environment: { KA_PROBE_ALLOW_CIDRS: 10.213.177.0/24 }
+  probe-iad:
+    <<: *probe
+    environment: { KA_PROBE_ALLOW_CIDRS: 10.213.177.0/24 }
+  probe-sin:
+    <<: *probe
+    environment: { KA_PROBE_ALLOW_CIDRS: 10.213.177.0/24 }
+
+  notifier:
+    image: keepalive-api:m6
+    environment: { KA_SSRF_ALLOW_CIDRS: 10.213.177.0/24 }
+    mem_limit: 256m
+
+  hooksink:
+    image: keepalive-hooksink:m6
+    ports: !override ["127.0.0.1:4699:8090"]
+    mem_limit: 64m
+
+  # Not used here: the fleet stands in for both. Their images are the dev stack's.
+  chaos-target: { profiles: !override [unused] }
+  target: { profiles: !override [unused] }
+
+  # The checks' targets: every h0001.fleet, h0002.fleet, ... is this container.
+  fleet:
+    profiles: [stack]
+    build: { context: ../.., dockerfile: tests/fleet/Dockerfile }
+    image: keepalive-fleet:m6
+    environment:
+      FLEET_LATENCY: lognormal:80:0.5
+      FLEET_SEED: "1"
+    networks:
+      targets: { ipv4_address: 10.213.177.10 }
+    ports: ["127.0.0.1:4799:4799"]
+    mem_limit: 128m
+
+networks:
+  default:
+    ipam:
+      config: [{ subnet: 10.213.178.0/24 }]
+  targets:
+    ipam: !override
+      config: [{ subnet: 10.213.177.0/24 }]

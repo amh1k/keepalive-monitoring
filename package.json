@@ -20,7 +20,13 @@
     "test:e2e": "vitest run --config tests/e2e/vitest.config.ts",
     "test:e2e:real": "KA_E2E_REAL=1 vitest run --config tests/e2e/vitest.config.ts tests/e2e/real-sites.test.ts",
     "test:infra": "vitest run --config tests/infra/vitest.config.ts",
-    "test:browser": "playwright test -c tests/browser/playwright.config.ts"
+    "test:browser": "playwright test -c tests/browser/playwright.config.ts",
+    "test:chaos": "vitest run --config tests/chaos/vitest.config.ts",
+    "chaos:up": "node tests/chaos/run.ts up",
+    "chaos:run": "node tests/chaos/run.ts run",
+    "chaos:summary": "node tests/chaos/run.ts summary",
+    "chaos:stop": "node tests/chaos/run.ts stop",
+    "chaos:down": "node tests/chaos/run.ts down"
   },
   "devDependencies": {
     "@bufbuild/buf": "^1.76.0",

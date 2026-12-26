@@ -8,3 +8,6 @@ playwright-report/
 # OpenTofu
 .terraform/
 *.tfstate*
+# Chaos runs
+tests/chaos/results/
+tests/chaos/.generated/
