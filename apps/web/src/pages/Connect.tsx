@@ -160,14 +160,18 @@ export function Connect() {
   }
   if (asked.isPending) return <Loading />;
   if (asked.isError) {
+    // The app's own mistakes don't go away by asking again.
+    const later = ["APP_UNREADABLE", "APP_LIMIT"].includes(asked.error.code) || ![400, 403].includes(asked.error.status);
     return (
       <Panel title="This app can't be connected">
         <p role="alert">{asked.error.status === 0 ? "Keepalive didn't answer." : `${asked.error.message}.`}</p>
-        <div>
-          <button type="button" className={cx(s.btn, s.line)} onClick={() => void asked.refetch()}>
-            Try again
-          </button>
-        </div>
+        {later && (
+          <div>
+            <button type="button" className={cx(s.btn, s.line)} onClick={() => void asked.refetch()}>
+              Try again
+            </button>
+          </div>
+        )}
       </Panel>
     );
   }

@@ -144,7 +144,15 @@ describe("the question", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("claude.ai doesn't say correctly who the app is.");
     expect(screen.queryByRole("link", { name: /Go back/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    // Its server may answer the next time.
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
     unmount();
+
+    stub(() => apiError(400, "RETURN_ADDRESS_INVALID", "The app asked to send you to an address that it doesn't list as its own"));
+    const wrong = renderApp(PAGE);
+    expect(await screen.findByRole("alert")).toHaveTextContent("doesn't list as its own");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    wrong.unmount();
 
     stub({ refusal: { message: "The app asked for access to another service", returnTo: { host: "claude.ai", url: "https://claude.ai/cb?error=invalid_target" } } });
     renderApp(PAGE);
