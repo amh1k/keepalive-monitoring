@@ -6,7 +6,7 @@ import { createTokenSchema, deploySchema, deploysQuery, idParam } from "./schema
 import { listDeploys, recordDeploy } from "./service.js";
 import { createToken, listTokens, requireToken, revokeToken } from "./tokens.js";
 
-const noStore: RequestHandler = (_req, res, next) => {
+export const noStore: RequestHandler = (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   next();
 };
@@ -48,8 +48,8 @@ export function tokensRouter(deps: Deps): Router {
     res.json({ tokens: await listTokens(deps, req.user!.id) });
   });
   r.post("/", async (req, res) => {
-    const { name } = createTokenSchema.parse(req.body ?? {});
-    res.status(201).json(await createToken(deps, req.user!.id, name));
+    const { name, scope } = createTokenSchema.parse(req.body ?? {});
+    res.status(201).json(await createToken(deps, req.user!.id, name, scope));
   });
   r.delete("/:id", async (req, res) => {
     const p = idParam.safeParse(req.params);

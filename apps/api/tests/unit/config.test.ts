@@ -85,6 +85,13 @@ describe("config", () => {
     expect(d.fastLaneMonthlyCap).toBe(10);
   });
 
+  it("MCP is off unless KA_MCP is on", () => {
+    expect(loadConfig(valid).mcp).toBe(false);
+    for (const [value, mcp] of [["", false], ["true", false], ["on", true]] as const) {
+      expect(loadConfig({ ...valid, KA_MCP: value }).mcp, value).toBe(mcp);
+    }
+  });
+
   it("config reads the M5 variables", () => {
     expect(loadConfig(valid)).toMatchObject({ statusUrl: null, portChecks: false });
     expect(loadConfig({ ...valid, KA_STATUS_URL: "", KA_PORT_CHECKS: "" })).toMatchObject({ statusUrl: null, portChecks: false });

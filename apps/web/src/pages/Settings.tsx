@@ -69,7 +69,7 @@ function ProviderRow({ p, methods, onLink, linking }: {
   );
 }
 
-/** Account settings: how you sign in (password, GitHub, Google), and the API tokens for deploys. */
+/** Account settings: how you sign in (password, GitHub, Google), and the API tokens. */
 export function Settings() {
   const me = useMe();
   const [params] = useSearchParams();
@@ -155,7 +155,7 @@ export function Settings() {
           </>
         )}
       </section>
-      {features.deploys && member && <DeployTokens />}
+      {(features.deploys || features.mcp) && member && <DeployTokens />}
     </section>
   );
 }

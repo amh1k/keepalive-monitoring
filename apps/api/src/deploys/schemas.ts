@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SCOPES } from "./tokens.js";
 
 export const SERVICES_PER_MONITOR = 5;
 
@@ -35,6 +36,6 @@ export const deploysQuery = z.object({
   monitorId: z.uuid().optional(),
 });
 
-export const createTokenSchema = z.strictObject({ name: oneLine(100) });
+export const createTokenSchema = z.strictObject({ name: oneLine(100), scope: z.enum(SCOPES).default("deploys:write") });
 
 export const idParam = z.object({ id: z.uuid() });

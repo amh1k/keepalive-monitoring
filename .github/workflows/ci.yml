@@ -199,6 +199,7 @@ jobs:
           VITE_DEPLOYS: "on"
           VITE_DETECTION: "on"
           VITE_ACCURACY: "on"
+          VITE_MCP: "on"
       - run: npm run test:browser
       - name: Playwright report
         if: failure()

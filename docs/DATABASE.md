@@ -582,7 +582,7 @@ CREATE INDEX refresh_tokens_user_idx   ON refresh_tokens (user_id);
 CREATE INDEX refresh_tokens_family_idx ON refresh_tokens (family_id);
 CREATE INDEX refresh_tokens_expiry_idx ON refresh_tokens (expires_at);
 
--- Project tokens for the deploy webhook (POST /api/v2/deploys).
+-- Tokens for the deploy webhook (POST /api/v2/deploys) and the MCP server (POST /mcp).
 CREATE TABLE api_tokens (
   id           uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id      uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -782,7 +782,7 @@ CREATE INDEX status_page_monitors_monitor_idx ON status_page_monitors (monitor_i
 - No index on `tags`: users have at most 20 monitors, so tag filtering happens in memory.
 - **When `probes` is written (M3 D33):** only the scheduler leader writes it. Successful calls are coalesced per `probe_id` (`aws:<AWS region>`) and upserted every 5 s, plus once more when leadership ends: `version`, `health` and `last_batch_at` come from the newest batch, and `last_cold_start_at` is set only by a batch that was a cold start (otherwise the old value is kept). Failed or skipped calls don't touch the row: the probe didn't answer, so there is no version or health to record. A failed flush keeps its rows for the next one.
 - **Deploys (M5):** only the API writes `deploys`. The same version and commit as the service's newest deploy, within 10 minutes, is one row; an advisory lock per user and service makes parallel repeats wait. `url` is stored encoded, `http` or `https` only, without credentials. `monitor_deploy_links` holds at most 5 services per monitor (the API checks this). Changing them doesn't write `monitors`, so `config_version` stays.
-- **`api_tokens`:** `token_hash` is the SHA-256 of `ka_` plus 43 base64url characters. At most 5 unrevoked per member, none for guests. `last_used_at` is written at most once a minute. Revoking sets `revoked_at`.
+- **`api_tokens`:** `token_hash` is the SHA-256 of `ka_` plus 43 base64url characters. `scopes` holds one value, which the API checks: `deploys:write` for the deploy webhook or `read` for the MCP server. Rows from before `read` existed have `deploys:write`, so they can't read. At most 5 unrevoked per member, none for guests. `last_used_at` is written at most once a minute. Revoking sets `revoked_at`.
 
 ### 4.4 Evaluation and time series
 
@@ -1165,7 +1165,7 @@ cascade from, every outbox row now also cascades from its user. The claim query 
 `coalesce(channel_id, id)`, so account mail is never throttled as one "channel".
 
 **Password reset mail** uses the same kind of row. `reset_password` has `linkEnc`, the link sealed with the same key ring
-(AAD `ka:outbox.payload.linkEnc`); `reset_provider_only` has `providers`; `password_changed` has the address and, when something still gives access, `providers`, `apiTokens` (a number) and `link` (Settings).
+(AAD `ka:outbox.payload.linkEnc`); `reset_provider_only` has `providers`; `password_changed` has the address and, when something still gives access, `providers`, `apiTokens` (a number), `readTokens` (how many of them can read) and `link` (Settings).
 
 **Idempotency keys** (the `outbox.idempotency_key` and the `X-Keepalive-Idempotency-Key` header on webhooks):
 

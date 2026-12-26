@@ -102,16 +102,13 @@ function selectText(el: HTMLElement | null) {
   if (el && selection) selection.selectAllChildren(el);
 }
 
-/** The URL and the line to paste. It takes the focus when it appears, because it can't be read again later. */
+/** The URL and the line to paste, one of these per URL. It takes the focus when it appears, because it can't be read again later. */
 function PingUrl({ url, h }: { url: string; h: Heartbeat }) {
   const box = useRef<HTMLDivElement>(null);
   const urlRef = useRef<HTMLElement>(null);
   const commandRef = useRef<HTMLElement>(null);
   const [said, setSaid] = useState("");
-  useEffect(() => {
-    setSaid("");
-    box.current?.focus();
-  }, [url]);
+  useEffect(() => box.current?.focus(), []);
 
   const command = pingCommand(h, url);
   const copy = async (what: "URL" | "command", text: string, el: HTMLElement | null) => {
@@ -242,7 +239,7 @@ export function HeartbeatPanel({ m, h }: { m: MonitorDetail; h: Heartbeat }) {
         <h2 id="cron-h">Cron job</h2>
         <span className={parts.meta}>Times in UTC</span>
       </div>
-      {url && <PingUrl url={url} h={h} />}
+      {url && <PingUrl key={url} url={url} h={h} />}
       {h.lastPingAt === null && (
         <p className={parts.empty}>
           Waiting for the first ping.{" "}

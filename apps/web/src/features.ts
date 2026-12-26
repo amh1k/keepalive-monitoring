@@ -11,4 +11,5 @@ export const features = {
   deploys: on(import.meta.env.VITE_DEPLOYS),
   detection: on(import.meta.env.VITE_DETECTION),
   accuracy: on(import.meta.env.VITE_ACCURACY),
+  mcp: on(import.meta.env.VITE_MCP),
 };

@@ -26,7 +26,7 @@ const FAILED = {
 };
 
 /** What the reset left in place. An older API answers 204, without it. */
-type Access = { linked: Provider[]; apiTokens: number };
+type Access = { linked: Provider[]; apiTokens: number; readTokens?: number };
 
 type Result = { kind: "done"; still: string } | { kind: "link"; text: string } | { kind: "error"; text: string };
 
@@ -34,9 +34,13 @@ type Result = { kind: "done"; still: string } | { kind: "link"; text: string } |
 function stillWorks(access: Access | undefined): string {
   const names = (access?.linked ?? []).map((p) => PROVIDER_NAME[p]);
   const n = access?.apiTokens ?? 0;
+  const read = access?.readTokens ?? 0;
+  const reads = "can read your monitors, incidents and deploys.";
   return [
     names.length && `${names.join(" and ")} ${names.length > 1 ? "are" : "is"} still linked and can sign in to this account.`,
-    n && (n === 1 ? "1 API token still works; it can only record deploys." : `${n} API tokens still work; they can only record deploys.`),
+    n && (n === 1
+      ? `1 API token still works; it ${read ? reads : "can only record deploys."}`
+      : `${n} API tokens still work; ${read ? `${read} of them ${reads}` : "they can only record deploys."}`),
   ].filter(Boolean).join(" ");
 }
 

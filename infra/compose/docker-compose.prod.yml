@@ -134,6 +134,7 @@ services:
       KA_FAST_LANE_MONTHLY_CAP: ${KA_FAST_LANE_MONTHLY_CAP:-100000} # D60
       KA_STATUS_URL: ${KA_STATUS_URL:-}
       KA_PORT_CHECKS: ${KA_PORT_CHECKS:-} # D105
+      KA_MCP: ${KA_MCP:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: *otel_endpoint
     ports: ["127.0.0.1:3000:3000"]
     healthcheck:

@@ -89,6 +89,10 @@
   max-width: 34rem;
 }
 
+.scope {
+  max-width: 34rem;
+}
+
 .create input {
   flex: 1;
 }
