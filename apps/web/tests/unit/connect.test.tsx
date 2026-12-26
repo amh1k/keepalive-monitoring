@@ -58,7 +58,12 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const allow = () => screen.findByRole("button", { name: "Allow" });
+/** The button, once it can be pressed. */
+const allow = async () => {
+  const button = await screen.findByRole("button", { name: "Allow" });
+  await waitFor(() => expect(button).toBeEnabled());
+  return button;
+};
 
 describe("the question", () => {
   it("shows who asks, for which account, what for and where the answer goes", async () => {
@@ -96,6 +101,20 @@ describe("the question", () => {
     expect(answers).toEqual([[ID, { allow: true }]]);
     expect(replace.mock.calls).toEqual([[BACK]]);
     expect(keptRequest()).toBe("");
+  });
+
+  it("Allow can't be pressed in the first second, nor right after the window came to the front", async () => {
+    stub();
+    renderApp(PAGE);
+    const button = await screen.findByRole("button", { name: "Allow" });
+    expect(button).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
+    await allow();
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(button).toBeDisabled();
+    await userEvent.click(button);
+    expect(answers).toEqual([]);
+    await allow();
   });
 
   it("Deny tells a program on this computer at once, and another site only after a click", async () => {
@@ -190,6 +209,18 @@ describe("the request survives sign-in", () => {
     await userEvent.type(await screen.findByLabelText("Email"), "ada@example.com");
     // The query isn't in the address: it is too long for the sign-in with a provider.
     expect(router.state.location.search).toBe("?next=/app/connect");
+    await userEvent.type(screen.getByLabelText("Password"), "correct horse");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await allow();
+    expect(asked).toEqual([{ query: QUERY }]);
+  });
+
+  it("also after a sign-in with a provider that failed", async () => {
+    user = null;
+    stub();
+    keepRequest(`?${QUERY}`);
+    renderApp("/login?oauth_error=CANCELLED&provider=github");
+    await userEvent.type(await screen.findByLabelText("Email"), "ada@example.com");
     await userEvent.type(screen.getByLabelText("Password"), "correct horse");
     await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await allow();

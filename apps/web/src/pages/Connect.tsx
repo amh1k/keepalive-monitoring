@@ -31,6 +31,29 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/**
+ * False for a second after the page appears or its window comes to the front. Another site could ask for a double click
+ * and open this page under the pointer in between.
+ */
+function useSettled(): boolean {
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const wait = () => {
+      setSettled(false);
+      clearTimeout(timer);
+      timer = setTimeout(() => setSettled(true), 1000);
+    };
+    wait();
+    window.addEventListener("focus", wait);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", wait);
+    };
+  }, []);
+  return settled;
+}
+
 const BackLink = ({ host, url }: { host: string; url: string }) =>
   isWeb(url) ? (
     <p>
@@ -43,6 +66,7 @@ const BackLink = ({ host, url }: { host: string; url: string }) =>
 /** The question itself. The host is the first thing said, because the app chose its own name. */
 function Ask({ q, email }: { q: ConnectQuestion; email: string }) {
   const qc = useQueryClient();
+  const settled = useSettled();
   const [done, setDone] = useState<{ allow: boolean; url: string } | null>(null);
   const answer = useMutation<{ url: string }, ApiError, boolean>({
     mutationFn: (allow) => api<{ url: string }>(`/api/v2/connect/${q.id}`, { method: "POST", json: { allow }, timeoutMs: TIMEOUT_MS }),
@@ -102,7 +126,7 @@ function Ask({ q, email }: { q: ConnectQuestion; email: string }) {
       )}
       <p className={a.quiet}>What the app reads goes to the company that runs it. You can remove the app in Settings at any time.</p>
       <div className={c.actions}>
-        <button type="button" className={cx(s.btn, s.primary)} disabled={answer.isPending} onClick={() => answer.mutate(true)}>
+        <button type="button" className={cx(s.btn, s.primary)} disabled={!settled || answer.isPending} onClick={() => answer.mutate(true)}>
           Allow
         </button>
         <button type="button" className={cx(s.btn, s.line)} disabled={answer.isPending} onClick={() => answer.mutate(false)}>
