@@ -13,4 +13,5 @@ export const features = {
   accuracy: on(import.meta.env.VITE_ACCURACY),
   mcp: on(import.meta.env.VITE_MCP),
   mcpWrite: on(import.meta.env.VITE_MCP_WRITE),
+  mcpRegistration: on(import.meta.env.VITE_MCP_REGISTRATION),
 };

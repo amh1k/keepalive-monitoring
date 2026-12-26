@@ -6,9 +6,10 @@ import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import s from "./app.module.css";
-import { Command, useCopy } from "./Command";
+import { Command } from "./Command";
 import st from "./DeployTokens.module.css";
 import { LoadError, Loading } from "./LoadState";
+import { useCopy } from "./useCopy";
 import { utcWhen } from "./when";
 
 /** As the API has them. */
@@ -20,9 +21,9 @@ const COMMAND = `curl -fsS -X POST ${API_URL}/api/v2/deploys \\
   -H "Authorization: Bearer $KEEPALIVE_TOKEN" -H 'Content-Type: application/json' \\
   -d '{"service":"api","version":"1.4.2","commit":"a1b2c3d","url":"https://github.com/me/app/actions/runs/1"}'`;
 
-/** Not a variable, as above: with an empty one this would still run, and store no token. */
-const MCP_COMMAND = `claude mcp add --transport http keepalive ${API_URL}/mcp \\
-  --header "Authorization: Bearer YOUR_TOKEN"`;
+/** What every program needs, whatever its own command or file looks like. */
+const MCP_ACCESS = `${API_URL}/mcp
+Authorization: Bearer YOUR_TOKEN`;
 
 const PURPOSES: Record<TokenScope, string> = { "deploys:write": "Recording deploys", read: "Reading monitors with a script or an assistant" };
 const reads = (t: ApiToken) => t.scopes?.includes("read") ?? false;
@@ -209,7 +210,7 @@ export function DeployTokens() {
                   ref={input}
                   id="token-name"
                   className={s.input}
-                  placeholder={scope === "read" ? "Claude Code" : "GitHub Actions"}
+                  placeholder={scope === "read" ? "My assistant" : "GitHub Actions"}
                   maxLength={NAME_LENGTH}
                   autoComplete="off"
                   value={name}
@@ -244,11 +245,12 @@ export function DeployTokens() {
       )}
       {features.mcp && (
         <Command
-          intro="For an assistant that can't sign in through the browser, or a script: send a token made for reading with every request. This is the command for Claude Code; put the token in place of YOUR_TOKEN."
-          label="Command that adds Keepalive with a token"
-          code={MCP_COMMAND}
-          note={`Other programs need the address ${API_URL}/mcp and the same Authorization header.`}
-          copyLabel="Copy command with a token"
+          intro="For an assistant that can't sign in through the browser, or a script: use this address, and send a token made for reading as a header with every request. Put the token in place of YOUR_TOKEN."
+          label="Address and header for a token"
+          code={MCP_ACCESS}
+          note={`The transport is Streamable HTTP.${features.mcpWrite ? " A token can only read. To allow changes, connect through the browser." : ""}`}
+          copyLabel="Copy address and header"
+          what="address and header"
         />
       )}
     </section>
