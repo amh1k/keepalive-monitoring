@@ -98,7 +98,7 @@ Four layers:
 | Service | Language | Responsibility | Instances |
 |---|---|---|---|
 | `web` | TypeScript (React) | Dashboard, landing page, status pages | Static, on Cloudflare Pages |
-| `api` | TypeScript (Express) | Accounts and auth, monitor CRUD, SSE live updates, heartbeat ingest, chaos-target control | 1 container |
+| `api` | TypeScript (Express) | Accounts and auth, monitor CRUD, SSE live updates, heartbeat ingest, chaos-target control, the read-only MCP server for AI assistants (`KA_MCP=on`) | 1 container |
 | `scheduler` | Go | Decides when checks are due (in-memory map + min-heap), batches them per region, calls the probes, appends results to the results stream | 2 containers: leader + standby |
 | `evaluator` | Go | Reads results, stores them, assembles rounds, quorum verdicts, incidents, anomaly and regression detection, correlation, writes alerts to the outbox | 2 containers: leader + standby |
 | `probe` | Go | Runs HTTP/TCP/TLS checks with per-phase timings and SSRF protection | AWS Lambda in 3 regions |
@@ -253,6 +253,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 |---|---|
 | Internet → core VM | Cloudflare in front; VM firewall allows only 80/443 and SSH by key; TLS everywhere on the public path |
 | Browser → web app and API | A strict Content-Security-Policy on both, and HSTS per host (product spec, section 12) |
+| AI assistant → `/mcp` | An API token with the scope `read`, sent as a bearer token; no cookies; requests with a foreign `Origin` refused; limits per token and per address. It reaches only read functions, and answers leave out secrets (product spec, section 4.13) |
 | Services ↔ Postgres / Redis | Private Docker network on one host; no published ports; passwords set. TLS would be enabled if they ever move to other machines |
 | Scheduler → probes | HMAC-signed batches with timestamps (30 s replay window); Lambda concurrency capped so a leaked URL can't run up a bill |
 | Probes → monitored sites | SSRF protection enforced at connection time (private, loopback, link-local, metadata and reserved ranges blocked after DNS resolution); redirects not followed by default; per-host rate caps |
