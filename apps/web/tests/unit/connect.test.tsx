@@ -416,7 +416,7 @@ describe("Settings", () => {
     settings();
     const ex = await screen.findByRole("region", { name: "Connect an assistant" });
     expect(within(ex).queryByRole("button", { name: "Cursor" })).toBeNull();
-    expect(ex.textContent).not.toMatch(/gemini|cursor/i);
+    expect(ex.textContent).not.toMatch(/gemini|cursor|opencode/i);
     expect(within(ex).getByRole("button", { name: "VS Code" })).toBeInTheDocument();
   });
 
