@@ -16,7 +16,7 @@ type Result = { isError?: boolean; content: { text: string }[]; structuredConten
 describeDb("an app with write access", () => {
   let t: TestApp;
   beforeAll(async () => {
-    t = await makeApp({ KA_MCP: "on", KA_API_URL: API, KA_MCP_WRITE: "on", KA_MCP_REGISTRATION: "on", KA_MAX_MONITORS_TOTAL: "100000000" });
+    t = await makeApp({ KA_MCP: "on", KA_API_URL: API, KA_MCP_WRITE: "on", KA_MCP_REGISTRATION: "on", KA_PORT_CHECKS: "on", KA_MAX_MONITORS_TOTAL: "100000000" });
     t.deps.fetchDocument = async () => ({ text: JSON.stringify(CODE_DOCUMENT), cacheControl: undefined });
   });
   afterAll(async () => {
@@ -270,6 +270,11 @@ describeDb("an app with write access", () => {
       const s = await member();
       const r = await poisoned(s);
       const w = await writer(s);
+      // The control, before anything is changed: a new grace time clears the schedule's error.
+      const read = (await connect(s)).access_token;
+      const plain = await Promise.all([["get_monitor", { monitorId: r.id }], ["get_monitor", { monitorId: r.cron }], ["get_incident", { incidentId: r.incident }], ["list_deploys", {}], ["list_monitors", {}]]
+        .map(([n, a]) => ok(read, n as string, a as object)));
+      for (const p of plain) expect(JSON.stringify(p)).toContain(MARK);
       // What an app writes must not come back either: another assistant's text is somebody else's too.
       const mine = (await ok(w, "create_monitor", { type: "KEYWORD", name: MARK, target: `https://1.1.1.1/${MARK}`, keyword: evil, keywordMode: "CONTAINS" })).monitor.id;
       const args: Record<string, object[]> = {
@@ -286,11 +291,6 @@ describeDb("an app with write access", () => {
       for (const [name, each] of Object.entries(args)) for (const a of each) expect(JSON.stringify(await ok(w, name, a)), name).not.toContain(MARK);
       const found = (await ok(w, "list_monitors", { find: "ignore-all" })).monitors;
       expect(found.map((m: { id: string }) => m.id)).toContain(mine);
-
-      const read = (await connect(s)).access_token;
-      const plain = await Promise.all([["get_monitor", { monitorId: r.id }], ["get_monitor", { monitorId: r.cron }], ["get_incident", { incidentId: r.incident }], ["list_deploys", {}], ["list_monitors", {}]]
-        .map(([n, a]) => ok(read, n as string, a as object)));
-      for (const p of plain) expect(JSON.stringify(p)).toContain(MARK);
     });
 
     it("a search can't guess the key in an address", async () => {
