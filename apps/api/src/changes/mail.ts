@@ -9,7 +9,7 @@ import type { Tx } from "./work.js";
 const FIRST_AFTER_S = 60;
 
 /** Where the user sees and undoes the changes. */
-export const changesUrl = (webUrl: string): string => `${webUrl}/app/changes`;
+export const changesUrl = (webUrl: string): string => `${webUrl}/app/settings#app-changes`;
 
 /** Adds a change to the user's waiting mail, or starts one. Call it last in the change's transaction, with the user's row locked. */
 export async function mailChange(deps: Deps, tx: Tx, userId: string, change: MailedChange): Promise<void> {

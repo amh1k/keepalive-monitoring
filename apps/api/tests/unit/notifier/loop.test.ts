@@ -96,6 +96,27 @@ describe("account mail (no channel)", () => {
     expect(finished[0]![1]).toMatchObject({ kind: "delivered" });
   });
 
+  it("mails about apps' changes wait when the user had one, and one user's never go out together", async () => {
+    const mail = (i: number, userId: string): OutboxRow => ({
+      ...row(i, "x"), userId, channelId: null, payload: { v: 1, event: "TEST", kind: "app_changes", channelName: "account" },
+    });
+    const finished: Array<[string, Outcome]> = [];
+    const sentTo = new Set<string>();
+    const store = fakeStore([mail(1, "a"), mail(2, "a"), mail(3, "b")], finished);
+    (store as unknown as { appChangesWaitMs: (r: OutboxRow) => Promise<number> }).appChangesWaitMs = async (r) => (sentTo.has(r.userId) ? 3_600_000 : 0);
+    const email: Sender = { async send(r) {
+      await new Promise((ok) => setTimeout(ok, 20));
+      sentTo.add(r.userId);
+      return { kind: "delivered", latencyMs: 1 };
+    } };
+    const n = new Notifier({
+      store, senders: { DISCORD: email, SLACK: email, EMAIL: email, WEBHOOK: email }, resolve: () => { throw new Error("no resolve"); },
+      accountMail: () => ({ to: "me@example.io" }), metrics: { finished() {} }, log: silent,
+    });
+    await n.runOnce();
+    expect(Object.fromEntries(finished)).toMatchObject({ r1: { kind: "delivered" }, r2: { kind: "deferred", delayMs: 3_600_000 }, r3: { kind: "delivered" } });
+  });
+
   describe("a password reset", () => {
     const LINK = "http://x/reset-password/abc.def";
     async function run(send: Sender["send"]) {

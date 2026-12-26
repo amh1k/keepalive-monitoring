@@ -243,6 +243,59 @@ describe("email", () => {
     });
   });
 
+  describe("changes by connected apps", () => {
+    const change = (over: object = {}) => ({ at: "2026-12-26T14:05:00.000Z", app: "claude.ai", monitor: "Shop <API>", what: ["paused", "intervalS"], ...over });
+    const payload = (over: object = {}) => ({
+      v: 1, event: "TEST", kind: "app_changes", channelName: "account", link: "https://kalive.test/app/settings#app-changes", changes: [change()], ...over,
+    });
+
+    it("the text is ours, with the user's name of the monitor and the app's host", () => {
+      const m = renderEmail(payload({ changes: [change(), change({ app: null, monitor: null, what: ["target"] })], more: 13 }) as never, null);
+      expect(m.text).toContain("claude.ai: Shop <API>: paused, checked less often");
+      expect(m.text).toContain("an app with an unverified name: a monitor that an app named: address changed");
+      expect(m.text).toContain("and 13 more");
+      expect(m.text).toContain("https://kalive.test/app/settings#app-changes");
+      expect(m.html).toContain("Shop &lt;API&gt;");
+      expect(m.html).not.toContain("<API>");
+    });
+
+    async function setup(over: Record<string, string> = {}) {
+      const r = await receiver((_q, res) => res.writeHead(200, { "content-type": "application/json" }).end('{"id":"e"}'));
+      open.push(r);
+      const counts = new Map<string, number>();
+      const incr = async (k: string) => (counts.set(k, (counts.get(k) ?? 0) + 1), counts.get(k)!);
+      const now = Date.UTC(2031, 0, 2, 23, 0);
+      const s = createSenders(config({ KA_RESEND_API_KEY: "k", KA_RESEND_API_URL: r.url, ...over }), { incr, expire: async () => 1 }, { now: () => now });
+      const send = (p: object, i = 0) => s.EMAIL.send(row("TEST", p, `acct:changes:${i}`), channel("EMAIL", { to: "a@example.com" }), signal());
+      return { send, r };
+    }
+    const nextDay = { kind: "deferred", delayMs: 3_600_000 + 60_000 };
+
+    it("wait for the next UTC day when their share of 30 is used", async () => {
+      const { send, r } = await setup();
+      for (let i = 0; i < 30; i++) expect((await send(payload(), i)).kind).toBe("delivered");
+      expect(await send(payload(), 30)).toEqual(nextDay);
+      expect(r.seen).toHaveLength(30);
+      expect((await send({ v: 1, event: "TEST", kind: "password_changed", channelName: "account" })).kind).toBe("delivered");
+    });
+
+    it("wait too when the day's total is used, while other mail fails", async () => {
+      const { send } = await setup({ KA_EMAIL_DAILY_CAP: "1" });
+      expect((await send(payload())).kind).toBe("delivered");
+      expect(await send(payload(), 1)).toEqual(nextDay);
+      expect(await send({ v: 1, event: "TEST", kind: "password_changed", channelName: "account" })).toEqual({ kind: "failed", error: "EMAIL_DAILY_CAP" });
+    });
+
+    it("are not sent when incomplete or with a word that isn't ours", async () => {
+      const { send, r } = await setup();
+      for (const p of [payload({ changes: [] }), payload({ changes: undefined }), payload({ link: undefined }), payload({ changes: [change({ what: ["Click here"] })] }),
+        payload({ changes: Array.from({ length: 21 }, () => change()) })]) {
+        expect((await send(p)).kind).toBe("failed");
+      }
+      expect(r.seen).toHaveLength(0);
+    });
+  });
+
   it("renders a certificate warning", async () => {
     const m = renderEmailNotice(certNotice(), MONITOR_URL);
     expect(m.subject).toBe("Certificate expires in 14 days · Shop");

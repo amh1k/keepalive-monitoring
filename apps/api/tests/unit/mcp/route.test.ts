@@ -9,7 +9,7 @@ const LIST = { jsonrpc: "2.0", id: 1, method: "tools/list" };
 const NAMES = ["list_monitors", "get_monitor", "list_incidents", "get_incident", "list_deploys"];
 
 /** The app with a Redis that only counts, or none. `tokens` answers every query: the token lookup is the first. */
-function setup(opts: { mcp?: string; tokens?: unknown[]; redis?: boolean } = {}) {
+function setup(opts: { mcp?: string; write?: boolean; tokens?: unknown[]; redis?: boolean } = {}) {
   const counts = new Map<string, number>();
   const lookup = vi.fn(async (_sql: TemplateStringsArray, ..._values: unknown[]) => opts.tokens ?? [{ id: "t1", user_id: "u1" }]);
   const lines: unknown[] = [];
@@ -25,6 +25,7 @@ function setup(opts: { mcp?: string; tokens?: unknown[]; redis?: boolean } = {})
       NODE_ENV: "test", DATABASE_URL: "postgres://u:p@localhost/db", REDIS_URL: "redis://localhost:6379/0",
       KA_JWT_SECRET: "x".repeat(32), KA_ENC_KEYS: `1:${Buffer.alloc(32, 1).toString("base64")}`,
       KA_WEB_ORIGIN: ORIGIN, KA_LINK_SECRET: "l".repeat(32), KA_WEB_URL: ORIGIN, KA_MCP: opts.mcp ?? "on", KA_API_URL: "https://api.example.org",
+      ...(opts.write && { KA_MCP_WRITE: "on" }),
     }),
     prisma: { $queryRaw: lookup } as unknown as Deps["prisma"],
     redis: { call } as unknown as Deps["redis"],
@@ -185,5 +186,75 @@ describe("the MCP endpoint", () => {
     const res = await post().send({ ...LIST, method: "tools/call", params: { name: "list_monitors", arguments: {} } });
     expect([res.status, res.body.result]).toEqual([200, { isError: true, content: [{ type: "text", text: "Something went wrong" }] }]);
     expect(JSON.stringify(lines)).toContain("hunter2"); // the log has it
+  });
+
+  describe("tools that change something", () => {
+    const WRITE = ["create_monitor", "update_monitor", "pause_monitor", "resume_monitor", "acknowledge_incident"];
+    const APP = `Bearer kao_${"o".repeat(43)}`;
+    const ID = "0b9b8a51-6d0e-4e3c-9f0e-3f1d8f3f7c11";
+    const grant = (access: string, monitor_ids: string[] | null = null) =>
+      [{ id: "g1", user_id: "u1", access, monitor_ids, client_id: "https://app.example.com/client", client_name: "App" }];
+    const list = async (s: ReturnType<typeof setup>, auth: string) => (await s.post(auth).send(LIST)).body.result.tools as any[];
+    const call = async (s: ReturnType<typeof setup>, auth: string, name: string, args: object) =>
+      (await s.post(auth).send({ ...LIST, method: "tools/call", params: { name, arguments: args } })).body.result;
+    const VALID: Record<string, object> = {
+      create_monitor: { type: "HTTP", name: "Shop", target: "https://shop.example.com/" }, update_monitor: { monitorId: ID, name: "x" },
+      pause_monitor: { monitorId: ID }, resume_monitor: { monitorId: ID }, acknowledge_incident: { incidentId: ID },
+    };
+
+    it("exist only with the switch, for every kind of token", async () => {
+      for (const [auth, tokens] of [[`Bearer ${TOKEN}`, undefined], [APP, grant("read")], [APP, grant("write")]] as const) {
+        const got = async (write: boolean) => (await list(setup({ write, ...(tokens && { tokens: tokens as unknown[] }) }), auth)).map((t) => t.name);
+        expect(await got(false)).toEqual(NAMES);
+        expect(await got(true)).toEqual([...NAMES, ...WRITE]);
+      }
+    });
+
+    it("say what they do, and take nothing that an app may not set", async () => {
+      const tools = (await list(setup({ write: true, tokens: grant("write") }), APP)).slice(5);
+      const hints = Object.fromEntries(tools.map((t) => [t.name, Object.values({ r: t.annotations.readOnlyHint, d: t.annotations.destructiveHint, i: t.annotations.idempotentHint, o: t.annotations.openWorldHint })]));
+      expect(hints).toEqual({
+        create_monitor: [false, false, false, true], update_monitor: [false, true, true, true], pause_monitor: [false, true, true, false],
+        resume_monitor: [false, false, true, false], acknowledge_incident: [false, false, true, false],
+      });
+      for (const t of tools) {
+        expect([t.inputSchema.type, t.inputSchema.additionalProperties], t.name).toEqual(["object", false]);
+        const names = Object.keys(t.inputSchema.properties).join(" ");
+        expect(names, t.name).not.toMatch(/header|body|method|redirect|channel|polic|ping|token|tags|services|delete/i);
+        // Some assistants refuse a list without a type for its members.
+        expect(JSON.stringify(t.inputSchema), t.name).not.toContain("prefixItems");
+      }
+      expect(tools[0].inputSchema.properties.type.enum).toEqual(["HTTP", "KEYWORD", "TCP", "TLS"]);
+    });
+
+    it("without write access answer how to get it, as an ordinary error and before any other query", async () => {
+      for (const [auth, tokens, says] of [[`Bearer ${TOKEN}`, undefined, /token is read-only.*browser/], [APP, grant("read"), /connection is read-only.*Settings.*Read and write/]] as const) {
+        for (const name of WRITE) {
+          const s = setup({ write: true, ...(tokens && { tokens: tokens as unknown[] }) });
+          const r = await call(s, auth, name, VALID[name]!);
+          expect(r.isError, name).toBe(true);
+          expect(r.content[0].text, name).toMatch(says);
+          expect(s.lookup, name).toHaveBeenCalledTimes(1);
+        }
+      }
+    });
+
+    it("a chosen list can't create, and says so; another monitor isn't there", async () => {
+      const s = setup({ write: true, tokens: grant("write", ["7c1e7a52-0c0c-4b7e-8a3b-1d2f3a4b5c6d"]) });
+      expect((await call(s, APP, "create_monitor", VALID.create_monitor!)).content[0].text).toMatch(/monitors that the user chose/);
+      for (const name of ["update_monitor", "pause_monitor", "resume_monitor", "get_monitor"]) {
+        expect((await call(s, APP, name, VALID[name] ?? { monitorId: ID })).content[0].text).toBe("Monitor not found");
+      }
+    });
+
+    it("our own rules reach the assistant", async () => {
+      const s = setup({ write: true, tokens: grant("write") });
+      const says = async (args: object) => (await call(s, APP, "create_monitor", { ...VALID.create_monitor, ...args })).content[0].text as string;
+      expect(await says({ target: "https://shop.example.com/?key=1" })).toContain("query string");
+      expect(await says({ headers: { a: "b" } })).toContain("headers");
+      expect(await says({ type: "KEYWORD" })).toContain("KEYWORD monitors need keyword and keywordMode");
+      expect(await says({ type: "TCP", target: "db.example.com:5432", keyword: "x" })).toContain("Not available for TCP monitors: keyword");
+      expect(s.lookup).toHaveBeenCalledTimes(4); // the token, each time
+    });
   });
 });
