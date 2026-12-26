@@ -34,8 +34,8 @@ export function McpSection() {
           <h2 className={page.display}>Ask your coding{"\u00a0"}assistant what is down</h2>
           <p className={page.lede}>
             {features.mcpWrite
-              ? "Keepalive has an MCP server with five tools for reading monitors, incidents and deploys, and five for making changes. An assistant that supports MCP opens a page in your browser, where you choose what it can do and press Allow. Read only is selected at first."
-              : "Keepalive has an MCP server with five read-only tools for monitors, incidents and deploys. An assistant that supports MCP opens a page in your browser, and you press Allow. You can remove its access in Settings at any time."}
+              ? "Keepalive has an MCP server with five tools for reading monitors, incidents and deploys, and five for making changes. An assistant that supports MCP sign-in opens a page in your browser, where you choose what it can do and press Allow. Read only is selected at first."
+              : "Keepalive has an MCP server with five read-only tools for monitors, incidents and deploys. An assistant that supports MCP sign-in opens a page in your browser, and you press Allow. You can remove its access in Settings at any time."}
           </p>
         </div>
         <div className={`${page.secBody} ${s.place} ${features.mcpWrite ? s.withWrite : ""}`} ref={ref}>
