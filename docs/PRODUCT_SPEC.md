@@ -301,12 +301,12 @@ For recruiters and engineers. Live numbers, refreshed every few seconds:
 - **accuracy meter** (section 8.7): detection time and false-alert count, measured against ground truth,
 - links: public Grafana dashboard (read-only snapshot), the ADRs, the GitHub repo, the load and chaos test reports.
 
-### 4.13 Reading with an AI assistant (MCP)
-`POST https://api.<domain>/mcp` is a server for the Model Context Protocol. An assistant such as Claude Code uses it to answer "which of my monitors are down, and why?" It only reads. It is off (404) unless the API has `KA_MCP=on`. It then also needs `KA_API_URL`, the API's public origin. The web app shows the setup prompt, the connected apps, the page `/app/connect` and the token choice with `VITE_MCP=on`.
+### 4.13 AI assistants (MCP)
+`POST https://api.<domain>/mcp` is a server for the Model Context Protocol. An assistant such as Claude Code uses it to answer "which of my monitors are down, and why?" A connection reads, and changes monitors only when the member allowed that ("Write access" below). It is off (404) unless the API has `KA_MCP=on`. It then also needs `KA_API_URL`, the API's public origin. The web app shows the setup prompt, the connected apps, the page `/app/connect` and the token choice with `VITE_MCP=on`.
 
-- **Connecting:** Settings has a setup prompt to paste into Claude Code. It adds the server and starts the sign-in: the browser opens `/app/connect`, the member presses Allow, and the assistant is connected. `claude mcp login` needs a terminal and a running session doesn't load a new server, so the prompt runs it through `script` and ends with a restart. Any other assistant that signs in through the browser and has a Client ID Metadata Document can connect with the address alone. For others there are tokens: a member makes one for reading in Settings and the program sends it as `Authorization: Bearer <token>`.
+- **Connecting:** the landing page and Settings have one setup prompt for whichever assistant reads it, from one source (`components/assistants.ts`). It holds the exact commands of each known assistant: add the server, start the sign-in. The browser opens `/app/connect`, the member presses Allow, and the assistant is connected. Settings also shows the steps by hand, per assistant. `claude mcp login` needs a terminal and a running session doesn't load a new server, so for Claude Code the prompt runs it through `script` and ends with a restart. Any other assistant that signs in through the browser and has a Client ID Metadata Document can connect with the address alone. For others there are tokens: a member makes one for reading in Settings and the program sends it as `Authorization: Bearer <token>`.
 - **Protocol:** Streamable HTTP without sessions and without event streams: one message per POST, one JSON answer. It serves revision 2026-07-28 and the ones before it that start with `initialize`. GET and DELETE are 405. An `Origin` header other than the web app's is 403.
-- **Tools:** all are marked read-only, with a schema for input and output. Times are ISO 8601 in UTC.
+- **Tools:** the five below are marked read-only, with a schema for input and output. Times are ISO 8601 in UTC.
 
 | Tool | Returns |
 |---|---|
@@ -327,13 +327,13 @@ For recruiters and engineers. Live numbers, refreshed every few seconds:
 **Signing in through the browser** (OAuth 2.1 with PKCE, as in the MCP specification). The API is the authorization server, and the MCP server is the only thing it gives access to.
 
 1. `/mcp` without a token answers 401 with the address of `/.well-known/oauth-protected-resource/mcp`. That document names the API as the server to sign in at, and `/.well-known/oauth-authorization-server` lists its endpoints.
-2. The app opens `/app/connect?client_id=…` in the browser. `client_id` is the https address of the app's document (a Client ID Metadata Document), which holds its name and return addresses. There is no registration.
+2. The app opens `/app/connect?client_id=…` in the browser. `client_id` is the https address of the app's document (a Client ID Metadata Document), which holds its name and return addresses. An app without a document can register first, while `KA_MCP_REGISTRATION` is on (below).
 3. The page sends its query to `POST /api/v2/connect` (members only, 30 per 15 minutes). The API loads the document, checks the request and keeps it in Redis for 10 minutes under the member's id.
 4. The page shows the host of the document first, because the name is the app's own claim; the member's account; what can be read; and where the answer goes. It always asks, also for an app that was allowed before. Allow can be pressed a second after the page appears or comes to the front, so that a double click started on another site can't hit it.
-5. `POST /api/v2/connect/:id {allow}` answers it, once. After Allow the browser returns to the app with a code, and with `iss`, the API's address (RFC 9207).
+5. `POST /api/v2/connect/:id {allow, access?, monitors?}` answers it, once. Without `access` it is reading, without `monitors` all of them. While `KA_MCP_WRITE` is off, naming either is a 400. After Allow the browser returns to the app with a code, and with `iss`, the API's address (RFC 9207).
 6. The app trades the code at `POST /oauth/token` for an access token (1 hour) and a refresh token (30 days from its last use). `POST /oauth/revoke` ends the grant.
 
-- **Which assistants:** Claude Code 2.1.358 was tested through the whole way. On 26 December 2026 the published documents of claude.ai, ChatGPT, VS Code and Cursor were loaded and accepted too, but those apps weren't tried. An assistant that needs dynamic client registration, such as Gemini CLI, can't sign in and needs a token.
+- **Which assistants:** Claude Code 2.1.358 was tested through the whole way. On 26 December 2026 the published documents of claude.ai, ChatGPT, VS Code and Cursor were loaded and accepted too, but those apps weren't tried. An assistant that needs dynamic client registration, such as Gemini CLI, can sign in only while `KA_MCP_REGISTRATION` is on, and otherwise needs a token.
 - **The document:** https on the standard port, no IP address, public addresses only (checked when connecting), no redirects, JSON, at most 10 KB, 5 seconds. It must name its own address as `client_id` and allow apps without a secret. It is kept for 5 minutes to a day, as its `Cache-Control` says; a failure isn't kept.
 - **Return addresses:** exactly as listed in the document, `https` or this computer (`http` to `localhost`, `127.0.0.1` or `[::1]`, with any port). Custom schemes such as `cursor://` are refused.
 - **When something is wrong** with the app or its return address, the page explains it and offers no way back. For any other error it shows a link back to the app. It goes back by itself only after a press on Allow, or on Deny when the app runs on this computer.
@@ -341,8 +341,32 @@ For recruiters and engineers. Live numbers, refreshed every few seconds:
 - **A refresh token** is replaced at every use. The old one works for 30 more seconds, because windows of one app can renew together. Used later than that it ends the grant: somebody has a copy. Someone who uses a stolen token within those 30 seconds isn't noticed. At most 60 renewals per grant in 15 minutes.
 - **Tokens** are random and stored as SHA-256. Each kind has a prefix (`kac_` code, `kao_` access, `kar_` refresh, `ka_` made by hand) and opens one door: an access token does nothing at the deploy webhook or the web app's API.
 - **Ending it:** Settings lists the connected apps by host (at most 20) and removes them. A password reset ends all of them and every open code, and a session from before it can't connect a new one, also when Redis is down; tokens made by hand stay. Each of these counts from the next request.
-- **Guests** can't connect an app: the page asks them to create an account first. The page's query is kept in the tab (`sessionStorage`, 30 minutes) through sign-in and the choice about guest monitors.
+- **Guests** can't connect an app: the page asks them to create an account first. The page's query is kept in the tab (`sessionStorage`, 30 minutes) through sign-in, sign-up and the choice about guest monitors. A copy in `localStorage` lets the tab that a confirmation mail opens go on with it. Someone who confirms on another device goes on in the first browser with a button. The assistant itself may have stopped waiting (Codex CLI and Gemini CLI wait 5 minutes), which the page can't see: from 4 minutes on it says so.
 - **Logs** hold the path of these requests only: no query, code, token or `state`.
+
+**Write access** (`KA_MCP_WRITE=on`, and `VITE_MCP_WRITE=on` in the web app). Off by default. The Allow page then has two choices:
+
+- **Read only** (always selected at first, whatever the app asked for) or **Read and write**. Writing needs a confirmed email address, for the mails about changes.
+- **All monitors**, later ones too, or **only the chosen ones** (1 to 50). The list limits reading as well, also by id. A monitor outside it gets the answer of one that doesn't exist. Monitors made later don't join, and such a connection can't create any.
+
+What was allowed is stored with the grant and checked for every call. Renewing never widens it. More access means connecting again. Settings shows what each app may do and with which monitors, and Remove. A read-only connection sees the write tools too; calling one answers how the user gives write access.
+
+| Tool | Does |
+|---|---|
+| `create_monitor` | HTTP, KEYWORD, TCP or TLS. The answer says that no alert channel is attached |
+| `update_monitor` | Name, address, keyword, interval, timeout, regions, quorum, thresholds, status codes, latency limit, certificate warning; for a cron job name, schedule and grace time |
+| `pause_monitor`, `resume_monitor` | As on the website |
+| `acknowledge_incident` | As on the website. Can't be undone |
+
+- **Not available:** deleting monitors, creating cron job monitors, tags and linked services, request method, headers and bodies, redirects, alert channels and their rules, status pages, public updates, passwords, tokens, ping URLs.
+- **Rules on top of the website's:** an address without query string, fragment or user name, at most 300 characters; names of at most 60 ordinary characters; cron expressions without other words. The address and the keyword of a monitor that sends headers or a body, or whose address has a query string, can only be changed on the website: otherwise an app could send them to a server of its choice.
+- **What it reads** is reduced (`mcp/plain.ts`): numbers, times, ids, our own codes, and text that the member typed on the website. Nothing that a monitored site, a CI job or an app wrote: no error details, diagnosis, deploy versions, links, or public updates. A name, address or keyword that an app wrote last is null and marked; `find` in `list_monitors` looks for it. This makes it harder to steer an assistant through Keepalive. It doesn't solve prompt injection: the assistant reads other things too, and may be steered by those.
+- **Limits:** 20 changes an hour per connection and 40 per member, failed tries included, counted in the database.
+- **Changes by apps:** every change is stored in its own transaction for 90 days. Settings lists them with old and new values and **Undo** (`GET /api/v2/app-changes`, `POST /api/v2/app-changes/:id/undo`, for the website's session only). Undo refuses (409 `CHANGED_SINCE`) when any of the settings was changed since, by anyone, also to the same value. A created monitor is undone by pausing it.
+- **Mail:** a change that can hide an outage (paused, another address or keyword, more status codes, fewer regions, longer interval and so on) is mailed: collected for a minute, at most one mail an hour and four in 24 hours. A mail lists 20 changes and says how many more there were. It holds no text that an app wrote. The dashboard shows a notice until the list was opened, whatever happens to the mail.
+- **Ending it** also stops writing: Remove and a password reset wait for a change that is running, and none starts after them.
+
+**Registration** (`KA_MCP_REGISTRATION=on`, `VITE_MCP_REGISTRATION=on`), for assistants without a document (RFC 7591): `POST /oauth/register`, 60 an hour per address. Nothing is stored: the `client_id` holds the name and the 1 to 5 return addresses, signed with a key made from `KA_LINK_SECRET`. The same rules hold for return addresses. Anyone can register under any name, so the Allow page says that the app didn't prove who it is and puts the return address first. The sign-in address is then `/oauth/authorize` on the API, which redirects to `/app/connect` with the query unchanged, because Gemini CLI wants it on the issuer's host.
 
 ---
 
@@ -631,7 +655,7 @@ Evaluator state (`monitor_state`: verdict, counters, EWMA and CUSUM values) is s
   - **Sessions (D28).** The REST client and the live client share one single-flight `POST /auth/refresh`. `REFRESH_RACE` counts as success (another tab rotated the token and the browser already holds the new cookies); `TOKEN_INVALID`, `TOKEN_REUSED` or any other 401 means signed out, and the app goes to the sign-in page. Network errors and 5xx say nothing about the session.
   - **Closed streams (D28).** An `EventSource` error with `readyState` `CONNECTING` is the browser reconnecting by itself (after `retry: 3000`): the client waits for the next `ready`. An error with `readyState` `CLOSED` (the browser never retries a non-200 response, such as a 401 once the 15-minute access token expires) triggers the shared refresh, then a reopen after 1, 2, 5, 10, then 30 s; a `ready` resets the backoff. Without this, a page left open for 15 minutes would silently stop updating.
 - **Heartbeat ingest:** `GET|POST /hb/:token[/start|/fail]` → one indexed write (`UPDATE heartbeats SET last_ping_at = date_trunc('milliseconds', now()), last_ping_ok = ..., last_run_ms = ...`; an unconfirmed failure moves to `failed_ping_at`), then `PUBLISH ka:events:heartbeat` as a nudge. The API **doesn't** write to `ka:results`: the scheduler publishes recorded pings from Postgres (section 6.5.1). A Redis failure therefore can't lose a ping, and with a single producer the stream budget and the producer watermark cover everything in the stream.
-- **MCP:** `/mcp` (section 4.13) uses the official TypeScript SDK (`@modelcontextprotocol/server`). Each request gets its own server object, made for the token's user. The tools call the same service functions as the REST routes, so account scoping stays in one place, and `mcp/views.ts` picks every field by name. `connect/` holds the sign-in for it: `metadata.ts` (the public documents), `clients.ts` (who the app is), `requests.ts` (the question and its answer), `tokens.ts` (codes, grants, tokens).
+- **MCP:** `/mcp` (section 4.13) uses the official TypeScript SDK (`@modelcontextprotocol/server`). Each request gets its own server object, made for the token's user. The tools call the same service functions as the REST routes, so account scoping stays in one place, and `mcp/views.ts` picks every field by name. `connect/` holds the sign-in for it: `metadata.ts` (the public documents), `clients.ts` (who the app is), `requests.ts` (the question and its answer), `tokens.ts` (codes, grants, tokens), `registration.ts` (apps without a document). `changes/` holds the list, the marks, the limit, the mail and Undo; a change passes it into the service function's transaction.
 - **Config events:** after every monitor create, update, pause or delete, `PUBLISH ka:events:monitor` with a `MonitorEvent {monitorId, op, traceparent}` (sections 6.5.1 and 6.6). The `traceparent` is a new span in the request's trace.
 - **Target denylist:** creating or updating a monitor whose host is on `KA_TARGET_DENYLIST` returns 400 `TARGET_DENIED` (section 11).
 - **Fixes carried over from the current code:** `trust proxy`, consistent error shapes, no raw error messages to clients, no user enumeration on login, refresh tokens stored hashed, startup checks for required env vars.
@@ -867,9 +891,11 @@ PostgreSQL 16 + TimescaleDB. Prisma stays for the API's configuration tables; th
 users(id, email, email_verified_at?, password_hash?, is_guest, guest_expires_at?, created_at)
 user_identities(provider, provider_subject, user_id, email?, created_at)  -- Google / GitHub logins; PK (provider, provider_subject)
 refresh_tokens(id, user_id, token_hash, expires_at, revoked_at?)      -- replaces users.refreshToken; multi-device
-oauth_grants(id, user_id, client_id, client_name, scopes[], created_at, last_used_at?, expires_at, revoked_at?)  -- connected apps
-oauth_codes(code_hash, user_id, client_id, client_name, redirect_uri, code_challenge, scopes[], expires_at, used_at?, grant_id?)
+oauth_grants(id, user_id, client_id, client_name, app_host?, scopes[], access, monitor_ids[]?, created_at, last_used_at?, expires_at, revoked_at?)  -- connected apps
+oauth_codes(code_hash, user_id, client_id, client_name, app_host?, redirect_uri, code_challenge, scopes[], access, monitor_ids[]?, expires_at, used_at?, grant_id?)
 oauth_tokens(token_hash, grant_id, kind, expires_at, used_at?)
+monitor_changes(id, user_id, monitor_id, grant_id, app_name, app_host?, kind, incident_id?, changes, sealed?, risky, at, undone_at?)  -- by apps
+app_writes(id, user_id, grant_id, at)                                 -- for the limit
 monitors(id, user_id, type, name, target, method, headers_enc?, body?, expect_status, keyword?,
          keyword_mode?, timeout_ms, interval_s, regions[], quorum?, failure_threshold,
          recovery_threshold, may_sleep, paused, tags[], created_at, updated_at)

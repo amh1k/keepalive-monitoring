@@ -98,7 +98,7 @@ Four layers:
 | Service | Language | Responsibility | Instances |
 |---|---|---|---|
 | `web` | TypeScript (React) | Dashboard, landing page, status pages | Static, on Cloudflare Pages |
-| `api` | TypeScript (Express) | Accounts and auth, monitor CRUD, SSE live updates, heartbeat ingest, chaos-target control, the read-only MCP server for AI assistants and the sign-in for it (`KA_MCP=on`) | 1 container |
+| `api` | TypeScript (Express) | Accounts and auth, monitor CRUD, SSE live updates, heartbeat ingest, chaos-target control, the MCP server for AI assistants, read-only unless `KA_MCP_WRITE=on`, and the sign-in for it (`KA_MCP=on`) | 1 container |
 | `scheduler` | Go | Decides when checks are due (in-memory map + min-heap), batches them per region, calls the probes, appends results to the results stream | 2 containers: leader + standby |
 | `evaluator` | Go | Reads results, stores them, assembles rounds, quorum verdicts, incidents, anomaly and regression detection, correlation, writes alerts to the outbox | 2 containers: leader + standby |
 | `probe` | Go | Runs HTTP/TCP/TLS checks with per-phase timings and SSRF protection | AWS Lambda in 3 regions |
