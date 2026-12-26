@@ -75,6 +75,9 @@ describe("the MCP endpoint", () => {
       expect([t.inputSchema.type, t.inputSchema.additionalProperties], t.name).toEqual(["object", false]);
       expect(t.outputSchema.type, t.name).toBe("object");
     }
+    const [list, one] = tools;
+    expect(list.outputSchema.properties.monitors.items.properties.lastCheckAt.description).toMatch(/null.*2 days/);
+    expect(one.outputSchema.properties.recentRounds.items.properties.regions.description).toMatch(/null.*2 days/);
   });
 
   it("GET, DELETE and the rest are 405, before any token is read", async () => {
@@ -112,14 +115,19 @@ describe("the MCP endpoint", () => {
     expect(cookie.status).toBe(401);
   });
 
-  it("300 requests per token, 60 unknown ones per address; without Redis all pass", async () => {
-    const { post, counts } = setup();
+  it("300 requests per user, however many tokens; 60 unknown ones per address; without Redis all pass", async () => {
+    const { post, counts, lookup } = setup();
     expect((await post().send(LIST)).status).toBe(200);
     const [key] = [...counts.keys()];
-    expect(key).toMatch(/^ka:rl:mcp:[0-9a-f]{64}$/);
-    counts.set(key!, 300);
-    const over = await post().send(LIST);
+    expect(key).toBe("ka:rl:mcp:u1");
+    counts.set(key!, 299);
+    lookup.mockResolvedValue([{ id: "t2", user_id: "u1" }]);
+    const other = `Bearer ka_${"b".repeat(43)}`;
+    expect((await post(other).send(LIST)).status).toBe(200);
+    const over = await post(other).send(LIST);
     expect([over.status, over.body.error.code]).toEqual([429, "RATE_LIMITED"]);
+    lookup.mockResolvedValue([{ id: "t3", user_id: "u2" }]);
+    expect((await post(other).send(LIST)).status).toBe(200);
 
     const unknown = setup({ tokens: [] });
     expect((await unknown.post().send(LIST)).status).toBe(401);

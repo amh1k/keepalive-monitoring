@@ -39,8 +39,8 @@ async function answer(deps: Deps, req: Req): Promise<Response> {
   }
 }
 
-/** Every method of /mcp. The body is parsed only for a token that may read and is under its limit. */
-export function mcpEndpoint(deps: Deps, limit: { token: RequestHandler; unknown: RequestHandler }): RequestHandler[] {
+/** Every method of /mcp. The body is parsed only for a token that may read, and under its user's limit. */
+export function mcpEndpoint(deps: Deps, limit: { user: RequestHandler; unknown: RequestHandler }): RequestHandler[] {
   return [
     noStore,
     (req, res, next) => {
@@ -57,7 +57,7 @@ export function mcpEndpoint(deps: Deps, limit: { token: RequestHandler; unknown:
       next();
     },
     requireToken(deps, "read", limit.unknown),
-    limit.token,
+    limit.user,
     express.json({ limit: "64kb" }),
     async (req, res) => {
       const body = req.body as { id?: unknown; method?: unknown } | undefined;

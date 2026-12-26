@@ -168,7 +168,8 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
   // AI assistants, with a token of their own: no Origin, no cookies, and no CORS.
   if (config.mcp) {
     app.all("/mcp", mcpEndpoint(deps, {
-      token: limiter(deps, "mcp", 15 * MIN, 300, tokenLimitKey),
+      // By user: more tokens don't give more requests.
+      user: limiter(deps, "mcp", 15 * MIN, 300, (req) => req.tokenUser!.id),
       unknown: limiter(deps, "mcp-unknown", 15 * MIN, 60),
     }));
   }
