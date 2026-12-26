@@ -74,18 +74,115 @@ function valuesOf(address: string): string[] {
   return [...found].sort((a, b) => b.length - a.length);
 }
 
-const NAMED: Record<string, string> = { "&": "amp", "<": "lt", ">": "gt", '"': "quot", "'": "apos" };
-const escapeRegExp = (s: string): string => s.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
+const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+const PERCENT = /%(?:25)*([0-9a-f]{2})/iy;
+const ENTITY = /&(?:#0*([0-9]{1,7})|#x0*([0-9a-f]{1,6})|(amp|lt|gt|quot|apos));/iy;
+const JSON_ESCAPE = /\\u([0-9a-f]{4})/iy;
 
-/** A pattern for one character: itself, percent-encoded once or more, as an HTML entity, or escaped in a JSON or Go string. */
-function anyForm(c: string): string {
-  if (c === " " || c === "+") return "(?: |\\+|%(?:25)*2[0b])";
-  const percent = [...Buffer.from(c)].map((b) => `%(?:25)*${b.toString(16).padStart(2, "0")}`).join("");
-  if (/^[a-z0-9]$/i.test(c)) return `(?:${c}|${percent})`;
-  const code = c.codePointAt(0)!;
-  const units = Array.from({ length: c.length }, (_, i) => `\\\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join("");
-  const named = NAMED[c] === undefined ? "" : `|&${NAMED[c]};`;
-  return `(?:\\\\?${escapeRegExp(c)}|${percent}|&#0*${code};|&#x0*${code.toString(16)};${named}|${units})`;
+/** A text with, for each of its characters, where it was written in the original. */
+type Mapped = { s: string; from: number[]; to: number[] };
+
+function matchAt(re: RegExp, s: string, at: number): RegExpExecArray | null {
+  re.lastIndex = at;
+  return re.exec(s);
+}
+
+/** The character that is percent-encoded at a place, one to four bytes, and where it ends. */
+function percentAt(s: string, at: number): [string, number] | null {
+  const bytes: number[] = [];
+  let end = at;
+  let size = 1;
+  while (bytes.length < size) {
+    const m = matchAt(PERCENT, s, end);
+    if (m === null) break;
+    bytes.push(parseInt(m[1]!, 16));
+    end = PERCENT.lastIndex;
+    const first = bytes[0]!;
+    if (bytes.length === 1) {
+      size = first >= 0xf0 ? 4 : first >= 0xe0 ? 3 : first >= 0xc0 ? 2 : 1;
+      // Not a character by itself: a private one for each byte, so that it is still found.
+      if (first >= 0x80 && size === 1) return [String.fromCharCode(0xe000 + first), end];
+    }
+  }
+  if (bytes.length === 0) return null;
+  const c = Buffer.from(bytes).toString("utf8");
+  if (bytes.length === size && !c.includes("\ufffd")) return [c, end];
+  matchAt(PERCENT, s, at);
+  return [String.fromCharCode(0xe000 + bytes[0]!), PERCENT.lastIndex];
+}
+
+/** What is written at a place, in any of the forms: the character and where it ends. */
+function formAt(s: string, at: number): [string, number] {
+  const c = s[at]!;
+  if (c === "+") return [" ", at + 1];
+  if (c === "%") return percentAt(s, at) ?? [c, at + 1];
+  if (c === "\\") {
+    const m = matchAt(JSON_ESCAPE, s, at);
+    // Another backslash is an escaping one, or escaped itself: it doesn't count.
+    return m === null ? ["", at + 1] : [String.fromCharCode(parseInt(m[1]!, 16)), JSON_ESCAPE.lastIndex];
+  }
+  if (c === "&") {
+    const m = matchAt(ENTITY, s, at);
+    if (m !== null) {
+      const code = m[1] !== undefined ? Number(m[1]) : m[2] !== undefined ? parseInt(m[2], 16) : null;
+      if (code === null) return [NAMED[m[3]!.toLowerCase()]!, ENTITY.lastIndex];
+      if (code <= 0x10ffff) return [String.fromCodePoint(code), ENTITY.lastIndex];
+    }
+  }
+  const low = c.toLowerCase();
+  return [low.length === 1 ? low : c, at + 1];
+}
+
+/**
+ * One plain form for all the ways to write the same thing: percent-encoded once or more, as HTML entities, escaped in a
+ * JSON or Go string, in upper or lower case. Then a value is found by comparing, in a time that has a limit. A pattern
+ * with all the forms has several ways to match the same text, and an address made for it keeps the process busy for minutes.
+ */
+function plain(original: string): Mapped {
+  const places = Array.from({ length: original.length }, (_, i) => i);
+  let now: Mapped = { s: original, from: places, to: places.map((i) => i + 1) };
+  for (;;) {
+    const next: Mapped = { s: "", from: [], to: [] };
+    let start: number | null = null;
+    for (let at = 0; at < now.s.length;) {
+      const [c, end] = formAt(now.s, at);
+      start ??= now.from[at]!;
+      for (let i = 0; i < c.length; i++) {
+        next.from.push(start);
+        next.to.push(now.to[end - 1]!);
+      }
+      if (c !== "") start = null;
+      next.s += c;
+      at = end;
+    }
+    if (next.s === now.s) return next;
+    now = next;
+  }
+}
+
+/** The text without the values, in whatever form they are written. */
+function without(s: string, values: string[]): string {
+  const forms = plain(s);
+  const low = s.toLowerCase();
+  const gone = new Uint8Array(s.length);
+  for (const value of values) {
+    // As it is too: next to other characters it can look like a part of something else.
+    const raw = value.toLowerCase();
+    if (low.length === s.length) {
+      for (let at = low.indexOf(raw); at >= 0; at = low.indexOf(raw, at + 1)) gone.fill(1, at, at + raw.length);
+    }
+    const form = plain(value).s;
+    if (form.length < SHORTEST - 1) continue;
+    for (let at = forms.s.indexOf(form); at >= 0; at = forms.s.indexOf(form, at + 1)) {
+      gone.fill(1, forms.from[at]!, forms.to[at + form.length - 1]!);
+    }
+  }
+  let kept = "";
+  for (let i = 0; i < s.length; i++) {
+    if (gone[i] === 0) kept += s[i];
+    else if (i === 0 || gone[i - 1] === 0) kept += GONE;
+  }
+  return kept;
 }
 
 /** The end of a text that was cut in the middle of a value. */
@@ -110,7 +207,6 @@ export function errorText(s: string | null, target: string | null, max: number):
   const values = valuesOf(target ?? "");
   if (values.length === 0) return text(s, max);
   // No form is shorter than the value, so a longer one can only be there in part.
-  const whole = values.filter((v) => v.length <= s.length).map((v) => Array.from(v, anyForm).join(""));
-  const rest = whole.length === 0 ? s : s.replace(new RegExp(whole.join("|"), "gi"), GONE);
+  const rest = without(s, values.filter((v) => v.length <= s.length));
   return text(withoutPart(rest, values), max);
 }

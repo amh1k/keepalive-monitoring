@@ -82,6 +82,20 @@ describe("text that comes from outside", () => {
     expect(performance.now() - from).toBeLessThan(500);
   });
 
+  it("an address made of characters with several forms can't keep the process busy", () => {
+    const units = ["\\", "\\\\", '\\"', "\\&", "\\u005c", "%", "%25", "%2525", "%5C", "%5C%22", "25", "+", "&amp;", "%26amp;", "%26%2338;"];
+    for (const inTarget of units) {
+      for (const inError of units) {
+        const from = performance.now();
+        errorText(`${inError.repeat(512).slice(0, 511)}Z`, `https://a.test/x?k=${inTarget.repeat(200).slice(0, 200)}Y`, 300);
+        expect(performance.now() - from, `${inTarget} in ${inError}`).toBeLessThan(500);
+      }
+    }
+    for (const s of ["\\\\b\\S3CRET", "\\\\\\\\b\\\\S3CRET", "%5C%5cb%5CS3CRET", "\\u005c\\u005cb\\u005cS3CRET"]) {
+      expect(errorText(`at ${s}.`, "https://a.test/x?k=\\\\b\\S3CRET", 300), s).toBe("at ….");
+    }
+  });
+
   it("what people can't see is removed, and emoji stay readable", () => {
     expect(text("Sh\u00adop\u034f \u115f\u3164\u2800\ufe0fx\u{E0100}", 100)).toBe("Shop x");
     expect(text("❤️ Shop 1️⃣ 👨‍👩‍👧 🇩🇪 👍🏽", 100)).toBe("❤ Shop 1⃣ 👨👩👧 🇩🇪 👍🏽");
