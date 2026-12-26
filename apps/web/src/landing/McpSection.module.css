@@ -5,7 +5,7 @@
 }
 
 .place.withWrite {
-  --now: 1230px;
+  --now: 1289px;
 }
 
 @media (max-width: 1060px) {
@@ -14,7 +14,7 @@
   }
 
   .place.withWrite {
-    --now: 1680px;
+    --now: 1734px;
   }
 }
 
@@ -24,7 +24,7 @@
   }
 
   .place.withWrite {
-    --now: 1871px;
+    --now: 1929px;
   }
 }
 
@@ -34,6 +34,6 @@
   }
 
   .place.withWrite {
-    --now: 2014px;
+    --now: 2069px;
   }
 }

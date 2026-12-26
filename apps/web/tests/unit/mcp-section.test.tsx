@@ -134,6 +134,9 @@ describe("on the landing page", () => {
       expect(within(section()).getByText(t)).toBeInTheDocument();
     }
     expect(section()).not.toHaveTextContent("read-only tools");
+    // Such a connection gets no summary and no deploy version. The example shows both, so it says which one it is.
+    expect(section()).toHaveTextContent("Example on a read-only connection");
+    expect(section()).toHaveTextContent("With write access, answers leave out text written by the monitored site or a deploy.");
   });
 
   it("sends a member to Settings", async () => {

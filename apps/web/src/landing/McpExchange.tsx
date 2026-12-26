@@ -172,6 +172,7 @@ function WriteTools() {
       <p className={s.note} data-access>
         {write ? "Allowed: at most 20 changes an hour per connection." : "Not allowed while Read only is chosen."}
       </p>
+      <p className={s.note}>With write access, answers leave out text written by the monitored site or a deploy.</p>
     </div>
   );
 }
@@ -276,16 +277,18 @@ export function McpExchange() {
   useExhibitMotion(ref, create);
 
   const { example } = SHOWN[frame.i]!;
+  // The API answers a connection with write access without the texts of others, so without this summary and version.
+  const title = features.mcpWrite ? "Example on a read-only connection: one outage" : "Example: three questions about one outage";
   const calling = frame.called > 0;
   const summary = useMemo(
-    () => `Example. Question: ${example.question} Call: ${callOf(example)}. Answer: ${example.phrases.map((p) => p.text).join(" ")}`,
+    () => `Example${features.mcpWrite ? " on a read-only connection" : ""}. Question: ${example.question} Call: ${callOf(example)}. Answer: ${example.phrases.map((p) => p.text).join(" ")}`,
     [example],
   );
   return (
     <>
       <div className={ex.ex}>
         <div className={cx(ex.head, s.head)}>
-          <span className={ex.title}>Example: three questions about one outage</span>
+          <span className={ex.title}>{title}</span>
           <div className={s.tabs} role="group" aria-label="Question">
             {EXAMPLES.map((e, i) => (
               <button key={e.tool} type="button" aria-pressed={i === frame.i} onClick={() => pick.current(i)}>
@@ -332,7 +335,7 @@ export function McpExchange() {
         <div className={s.facts}>
           {features.mcpWrite && (
             <p data-write>
-              On the Allow page you also choose between all monitors and some of them. Every change is listed in Settings and can be undone there,
+              On the Allow page you also choose between all monitors and some of them. Creating a monitor needs all. Every change is listed in Settings and can be undone there,
               except an acknowledgement. No tool can delete a monitor or touch alert channels, passwords or tokens.
             </p>
           )}
