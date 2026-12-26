@@ -15,7 +15,7 @@ import { verifyAccessToken } from "./auth/service.js";
 import { channelsRouter } from "./channels/routes.js";
 import type { Config } from "./config.js";
 import { deploysRouter, deployWebhook, tokensRouter } from "./deploys/routes.js";
-import { deployLimitKey } from "./deploys/tokens.js";
+import { tokenLimitKey } from "./deploys/tokens.js";
 import type { PrismaClient } from "./lib/db.js";
 import { errorHandler, HttpError, notFoundHandler } from "./lib/errors.js";
 import type { Logger } from "./lib/log.js";
@@ -26,6 +26,7 @@ import { demoRouter } from "./demo/routes.js";
 import { incidentsRouter } from "./incidents/routes.js";
 import { LiveHub } from "./live/hub.js";
 import { liveRouter } from "./live/routes.js";
+import { mcpEndpoint } from "./mcp/routes.js";
 import { monitorsRouter } from "./monitors/routes.js";
 import { pingLimitKey, pingRouter } from "./ping/routes.js";
 import { regionsRouter } from "./regions/routes.js";
@@ -160,9 +161,17 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
 
   // CI sends no Origin: before the check, and with its own body parser. Other methods go on to the web app's routes.
   app.post("/api/v2/deploys", deployWebhook(deps, {
-    token: limiter(deps, "deploy", 60 * MIN, 60, deployLimitKey),
+    token: limiter(deps, "deploy", 60 * MIN, 60, tokenLimitKey),
     unknown: limiter(deps, "deploy-unknown", 15 * MIN, 60),
   }));
+
+  // AI assistants, with a token of their own: no Origin, no cookies, and no CORS.
+  if (config.mcp) {
+    app.all("/mcp", mcpEndpoint(deps, {
+      token: limiter(deps, "mcp", 15 * MIN, 300, tokenLimitKey),
+      unknown: limiter(deps, "mcp-unknown", 15 * MIN, 60),
+    }));
+  }
 
   app.use("/api", cors({ origin: config.webOrigins, credentials: true }));
   app.use("/api", (req, _res, next) => {

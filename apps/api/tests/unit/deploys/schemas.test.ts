@@ -35,8 +35,16 @@ describe("deploySchema", () => {
   });
 });
 
+it("a token is for deploys unless it is made for reading", () => {
+  expect(createTokenSchema.parse({ name: "CI" }).scope).toBe("deploys:write");
+  expect(createTokenSchema.parse({ name: "CI", scope: "read" }).scope).toBe("read");
+  for (const scope of ["", "write", "deploys:write,read", ["read"], null]) {
+    expect(createTokenSchema.safeParse({ name: "CI", scope }).success, JSON.stringify(scope)).toBe(false);
+  }
+});
+
 it("token names are one line of 1 to 100 characters", () => {
-  expect(createTokenSchema.parse({ name: "  GitHub Actions " })).toEqual({ name: "GitHub Actions" });
+  expect(createTokenSchema.parse({ name: "  GitHub Actions " }).name).toBe("GitHub Actions");
   for (const name of ["", " ", "a".repeat(101), "a\u0000b", "a\nb", 1, null, undefined]) {
     expect(createTokenSchema.safeParse({ name }).success, JSON.stringify(name)).toBe(false);
   }
