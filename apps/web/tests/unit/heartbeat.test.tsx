@@ -116,7 +116,7 @@ describe("creating a cron job", () => {
     expect(within(box).getByTestId("ping-command")).toHaveTextContent(
       `0 3 * * * /opt/backup.sh && curl -fsS -m 10 --retry 5 -o /dev/null ${PING_URL}`,
     );
-    expect(box).toHaveFocus();
+    await waitFor(() => expect(box).toHaveFocus());
 
     // Nowhere but on the page.
     const kept = [
