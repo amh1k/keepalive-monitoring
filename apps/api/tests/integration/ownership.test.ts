@@ -15,13 +15,13 @@ import { discover, type FoundRoute, hasParam } from "./routes.js";
 import { describeDb } from "./setup.js";
 
 /** Switches on the routes for connected apps. */
-const MCP = { KA_MCP: "on", KA_API_URL: "http://api.test" };
+const MCP = { KA_MCP: "on", KA_API_URL: "http://api.test", KA_MCP_WRITE: "on", KA_MCP_REGISTRATION: "on" };
 const DISCORD = "https://discord.com/api/webhooks/123456789012/";
 
 /** The ids of one full set of rows, all of one user. */
 type Rows = {
   marker: string; newSlug: string; service: string;
-  monitor: string; heartbeat: string; incident: string; channel: string; alert: string; page: string; token: string; app: string;
+  monitor: string; heartbeat: string; incident: string; channel: string; alert: string; page: string; token: string; app: string; change: string;
 };
 
 type Case = {
@@ -90,6 +90,7 @@ const ROUTES: Record<string, Case[] | string> = {
 
   "DELETE /api/v2/tokens/:id": [{ id: (r) => r.token }],
   "DELETE /api/v2/connections/:id": [{ id: (r) => r.app }],
+  "POST /api/v2/app-changes/:id/undo": [{ id: (r) => r.change }],
   "POST /api/v2/connect/:id": "a request waits in Redis under its user's id (tested in connect.test.ts)",
 
   "GET /api/v2/ack/:token": SECRET,
@@ -183,6 +184,7 @@ const TABLES: Record<string, string> = {
   users: "id = ANY($1::uuid[])",
   user_identities: own, refresh_tokens: own, api_tokens: own,
   oauth_grants: own, oauth_codes: own, oauth_tokens: `grant_id IN (SELECT id FROM oauth_grants WHERE ${own})`,
+  monitor_changes: own, app_writes: own,
   monitors: own, heartbeats: ofMonitor, monitor_state: ofMonitor, rounds: ofMonitor, check_results: ofMonitor,
   accuracy_measurements: ofMonitor, regressions: own,
   deploys: own, monitor_deploy_links: ofMonitor,
@@ -290,7 +292,18 @@ describeDb("rows of another user", () => {
       [userId, `https://app.example.com/${marker}`, `${marker}-app`]);
     await db.query("INSERT INTO oauth_tokens (token_hash, grant_id, kind, expires_at) VALUES ($1, $2, 'refresh', now() + interval '1 day')",
       [randomBytes(32), app]);
-    return { marker, newSlug: `${marker}-new`, service, monitor, heartbeat, incident, channel, alert, page, token, app };
+    // An app paused this one.
+    const change = randomUUID();
+    const paused = await insert(
+      `INSERT INTO monitors (user_id, type, name, target, paused_at, set_by_app)
+       VALUES ($1, 'HTTP', $2, $3, now(), jsonb_build_object('paused_at', $4::text))`,
+      [userId, `${marker}-paused`, `https://example.com/${marker}/paused`, change]);
+    await db.query(
+      `INSERT INTO monitor_changes (id, user_id, monitor_id, grant_id, app_name, app_host, kind, changes, risky)
+       VALUES ($1, $2, $3, $4, $5, 'app.example.com', 'PAUSED', '{"paused": {"from": false, "to": true, "by": null}}', true)`,
+      [change, userId, paused, app, `${marker}-app`]);
+    await db.query("INSERT INTO app_writes (user_id, grant_id) VALUES ($1, $2)", [userId, app]);
+    return { marker, newSlug: `${marker}-new`, service, monitor, heartbeat, incident, channel, alert, page, token, app, change };
   }
 
   const addGoogle = (userId: string) => ownerDb().query(
