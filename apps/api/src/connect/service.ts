@@ -6,11 +6,10 @@ export type ConnectionView = { id: string; name: string; host: string; createdAt
 
 /** The apps that can still read the user's account. */
 export async function listConnections(deps: Deps, userId: string): Promise<ConnectionView[]> {
-  const rows = await deps.prisma.oauth_grants.findMany({
-    where: { user_id: userId, revoked_at: null, expires_at: { gt: new Date() } },
-    select: { id: true, client_id: true, client_name: true, created_at: true, last_used_at: true },
-    orderBy: [{ created_at: "asc" }, { id: "asc" }],
-  });
+  const rows = await deps.prisma.$queryRaw<{ id: string; client_id: string; client_name: string; created_at: Date; last_used_at: Date | null }[]>`
+    SELECT id::text AS id, client_id, client_name, created_at, last_used_at FROM oauth_grants
+    WHERE user_id = ${userId}::uuid AND revoked_at IS NULL AND expires_at > now()
+    ORDER BY created_at, id`;
   return rows.map((r) => ({
     id: r.id, name: r.client_name, host: new URL(r.client_id).host, createdAt: r.created_at, lastUsedAt: r.last_used_at,
   }));

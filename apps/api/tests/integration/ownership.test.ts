@@ -14,12 +14,14 @@ import {
 import { discover, type FoundRoute, hasParam } from "./routes.js";
 import { describeDb } from "./setup.js";
 
+/** Switches on the routes for connected apps. */
+const MCP = { KA_MCP: "on", KA_API_URL: "http://api.test" };
 const DISCORD = "https://discord.com/api/webhooks/123456789012/";
 
 /** The ids of one full set of rows, all of one user. */
 type Rows = {
   marker: string; newSlug: string; service: string;
-  monitor: string; heartbeat: string; incident: string; channel: string; alert: string; page: string; token: string;
+  monitor: string; heartbeat: string; incident: string; channel: string; alert: string; page: string; token: string; app: string;
 };
 
 type Case = {
@@ -87,6 +89,8 @@ const ROUTES: Record<string, Case[] | string> = {
   "DELETE /api/v2/status-pages/:id": [{ id: page }],
 
   "DELETE /api/v2/tokens/:id": [{ id: (r) => r.token }],
+  "DELETE /api/v2/connections/:id": [{ id: (r) => r.app }],
+  "POST /api/v2/connect/:id": "a request waits in Redis under its user's id (tested in connect.test.ts)",
 
   "GET /api/v2/ack/:token": SECRET,
   "POST /api/v2/ack/:token": SECRET,
@@ -108,7 +112,7 @@ const key = (r: FoundRoute) => `${r.method} ${r.path}`;
 
 describe("discovery of the routes with a parameter", () => {
   // Nothing connects: the routes are only listed.
-  const config = testConfig({ DATABASE_URL: "postgres://localhost:1/none", REDIS_URL: "redis://localhost:1/0" });
+  const config = testConfig({ DATABASE_URL: "postgres://localhost:1/none", REDIS_URL: "redis://localhost:1/0", ...MCP });
   const redis = { call: async () => "sha", on: () => undefined };
   const app = createApp({ config, prisma: {}, redis, subscriber: redis, log: silentLog } as unknown as Deps);
   const { routes, unread } = discover(app.router);
@@ -178,6 +182,7 @@ const ofMonitor = `monitor_id IN (${MONITORS_OF})`;
 const TABLES: Record<string, string> = {
   users: "id = ANY($1::uuid[])",
   user_identities: own, refresh_tokens: own, api_tokens: own,
+  oauth_grants: own, oauth_codes: own, oauth_tokens: `grant_id IN (SELECT id FROM oauth_grants WHERE ${own})`,
   monitors: own, heartbeats: ofMonitor, monitor_state: ofMonitor, rounds: ofMonitor, check_results: ofMonitor,
   accuracy_measurements: ofMonitor, regressions: own,
   deploys: own, monitor_deploy_links: ofMonitor,
@@ -279,7 +284,13 @@ describeDb("rows of another user", () => {
     const token = await insert(
       "INSERT INTO api_tokens (user_id, name, token_prefix, token_hash) VALUES ($1, $2, 'ka_abcd', $3)",
       [userId, `${marker}-token`, randomBytes(32)]);
-    return { marker, newSlug: `${marker}-new`, service, monitor, heartbeat, incident, channel, alert, page, token };
+    const app = await insert(
+      `INSERT INTO oauth_grants (user_id, client_id, client_name, scopes, expires_at)
+       VALUES ($1, $2, $3, '{read}', now() + interval '1 day')`,
+      [userId, `https://app.example.com/${marker}`, `${marker}-app`]);
+    await db.query("INSERT INTO oauth_tokens (token_hash, grant_id, kind, expires_at) VALUES ($1, $2, 'refresh', now() + interval '1 day')",
+      [randomBytes(32), app]);
+    return { marker, newSlug: `${marker}-new`, service, monitor, heartbeat, incident, channel, alert, page, token, app };
   }
 
   const addGoogle = (userId: string) => ownerDb().query(
@@ -322,7 +333,7 @@ describeDb("rows of another user", () => {
   }
 
   beforeAll(async () => {
-    t = await makeApp({ KA_API_URL: "http://api.test", KA_STATUS_URL: "https://status.example.org" });
+    t = await makeApp({ ...MCP, KA_STATUS_URL: "https://status.example.org" });
     server = t.app.listen(0);
     await new Promise<void>((r) => server.once("listening", () => r()));
     victim = await signUp(t.app, "victim");
