@@ -7,9 +7,13 @@ import { chaosGapKey, chaosHourKey, chaosKey, fastLaneKey } from "../../src/lib/
 import { adoptGuest } from "../../src/auth/merge.js";
 import { endDemo, sweepEndedDemos } from "../../src/demo/service.js";
 import { MONITOR_EVENTS_CHANNEL } from "../../src/monitors/events.js";
+import { TokenBucket } from "../../src/notifier/limiter.js";
+import { Notifier } from "../../src/notifier/loop.js";
+import { discordSender } from "../../src/notifier/senders/discord.js";
 import { confirmEmail,
-  CLOSED_PORT, closeOwnerDb, makeApp, ownerDb, type Session, signInGuest, signUp, type TestApp, uniqueEmail,
+  CLOSED_PORT, closeOwnerDb, makeApp, ownerDb, type Session, signInGuest, signUp, silentLog, type TestApp, uniqueEmail,
 } from "./helpers.js";
+import { clearDue, closeNotifierDb, fixture, newStore, registry } from "./notifier-helpers.js";
 import { describeDb, env } from "./setup.js";
 
 const DEMO = {
@@ -34,6 +38,7 @@ describeDb("demo", () => {
     sub?.disconnect();
     redis?.disconnect();
     await t?.close();
+    await closeNotifierDb();
     await closeOwnerDb();
   });
 
@@ -336,9 +341,37 @@ describeDb("demo", () => {
     expect(Object.keys(d.rounds[1].regions).sort()).toEqual(["fra", "iad", "sin"]);
     expect(d.incident).toMatchObject({ id: inc.id, status: "OPEN", summary: "All regions get 5xx" });
     expect(d.feed.map((f: { event: string; summary: string }) => [f.event, f.summary])).toEqual([["RECOVERED", "sum RECOVERED"], ["DOWN", "sum DOWN"]]);
+    expect(d.feed[0]).toMatchObject({ status: "PENDING", skipReason: null, deliveredAt: null });
     expect(d.limits.clicksLeftThisHour).toBe(29);
     expect(d.limits.nextClickAt).not.toBeNull();
     expect(await redis.exists(chaosHourKey(sid, new Date()))).toBe(1);
+  });
+
+  it("with the demo's Discord channel off, the notifier sends nothing and the feed says SKIPPED", async () => {
+    await clearDue();
+    const { g } = await guestWithDemo();
+    const chaos = (await demoMonitors(g.id)).find((m) => m.target.includes("/t/"))!;
+    const feed = (await ownerDb().query("SELECT id FROM notification_channels WHERE user_id = $1 AND is_demo_feed", [g.id])).rows[0].id;
+    const { rows: [inc] } = await ownerDb().query(
+      "INSERT INTO incidents (monitor_id, user_id, first_failure_at) VALUES ($1, $2, now()) RETURNING id", [chaos.id, g.id]);
+    await ownerDb().query(
+      `INSERT INTO outbox (idempotency_key, user_id, channel_id, incident_id, event_type, payload)
+       VALUES ($1, $2, $3, $4, 'DOWN', $5)`,
+      [`inc:${inc.id}:DOWN:0:${feed}`, g.id, feed, inc.id, { ...fixture("alert_payload_down.json"), incidentId: inc.id }]);
+    const discord = discordSender(
+      { webUrl: "http://localhost:5173", linkSecret: "x".repeat(32), lookup: () => { throw new Error("nothing may be sent"); }, now: () => new Date() },
+      { url: null, host: null, bucket: new TokenBucket(1, 1000) });
+    const notifier = new Notifier({
+      store: newStore(), senders: registry(discord), metrics: { finished: () => { throw new Error("a skip is not a delivery"); } },
+      resolve: (c) => ({ ...c, config: { demo: true }, signingSecret: undefined }), log: silentLog,
+    });
+    expect(await notifier.runOnce()).toBe(1);
+    const d = (await g.c.get("/api/v2/demo").set("Cookie", g.cookie)).body.demo;
+    expect(d.feed).toHaveLength(1);
+    expect(d.feed[0]).toMatchObject({ event: "DOWN", status: "SKIPPED", skipReason: "demo feed off", deliveredAt: null });
+    const page = (await g.c.get(`/api/v2/incidents/${inc.id}`).set("Cookie", g.cookie)).body.incident;
+    expect(page.alerts[0]).toMatchObject({ status: "SKIPPED", skipReason: "demo feed off", deliveredAt: null });
+    expect(page.timeline.map((e: { kind: string }) => e.kind)).not.toContain("ALERT_DELIVERED");
   });
 
   it("upgrade ends the demo", async () => {

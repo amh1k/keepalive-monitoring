@@ -228,10 +228,13 @@ http://:3000 {
         sent++;
         await status(host, `/hb/${token}`, headers, true);
       }
-      // An API that stops in the middle of its answer: Caddy warns, with the request again.
+      // An API that stops in the middle of its answer: Caddy warns, with the request again. It reads the request
+      // first and serves every connection: an answer sent before the request makes Caddy drop the connection.
       await exec("docker", [
-        "exec", "-d", name, "sh", "-c",
-        `printf 'HTTP/1.1 200 OK\\r\\nLocation: /hb/${token}\\r\\nContent-Length: 1000\\r\\n\\r\\nabc' | nc -l -p 3000 -w 2`,
+        "exec", "-d", name, "nc", "-lk", "-p", "3000", "-e", "sh", "-c",
+        // The blank line that ends the request is a lone \r here.
+        `while read -r line && [ \${#line} -gt 1 ]; do :; done
+        printf 'HTTP/1.1 200 OK\\r\\nLocation: /hb/${token}\\r\\nContent-Length: 1000\\r\\n\\r\\nabc'`,
       ]);
       const logs = async () => {
         const { stdout, stderr } = await exec("docker", ["logs", name], { maxBuffer: 16 * 1024 * 1024 });

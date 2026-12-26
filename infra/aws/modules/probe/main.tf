@@ -54,4 +54,8 @@ resource "aws_lambda_permission" "invoke" {
   function_name            = aws_lambda_function.probe.function_name
   principal                = "*"
   invoked_via_function_url = true
+
+  # One after the other: both change the function's resource policy, and AWS can answer
+  # parallel changes with a conflict even though it saved the permission.
+  depends_on = [aws_lambda_permission.url]
 }

@@ -49,6 +49,26 @@ describe("scenarios", () => {
     expect(steps.alert).toMatchObject({ done: true, at: isoAt(T + 22_500) });
   });
 
+  it("an alert that was not sent ends its step and says why", () => {
+    const row = { id: "f1", event: "DOWN" as const, status: "SKIPPED", skipReason: "demo feed off", createdAt: isoAt(T + 21_000), deliveredAt: null, summary: "Down" };
+    const incident = { id: "i1", status: "OPEN", openedAt: isoAt(T + 20_000), resolvedAt: null, summary: null };
+    const want = { done: true, at: isoAt(T + 21_000), note: "not sent, the demo's Discord channel is switched off" };
+    for (const mode of ["down_all", "tls_expired"] as const) {
+      expect(byId(observe(mode, demoState({ mode, incident, feed: [row] }), T + 25_000)).alert).toMatchObject(want);
+    }
+    const resolved = { ...incident, status: "RESOLVED", openedAt: isoAt(T - 60_000), resolvedAt: isoAt(T + 20_000) };
+    const back = demoState({ mode: "healthy", incident: resolved, feed: [{ ...row, event: "RECOVERED" }] });
+    expect(byId(observe("healthy", back, T + 25_000)).recovered).toMatchObject(want);
+  });
+
+  it("where no alert is expected, one that was not sent is not called sent", () => {
+    const row = { id: "f1", event: "RECOVERED" as const, status: "SKIPPED", skipReason: "demo feed off", createdAt: isoAt(T + 5000), deliveredAt: null, summary: "Up" };
+    const s = demoState({ mode: "down_region:sin", feed: [row] });
+    expect(byId(observe("down_region:sin", s, T + 6000)).no_alert).toMatchObject({ done: false, note: "an alert was created, but not sent" });
+    const sent = { ...s, feed: [{ ...row, status: "DELIVERED", skipReason: null, deliveredAt: isoAt(T + 6000) }] };
+    expect(byId(observe("down_region:sin", sent, T + 6000)).no_alert).toMatchObject({ done: false, note: "an alert was sent" });
+  });
+
   it("an incident open before the click is noted", () => {
     const s = demoState({
       mode: "down_all",

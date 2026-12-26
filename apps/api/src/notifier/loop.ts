@@ -1,4 +1,5 @@
 // The notifier's claim-and-send loop (spec 6.8, D52).
+import { ALREADY_DELIVERED } from "../alerts/status.js";
 import type { Logger } from "../lib/log.js";
 import type { Redis } from "../lib/redis.js";
 import { OUTBOX_EVENTS } from "../lib/rediskeys.js";
@@ -67,7 +68,7 @@ export class Notifier {
       return { outcome: { kind: "failed", error: "too many attempts" }, type: "UNKNOWN", attempted: false };
     }
     if (await store.alreadyDelivered(row.idempotencyKey)) {
-      return { outcome: { kind: "skipped", reason: "already delivered" }, type: "UNKNOWN", attempted: false };
+      return { outcome: { kind: "skipped", reason: ALREADY_DELIVERED }, type: "UNKNOWN", attempted: false };
     }
     if (row.channelId == null) return this.decideAccountMail(row);
     const ch = await store.channel(row.channelId);

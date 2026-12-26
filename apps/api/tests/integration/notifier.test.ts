@@ -260,6 +260,20 @@ describeDb("notifier", () => {
     expect(await outbox(down.id)).toMatchObject({ status: "DELIVERED", last_error: "skipped: already recovered" });
   });
 
+  it("a late DOWN is dropped too when its RECOVERED was skipped: no message would ever close it", async () => {
+    const w = await makeWorld();
+    const ch = await makeChannel(w, { enabled: false });
+    const rec = await addRow(w, ch, { event: "RECOVERED" });
+    const s = fakeSender();
+    await notifier(newStore(), s).runOnce();
+    expect(await outbox(rec.id)).toMatchObject({ status: "DELIVERED", last_error: "skipped: channel disabled" });
+    await ownerDb().query("UPDATE notification_channels SET enabled = true WHERE id = $1", [ch]);
+    const down = await addRow(w, ch, { event: "DOWN", attempts: 1 });
+    await notifier(newStore(), s).runOnce();
+    expect(s.calls).toHaveLength(0);
+    expect(await outbox(down.id)).toMatchObject({ status: "DELIVERED", last_error: "skipped: already recovered" });
+  });
+
   it("a claim takes at most 2 rows of one channel", async () => {
     const w = await makeWorld();
     const busy = await makeChannel(w);
