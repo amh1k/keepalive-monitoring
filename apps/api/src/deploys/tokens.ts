@@ -2,6 +2,7 @@
 // the deploy webhook, or the MCP endpoint, which only reads.
 import type { Request, RequestHandler } from "express";
 import type { Deps } from "../app.js";
+import type { Connection } from "../connect/access.js";
 import { HttpError } from "../lib/errors.js";
 import { randomToken, sha256 } from "../lib/tokens.js";
 
@@ -20,7 +21,8 @@ export const bearerToken = (req: Pick<Request, "get">): string | undefined =>
 /** What the limit per token counts by: the token's hash, so no Redis key holds a token. */
 export const tokenLimitKey = (req: Pick<Request, "get">): string => sha256(bearerToken(req) ?? "").toString("hex");
 
-export type TokenUser = { id: string; tokenId: string };
+/** `connection`: what the user allowed on the Allow page. null for a token made by hand, which can never change anything. */
+export type TokenUser = { id: string; tokenId: string; connection: Connection | null };
 
 /**
  * The owner of an API token, unless it is revoked or lacks the scope. Notes the use at most once a minute.
@@ -37,7 +39,7 @@ export async function findApiToken(deps: Deps, token: string, scope: Scope): Pro
       WHERE a.id = t.id AND (a.last_used_at IS NULL OR a.last_used_at < now() - interval '1 minute')
     )
     SELECT id::text AS id, user_id::text AS user_id FROM t`;
-  return row && { id: row.user_id, tokenId: row.id };
+  return row && { id: row.user_id, tokenId: row.id, connection: null };
 }
 
 export const tokenInvalid = () => new HttpError(401, "TOKEN_INVALID", "The API token is missing, wrong or revoked");

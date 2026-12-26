@@ -102,13 +102,13 @@ async function tokensFor(deps: Deps, form: Partial<Record<string, string>>): Pro
  * The endpoints that apps call themselves: no cookies, no CORS. Only failed requests count, by address, because the
  * users of claude.ai share its addresses.
  */
-export function tokenRouter(deps: Deps, limitFailures: RequestHandler): Router {
+export function tokenRouter(deps: Deps, limit: { failures: RequestHandler; register: RequestHandler }): Router {
   const r = Router();
   r.use(noStore);
   const form = express.urlencoded({ extended: false, limit: "16kb" });
   /** Counts a failure of this address, and says whether there were too many. */
   const isOver = (req: Request, res: Response) =>
-    new Promise<boolean>((resolve) => void limitFailures(req, res, (over?: unknown) => resolve(over !== undefined)));
+    new Promise<boolean>((resolve) => void limit.failures(req, res, (over?: unknown) => resolve(over !== undefined)));
   r.post("/token", form, async (req, res) => {
     const pair = await tokensFor(deps, formOf(req));
     res.json({

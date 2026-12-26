@@ -35,6 +35,10 @@ export type Config = {
   portChecks: boolean;
   /** KA_MCP=on: /mcp answers AI assistants, tokens that read may be created, and apps may ask to connect. */
   mcp: boolean;
+  /** KA_MCP_WRITE=on: the Allow page offers write access and a choice of monitors, and the tools that change things work. */
+  mcpWrite: boolean;
+  /** KA_MCP_REGISTRATION=on: apps without a document of their own may register (RFC 7591). */
+  mcpRegistration: boolean;
 };
 
 export type OAuthClient = { clientId: string; clientSecret: string };
@@ -143,6 +147,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const statusUrl = optionalUrl("KA_STATUS_URL", null);
   const portChecks = env.KA_PORT_CHECKS?.trim() === "on";
   const mcp = env.KA_MCP?.trim() === "on";
+  // Both do nothing without KA_MCP.
+  const mcpWrite = mcp && env.KA_MCP_WRITE?.trim() === "on";
+  const mcpRegistration = mcp && env.KA_MCP_REGISTRATION?.trim() === "on";
   const client = (prefix: string): OAuthClient | null => {
     const clientId = env[`${prefix}_CLIENT_ID`]?.trim() ?? "";
     const clientSecret = env[`${prefix}_CLIENT_SECRET`]?.trim() ?? "";
@@ -166,6 +173,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     nodeEnv, port, databaseUrl, redisUrl, jwtSecret, encKeys, webOrigins,
     trustProxy, cookieSecure, ssrfAllow, maxMonitorsTotal,
     targetDenylist: parseDenylist(env.KA_TARGET_DENYLIST),
-    linkSecret, webUrl, demo, fastLaneMonthlyCap, apiUrl, oauth, statusUrl, portChecks, mcp,
+    linkSecret, webUrl, demo, fastLaneMonthlyCap, apiUrl, oauth, statusUrl, portChecks, mcp, mcpWrite, mcpRegistration,
   };
 }

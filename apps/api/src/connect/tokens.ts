@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import type { Deps } from "../app.js";
 import type { TokenUser } from "../deploys/tokens.js";
 import { randomToken, sha256 } from "../lib/tokens.js";
-import { SCOPE } from "./metadata.js";
+import { type Access, hostOf } from "./access.js";
 
 const CODE_TTL_S = 60;
 const ACCESS_TTL_S = 3600;
@@ -148,17 +148,24 @@ export const isAccessToken = (token: string): boolean => ACCESS.test(token);
 /** Whose access token this is, unless it is too old or its grant has ended. Notes the use at most once a minute. */
 export async function findAccessToken(deps: Deps, token: string): Promise<TokenUser | undefined> {
   if (!isAccessToken(token)) return undefined;
-  const [row] = await deps.prisma.$queryRaw<{ id: string; user_id: string }[]>`
+  const [row] = await deps.prisma.$queryRaw<{
+    id: string; user_id: string; access: Access; monitor_ids: string[] | null; client_id: string; client_name: string;
+  }[]>`
     WITH found AS (
-      SELECT g.id, g.user_id FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id
+      SELECT g.id, g.user_id, g.access, g.monitor_ids::text[] AS monitor_ids, g.client_id, g.client_name FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id
       WHERE t.token_hash = ${sha256(token)} AND t.kind = 'access' AND t.expires_at > now()
-        AND g.revoked_at IS NULL AND ${SCOPE}::text = ANY(g.scopes)
+        AND g.revoked_at IS NULL
     ), used AS (
       UPDATE oauth_grants g SET last_used_at = now() FROM found
       WHERE g.id = found.id AND (g.last_used_at IS NULL OR g.last_used_at < now() - interval '1 minute')
     )
-    SELECT id::text AS id, user_id::text AS user_id FROM found`;
-  return row && { id: row.user_id, tokenId: row.id };
+    SELECT id::text AS id, user_id::text AS user_id, access, monitor_ids, client_id, client_name FROM found`;
+  return row && {
+    id: row.user_id, tokenId: row.id,
+    connection: {
+      grantId: row.id, access: row.access, monitorIds: row.monitor_ids, appName: row.client_name, appHost: hostOf(row.client_id),
+    },
+  };
 }
 
 export async function countGrants(db: Db, userId: string): Promise<number> {

@@ -12,6 +12,7 @@ import { ackRouter } from "./ack/routes.js";
 import { ACCESS_COOKIE } from "./auth/cookies.js";
 import { authRouter } from "./auth/routes.js";
 import { verifyAccessToken } from "./auth/service.js";
+import { changesRouter } from "./changes/routes.js";
 import { channelsRouter } from "./channels/routes.js";
 import type { Config } from "./config.js";
 import type { FetchDocument } from "./connect/clients.js";
@@ -175,7 +176,10 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
     app.get(RESOURCE_METADATA_PATH, resourceMetadata(config));
     app.get("/.well-known/oauth-protected-resource", resourceMetadata(config));
     app.get("/.well-known/oauth-authorization-server", serverMetadata(config));
-    app.use("/oauth", tokenRouter(deps, limiter(deps, "oauth-failed", 15 * MIN, 300)));
+    app.use("/oauth", tokenRouter(deps, {
+      failures: limiter(deps, "oauth-failed", 15 * MIN, 300),
+      register: limiter(deps, "oauth-register", 60 * MIN, 60),
+    }));
     app.all("/mcp", mcpEndpoint(deps, {
       // By user: more tokens don't give more requests.
       user: limiter(deps, "mcp", 15 * MIN, 300, (req) => req.tokenUser!.id),
@@ -219,6 +223,8 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
   if (config.mcp) {
     app.use("/api/v2/connect", connectRouter(deps, limiter(deps, "connect", 15 * MIN, 30, (req) => req.user!.id)));
     app.use("/api/v2/connections", connectionsRouter(deps));
+    // Also while writing is switched off: what was changed before can still be undone.
+    app.use("/api/v2/app-changes", clearsPages(deps), changesRouter(deps));
   }
   app.use("/api/v2/demo", demoRouter(deps));
   app.use("/api/v2/ack", ackRouter(deps, limiter(deps, "ack", 15 * MIN, 20)));
