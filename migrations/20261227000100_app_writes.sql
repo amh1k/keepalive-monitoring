@@ -2,8 +2,21 @@
 -- docs/DATABASE.md sections 4.2 (connected apps), 4.3 (set_by_app), 4.6 (account mail), 4.8 and 6. Additive: the version
 -- before this one keeps working, and finds no 'read' in the scopes of a connection whose limits it doesn't know.
 
--- Whoever waits for these tables queues behind this transaction. Rather fail, change nothing and run the deploy again.
-SET LOCAL lock_timeout = '5s';
+-- All locks at once or none. Taken one after another they deadlock with whoever takes them in another order (the cleanup
+-- job starts with monitors, an alert's outbox row checks its user), and everybody else queues behind the one waited for.
+-- After 30 seconds nothing has changed: run the deploy again.
+DO $$
+BEGIN
+  FOR i IN 1..300 LOOP
+    BEGIN
+      LOCK TABLE users, monitors, heartbeats, oauth_codes, oauth_grants, outbox IN ACCESS EXCLUSIVE MODE NOWAIT;
+      RETURN;
+    EXCEPTION WHEN lock_not_available THEN
+      PERFORM pg_sleep(0.1);
+    END;
+  END LOOP;
+  RAISE EXCEPTION 'the tables stayed busy for 30 seconds' USING ERRCODE = 'lock_not_available';
+END $$;
 
 -- What the user allowed. NULL monitor_ids: all monitors, later ones too. app_host: where a registered app's answer goes.
 ALTER TABLE oauth_grants
