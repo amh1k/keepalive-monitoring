@@ -6,9 +6,10 @@ import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import s from "./app.module.css";
-import { Command, useCopy } from "./Command";
+import { Command } from "./Command";
 import st from "./DeployTokens.module.css";
 import { LoadError, Loading } from "./LoadState";
+import { useCopy } from "./useCopy";
 import { utcWhen } from "./when";
 
 /** As the API has them. */

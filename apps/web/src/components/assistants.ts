@@ -3,6 +3,7 @@
  * here only. The commands are from the assistants' source or documentation.
  */
 import { API_URL } from "../api/client";
+import { features } from "../features";
 
 export const MCP_URL = `${API_URL}/mcp`;
 
@@ -136,9 +137,15 @@ It is a remote MCP server:
 - Transport: Streamable HTTP
 - Sign-in: through my browser
 
-If a server named keepalive exists already, don't add it again. The sign-in opens a page in my browser and waits until I press Allow there. Leave that to me.
+If a server named keepalive exists already, don't add it again. The sign-in opens a page in my browser and waits until I press Allow there. Leave that to me. I may have to create an account there first. If you stop waiting before I am done, tell me, and start the sign-in again when I say so.
 
 Follow the part for the program you run in.
 
 ${ways.join("\n\n")}`;
 }
+
+/** The assistants that can connect with what this build has switched on. */
+export const offered = (): Assistant[] => ASSISTANTS.filter((a) => !a.needsRegistration || features.mcpRegistration);
+
+/** The one prompt that Settings and the landing page both show. */
+export const currentPrompt = (): string => setupPrompt(offered(), features.mcpWrite);

@@ -5,7 +5,8 @@ import { api, ApiError } from "../api/client";
 import { keys } from "../api/queries";
 import type { ConnectAnswer, ConnectQuestion, ConnectReply } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
-import { dropRequest, keptRequest } from "../auth/connectRequest";
+import { dropRequest, keptMinutes, keptRequest } from "../auth/connectRequest";
+import { Recheck } from "../auth/Recheck";
 import { browser } from "../auth/redirect";
 import { useMe } from "../auth/session";
 import s from "../components/app.module.css";
@@ -19,6 +20,8 @@ import { NotFound } from "./NotFound";
 import { ALL_READ, AccessChoice, useAccessChoice } from "./AccessChoice";
 
 const TIMEOUT_MS = 20_000;
+/** Codex CLI and Gemini CLI wait 5 minutes for the answer. The page can't see whether they still do. */
+const WAIT_MINUTES = 4;
 
 /** The API only gives http and https addresses. A script here would run as our page, so this looks once more. */
 const isWeb = (url: string) => /^https?:\/\//.test(url);
@@ -71,6 +74,8 @@ const BackLink = ({ host, url }: { host: string; url: string }) =>
 function Ask({ q, email }: { q: ConnectQuestion; email: string }) {
   const qc = useQueryClient();
   const settled = useSettled();
+  // Longer than a moment only when the user signed in or made an account first.
+  const [minutes] = useState(keptMinutes);
   const [done, setDone] = useState<{ allow: boolean; url: string } | null>(null);
   const offered = features.mcpWrite ? q.choice : undefined;
   const choice = useAccessChoice();
@@ -169,6 +174,12 @@ function Ask({ q, email }: { q: ConnectQuestion; email: string }) {
           yourself.
         </p>
       )}
+      {minutes >= WAIT_MINUTES && (
+        <p className={c.warn} data-testid="late">
+          The app asked {minutes} minutes ago and may have stopped waiting. If your browser shows an error after you press Allow, ask your assistant
+          to connect again. You won&apos;t need to create the account again.
+        </p>
+      )}
       <p className={a.quiet}>What the app reads goes to the company that runs it. You can remove the app in Settings at any time.</p>
       <div className={c.actions}>
         <button type="button" className={cx(s.btn, s.primary)} disabled={!settled || answer.isPending} onClick={onAllow}>
@@ -218,11 +229,23 @@ export function Connect() {
     );
   }
   if (!member) {
+    // The request waits in this tab (RequireUser), and is shown as soon as there is an account.
+    if (me.data?.pendingEmail) {
+      return (
+        <Panel title="Confirm your email first">
+          <p>
+            We sent a link to <b>{me.data.pendingEmail}</b>. Open it in this browser, and the app&apos;s request opens again. Did you confirm on another
+            device? Then press the button here.
+          </p>
+          <Recheck />
+        </Panel>
+      );
+    }
     return (
       <Panel title="Create an account first">
         <p>
-          An app can&apos;t read a guest account. <Link to="/register">Create an account</Link> or <Link to="/login?next=/app/connect">sign in</Link>,
-          then start again from your assistant.
+          An app can&apos;t read a guest account. <Link to="/register?next=/app/connect">Create an account</Link> or{" "}
+          <Link to="/login?next=/app/connect">sign in</Link>, and the app&apos;s request opens again.
         </p>
       </Panel>
     );

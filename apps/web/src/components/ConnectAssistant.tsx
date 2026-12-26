@@ -3,9 +3,10 @@ import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import s from "./app.module.css";
-import { ASSISTANTS, setupPrompt, type Assistant, type Step } from "./assistants";
-import { Command, useCopy } from "./Command";
+import { currentPrompt, offered, type Assistant, type Step } from "./assistants";
+import { Command } from "./Command";
 import st from "./DeployTokens.module.css";
+import { useCopy } from "./useCopy";
 
 function StepItem({ step, name }: { step: Step; name: string }) {
   const code = useRef<HTMLElement>(null);
@@ -58,7 +59,6 @@ function ByHand({ assistants }: { assistants: Assistant[] }) {
 
 /** How to connect a coding assistant: a prompt that it can follow itself, and the steps by hand. */
 export function ConnectAssistant() {
-  const assistants = ASSISTANTS.filter((a) => !a.needsRegistration || features.mcpRegistration);
   return (
     <section className={ex.ex} aria-labelledby="assistant-h">
       <div className={s.exHead}>
@@ -72,13 +72,13 @@ export function ConnectAssistant() {
           features.mcpWrite ? "choose between reading and making changes, and press Allow" : "press Allow"
         }.`}
         label="Setup prompt for your assistant"
-        code={setupPrompt(assistants, features.mcpWrite)}
+        code={currentPrompt()}
         copyLabel="Copy setup prompt"
         what="setup prompt"
         prompt
         note="What an assistant reads goes to the company that runs it."
       />
-      <ByHand assistants={assistants} />
+      <ByHand assistants={offered()} />
     </section>
   );
 }
