@@ -54,7 +54,7 @@ test("try it: results from 3 regions in under 10 s", async ({ page }) => {
 test("the marker follows the click", async ({ page }, info) => {
   // One address may start 3 demos a day, and "try it" uses one in each project.
   test.skip(!LOCAL || info.project.name !== "phone", "runs once, on the narrow screen");
-  test.setTimeout(240_000);
+  test.setTimeout(270_000);
   await page.goto("/");
   await page.getByRole("button", { name: DEMO }).first().click();
   await page.waitForURL(/\/app$/);
@@ -76,9 +76,10 @@ test("the marker follows the click", async ({ page }, info) => {
     await expect(page.getByRole("list", { name: "Deploy in this view" })).toContainText("demo-shop 1.1.0");
     await expectNoHorizontalScroll(page);
 
-    // The database sums this chart up once a minute, so a new monitor's first checks take up to 3 minutes.
+    // Up to 190 s: the first check's minute ends (60), it is a minute old (60), the job that runs once a minute
+    // sums it up (60), and the page asks again (10).
     await page.getByRole("button", { name: "24 h latency" }).click();
-    await expect(page.getByTestId("latency-chart").getByTestId("deploy-marker")).toHaveText("1.1.0", { timeout: 180_000 });
+    await expect(page.getByTestId("latency-chart").getByTestId("deploy-marker")).toHaveText("1.1.0", { timeout: 210_000 });
     await expectNoHorizontalScroll(page);
   } finally {
     await cleanUp(page);
