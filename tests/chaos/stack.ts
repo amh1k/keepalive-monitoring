@@ -460,8 +460,9 @@ export function redis(...commands: string[][]): Promise<Reply[]> {
   });
 }
 
+/** Request limits and the daily mail caps: 20 confirmation mails a day would end a campaign after 10 runs. */
 export const resetRateLimits = () =>
-  redis(["EVAL", "for _,k in ipairs(redis.call('KEYS', ARGV[1])) do redis.call('DEL', k) end", "0", "ka:rl:*"]);
+  redis(["EVAL", "for _,p in ipairs(ARGV) do for _,k in ipairs(redis.call('KEYS', p)) do redis.call('DEL', k) end end", "0", "ka:rl:*", "ka:email:*"]);
 
 /** The results stream as the evaluator measures it (services/evaluator streamstats.go). */
 export async function readBacklog(): Promise<{ lagS: number; pending: number; entries: number }> {
