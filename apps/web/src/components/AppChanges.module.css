@@ -1,0 +1,152 @@
+/* What connected apps changed: when and who, what, and Undo. Names come from apps, so everything wraps. */
+.changes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.change {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) 170px;
+  gap: 8px 18px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.change:last-child {
+  border-bottom: 0;
+}
+
+.when {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  font: 12px/1.5 var(--mono);
+  color: var(--muted);
+}
+
+.when time {
+  color: var(--text);
+}
+
+.what {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+
+.what p {
+  margin: 0;
+}
+
+.what a,
+.what b {
+  font-weight: 500;
+}
+
+/* The square cell of every other state. */
+.risky {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 13px/1.4 var(--mono);
+  color: var(--accent);
+}
+
+.risky i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  background: var(--accent);
+}
+
+.what dl {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.what dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.what dt {
+  color: var(--muted);
+}
+
+.what dd {
+  margin: 0;
+  min-width: 0;
+  font: 13px/1.6 var(--mono);
+}
+
+.from {
+  color: var(--muted);
+}
+
+.undo {
+  display: grid;
+  align-content: start;
+  justify-items: end;
+  gap: 6px;
+  text-align: right;
+}
+
+.state {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.state:empty {
+  display: none;
+}
+
+.wide {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.none {
+  margin: 0;
+}
+
+.more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+}
+
+.notice {
+  margin: 0;
+  padding: 14px 18px;
+  border: 1px solid var(--accent);
+}
+
+@media (max-width: 760px) {
+  .change {
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline: 12px;
+  }
+
+  .when {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 12px;
+  }
+
+  .undo {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    text-align: left;
+  }
+}

@@ -79,6 +79,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.name .may {
+  color: var(--text);
+}
+
 .wide {
   grid-column: 1 / -1;
 }
@@ -106,10 +110,28 @@
   font: 13px/1.6 var(--mono);
 }
 
-/* A prompt is prose: it wraps. */
+/* A prompt is prose: it wraps, and scrolls when it is long. */
 .how .wrap {
+  max-height: 340px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin: 0;
+  padding-left: 1.4rem;
+}
+
+.steps li::marker {
+  font: 13px var(--mono);
+  color: var(--muted);
+}
+
+.steps pre {
+  margin: 8px 0 4px;
 }
 
 @media (max-width: 640px) {

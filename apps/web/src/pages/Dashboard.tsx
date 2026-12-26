@@ -5,6 +5,7 @@ import { keys, useHistory, useMonitors, useRegions } from "../api/queries";
 import type { HistoryRound, MonitorSummary, VerdictName } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
+import { UnseenChanges } from "../components/AppChanges";
 import app from "../components/app.module.css";
 import { CRON_REGION } from "../components/cron";
 import { addLiveAnswers, type LiveByMonitor, type LiveRounds } from "../components/historyRounds";
@@ -410,6 +411,7 @@ export function Dashboard() {
         )}
       </div>
 
+      <UnseenChanges member={me.data != null && !isGuest} />
       {demo.data && (
         <>
           <BreakIt demo={demo.data} />
