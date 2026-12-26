@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import bcrypt from "bcrypt";
 import { publishOutboxNudge } from "../alerts/nudge.js";
 import type { Deps } from "../app.js";
+import type { Scope } from "../deploys/tokens.js";
 import { type AccountMail, accountMailPayload, type RemainingAccess } from "../lib/accountmail.js";
 import { HttpError, isDbConnectionError, someErrorInChain } from "../lib/errors.js";
 import { addressTag, RESET_LINK_TTL_S, signLink, verifyLink } from "../lib/links.js";
@@ -113,10 +114,12 @@ export async function completeReset(deps: Deps, token: string, password: string)
       // Read under the lock on the users row, which linking a provider and making a token take too.
       const ids = await tx.$queryRaw<{ provider: "github" | "google" }[]>`
         SELECT provider FROM user_identities WHERE user_id = ${userId}::uuid ORDER BY provider`;
-      const readTokens = await tx.api_tokens.count({ where: { user_id: userId, revoked_at: null, scopes: { has: "read" } } });
+      // With the MCP server off a token for reading opens nothing, so it isn't counted.
+      const count = (scope: Scope) => tx.api_tokens.count({ where: { user_id: userId, revoked_at: null, scopes: { has: scope } } });
+      const readTokens = deps.config.mcp ? await count("read") : 0;
       const left: RemainingAccess = {
         linked: ids.map((i) => i.provider),
-        apiTokens: await tx.api_tokens.count({ where: { user_id: userId, revoked_at: null } }),
+        apiTokens: (await count("deploys:write")) + readTokens,
         ...(readTokens && { readTokens }),
       };
       const settings = `${deps.config.webUrl}/app/settings`;

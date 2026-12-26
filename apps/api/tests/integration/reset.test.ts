@@ -272,12 +272,16 @@ describeDb("password reset", () => {
         [u.id, name, Buffer.from(`${u.id}:${name}`), revoked]);
     }
     await ownerDb().query("UPDATE api_tokens SET scopes = '{read}' WHERE user_id = $1 AND name <> 'typed one'", [u.id]);
+    // Without the MCP server a token for reading opens nothing.
+    expect((await reset(await resetToken(u))).body).toEqual({ linked: ["github"], apiTokens: 1 });
+    t.deps.config.mcp = true;
     const token = await resetToken(u);
     const weak = await reset(token, "short");
     expect(weak.status).toBe(400);
     expect(JSON.stringify(weak.body)).not.toMatch(/github|apiTokens/);
 
     const ok = await reset(token);
+    t.deps.config.mcp = false;
     expect(ok.status).toBe(200);
     expect(ok.body).toEqual({ linked: ["github"], apiTokens: 2, readTokens: 1 });
     const raw = JSON.parse((await mails(u.id)).at(-1)!.raw);
