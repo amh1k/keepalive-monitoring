@@ -2,7 +2,7 @@ import request from "supertest";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createApp, type Deps } from "../../../src/app.js";
 import { loadConfig } from "../../../src/config.js";
-import { deployLimitKey } from "../../../src/deploys/tokens.js";
+import { tokenLimitKey } from "../../../src/deploys/tokens.js";
 import { sha256 } from "../../../src/lib/tokens.js";
 
 const TOKEN = `ka_${"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE"}`;
@@ -153,7 +153,7 @@ describe("the deploy webhook", () => {
 });
 
 it("the limit counts by hash", () => {
-  const key = (h: string) => deployLimitKey({ get: () => h } as unknown as Parameters<typeof deployLimitKey>[0]);
+  const key = (h: string) => tokenLimitKey({ get: () => h } as unknown as Parameters<typeof tokenLimitKey>[0]);
   expect(key(`Bearer ${TOKEN}`)).toBe(sha256(TOKEN).toString("hex"));
   expect(key(`bearer  ${TOKEN}`)).toBe(key(`Bearer ${TOKEN}`));
 });

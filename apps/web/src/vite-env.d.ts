@@ -13,4 +13,5 @@ interface ImportMetaEnv {
   readonly VITE_DEPLOYS?: string;
   readonly VITE_DETECTION?: string;
   readonly VITE_ACCURACY?: string;
+  readonly VITE_MCP?: string;
 }

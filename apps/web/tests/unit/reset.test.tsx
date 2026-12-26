@@ -155,6 +155,8 @@ describe("reset password", () => {
         "GitHub is still linked and can sign in to this account. 2 API tokens still work; they can only record deploys."],
       [{ linked: ["github", "google"], apiTokens: 0 }, "GitHub and Google are still linked and can sign in to this account."],
       [{ linked: [], apiTokens: 1 }, "1 API token still works; it can only record deploys."],
+      [{ linked: [], apiTokens: 1, readTokens: 1 }, "1 API token still works; it can read your monitors, incidents and deploys."],
+      [{ linked: [], apiTokens: 3, readTokens: 1 }, "3 API tokens still work; 1 of them can read your monitors, incidents and deploys."],
     ] as const) {
       stubReset(() => HttpResponse.json(answer));
       const { unmount } = openInBrowser(`/reset-password/${TOKEN}`);

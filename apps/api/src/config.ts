@@ -33,6 +33,8 @@ export type Config = {
   statusUrl: string | null;
   /** KA_PORT_CHECKS=on: TCP and TLS monitors may be created (D105). */
   portChecks: boolean;
+  /** KA_MCP=on: /mcp answers AI assistants, and tokens that read may be created. */
+  mcp: boolean;
 };
 
 export type OAuthClient = { clientId: string; clientSecret: string };
@@ -140,6 +142,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const apiUrl = optionalUrl("KA_API_URL", null);
   const statusUrl = optionalUrl("KA_STATUS_URL", null);
   const portChecks = env.KA_PORT_CHECKS?.trim() === "on";
+  const mcp = env.KA_MCP?.trim() === "on";
   const client = (prefix: string): OAuthClient | null => {
     const clientId = env[`${prefix}_CLIENT_ID`]?.trim() ?? "";
     const clientSecret = env[`${prefix}_CLIENT_SECRET`]?.trim() ?? "";
@@ -158,6 +161,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     nodeEnv, port, databaseUrl, redisUrl, jwtSecret, encKeys, webOrigins,
     trustProxy, cookieSecure, ssrfAllow, maxMonitorsTotal,
     targetDenylist: parseDenylist(env.KA_TARGET_DENYLIST),
-    linkSecret, webUrl, demo, fastLaneMonthlyCap, apiUrl, oauth, statusUrl, portChecks,
+    linkSecret, webUrl, demo, fastLaneMonthlyCap, apiUrl, oauth, statusUrl, portChecks, mcp,
   };
 }

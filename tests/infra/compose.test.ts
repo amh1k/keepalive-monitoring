@@ -119,6 +119,7 @@ describe("production compose", () => {
     const api = cfg.services.api.environment ?? {};
     expect(api.KA_STATUS_URL).toBe("");
     expect(api.KA_PORT_CHECKS).toBe("");
+    expect(api.KA_MCP).toBe("");
     expect(cfg.services.notifier.environment?.KA_EMAIL_FROM).toBe("Keepalive <alerts@mail.example.org>");
     for (const name of ["scheduler-a", "scheduler-b"]) {
       expect(cfg.services[name].environment?.KA_INGEST_HEALTH_URL, name).toBe("https://api.example.org/healthz");

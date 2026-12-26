@@ -202,7 +202,9 @@ describeDb("deploys and API tokens", () => {
     expect(res.headers["cache-control"]).toBe("no-store");
     const { secret } = res.body;
     expect(secret).toMatch(/^ka_[A-Za-z0-9_-]{43}$/);
-    const view = { id: expect.any(String), name: "GitHub", tokenPrefix: secret.slice(0, 7), createdAt: expect.any(String), lastUsedAt: null };
+    const view = {
+      id: expect.any(String), name: "GitHub", tokenPrefix: secret.slice(0, 7), scopes: ["deploys:write"], createdAt: expect.any(String), lastUsedAt: null,
+    };
     expect(res.body).toEqual({ token: view, secret });
     const { rows } = await ownerDb().query("SELECT * FROM api_tokens WHERE id = $1", [res.body.token.id]);
     expect(rows[0]).toMatchObject({ user_id: s.id, token_hash: sha256(secret), scopes: ["deploys:write"], revoked_at: null });
