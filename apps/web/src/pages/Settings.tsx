@@ -6,6 +6,7 @@ import type { Provider, SignInMethods } from "../api/types";
 import { oauthMessage, PROVIDER_NAME, useStartProvider } from "../auth/oauth";
 import { ProviderIcon } from "../auth/ProviderButtons";
 import s from "../components/app.module.css";
+import { ConnectedApps } from "../components/ConnectedApps";
 import { DeployTokens } from "../components/DeployTokens";
 import { LoadError, Loading } from "../components/LoadState";
 import { features } from "../features";
@@ -69,7 +70,7 @@ function ProviderRow({ p, methods, onLink, linking }: {
   );
 }
 
-/** Account settings: how you sign in (password, GitHub, Google), and the API tokens. */
+/** Account settings: how you sign in (password, GitHub, Google), the connected apps and the API tokens. */
 export function Settings() {
   const me = useMe();
   const [params] = useSearchParams();
@@ -155,6 +156,7 @@ export function Settings() {
           </>
         )}
       </section>
+      {features.mcp && member && <ConnectedApps />}
       {(features.deploys || features.mcp) && member && <DeployTokens />}
     </section>
   );

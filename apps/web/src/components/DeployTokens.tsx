@@ -6,6 +6,7 @@ import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import s from "./app.module.css";
+import { Command, useCopy } from "./Command";
 import st from "./DeployTokens.module.css";
 import { LoadError, Loading } from "./LoadState";
 import { utcWhen } from "./when";
@@ -23,26 +24,11 @@ const COMMAND = `curl -fsS -X POST ${API_URL}/api/v2/deploys \\
 const MCP_COMMAND = `claude mcp add --transport http keepalive ${API_URL}/mcp \\
   --header "Authorization: Bearer YOUR_TOKEN"`;
 
-const PURPOSES: Record<TokenScope, string> = { "deploys:write": "Recording deploys", read: "Reading monitors with an AI assistant" };
+const PURPOSES: Record<TokenScope, string> = { "deploys:write": "Recording deploys", read: "Reading monitors with a script or an assistant" };
 const reads = (t: ApiToken) => t.scopes?.includes("read") ?? false;
 /** With the switch off a token for reading may open nothing, so this says what it was made for. */
 const purposeOf = (t: ApiToken): string =>
   features.mcp ? (reads(t) ? "reads monitors" : "records deploys") : reads(t) ? "for reading monitors" : "for recording deploys";
-
-function useCopy() {
-  const [said, setSaid] = useState("");
-  const copy = async (what: string, text: string, el: HTMLElement | null) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setSaid(`Copied the ${what}.`);
-    } catch {
-      // No clipboard on a page without HTTPS, or the browser refused.
-      if (el) getSelection()?.selectAllChildren(el);
-      setSaid(`Copying isn't available here. The ${what} is selected: copy it by hand.`);
-    }
-  };
-  return { said, copy };
-}
 
 /** The new token, in full. It takes the focus when it appears, because it can't be read again later. */
 function Secret({ name, secret, read, onDone }: { name: string; secret: string; read: boolean; onDone: () => void }) {
@@ -101,29 +87,6 @@ function TokenRow({ t, purpose, revoking, error, onRevoke }: { t: ApiToken; purp
         </span>
       )}
     </li>
-  );
-}
-
-/** A command to run elsewhere, with a button that copies it. */
-function Command({ intro, label, code, note, copyLabel }: { intro: string; label: string; code: string; note: string; copyLabel: string }) {
-  const command = useRef<HTMLElement>(null);
-  const { said, copy } = useCopy();
-  return (
-    <div className={cx(st.part, st.how)}>
-      <p className={st.text}>{intro}</p>
-      <pre tabIndex={0} aria-label={label}>
-        <code ref={command}>{code}</code>
-      </pre>
-      <p className={cx(s.muted, st.text)}>{note}</p>
-      <div className={st.actions}>
-        <button type="button" className={cx(s.btn, s.line, s.sm)} onClick={() => void copy("command", code, command.current)}>
-          {copyLabel}
-        </button>
-        <span role="status" className={cx(s.muted, st.said)}>
-          {said}
-        </span>
-      </div>
-    </div>
   );
 }
 
@@ -281,11 +244,11 @@ export function DeployTokens() {
       )}
       {features.mcp && (
         <Command
-          intro="Run this to let Claude Code read your monitors, incidents and deploys. It can't change anything. Use a token made for reading instead of YOUR_TOKEN."
-          label="Command that adds Keepalive to Claude Code"
+          intro="For an assistant that can't sign in through the browser, or a script: send a token made for reading with every request. This is the command for Claude Code; put the token in place of YOUR_TOKEN."
+          label="Command that adds Keepalive with a token"
           code={MCP_COMMAND}
-          note={`Other assistants need the address ${API_URL}/mcp and the same Authorization header. What an assistant reads goes to the company that runs it.`}
-          copyLabel="Copy setup command"
+          note={`Other programs need the address ${API_URL}/mcp and the same Authorization header.`}
+          copyLabel="Copy command with a token"
         />
       )}
     </section>

@@ -5,12 +5,15 @@ import { api, type ApiError } from "../api/client";
 import { keys } from "../api/queries";
 import type { User } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
+import { CONNECT_PATH, keptRequest } from "../auth/connectRequest";
 import { useMe } from "../auth/session";
 import s from "../components/app.module.css";
 import { cx } from "../landing/motion";
 import ex from "../landing/exhibit.module.css";
 import a from "./Auth.module.css";
 import k from "./KeepMonitors.module.css";
+
+const after = () => (keptRequest() ? CONNECT_PATH : "/app");
 
 /**
  * /app/keep-monitors: once, after signing in as a guest whose monitors don't all fit (guest-to-account design).
@@ -33,11 +36,12 @@ export function KeepMonitors() {
     onSuccess: async ({ user }) => {
       qc.setQueryData(keys.me, user);
       await qc.invalidateQueries({ queryKey: ["monitors"] });
-      await navigate("/app", { replace: true });
+      // An app may be waiting for an answer (auth/connectRequest.ts).
+      await navigate(after(), { replace: true });
     },
   });
   const merge = me.data?.pendingMerge;
-  if (!merge) return <Navigate to="/app" replace />;
+  if (!merge) return <Navigate to={after()} replace />;
   const { room, cronRoom, monitors } = merge;
   const crons = monitors.filter((m) => m.type === "HEARTBEAT").map((m) => m.id);
   const pickedCrons = crons.filter((id) => picked.includes(id)).length;

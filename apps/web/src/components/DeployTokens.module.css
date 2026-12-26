@@ -106,6 +106,12 @@
   font: 13px/1.6 var(--mono);
 }
 
+/* A prompt is prose: it wraps. */
+.how .wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 640px) {
   .part,
   .token {
