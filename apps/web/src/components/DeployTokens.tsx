@@ -25,6 +25,9 @@ const MCP_COMMAND = `claude mcp add --transport http keepalive ${API_URL}/mcp \\
 
 const PURPOSES: Record<TokenScope, string> = { "deploys:write": "Recording deploys", read: "Reading monitors with an AI assistant" };
 const reads = (t: ApiToken) => t.scopes?.includes("read") ?? false;
+/** With the switch off a token for reading may open nothing, so this says what it was made for. */
+const purposeOf = (t: ApiToken): string =>
+  features.mcp ? (reads(t) ? "reads monitors" : "records deploys") : reads(t) ? "for reading monitors" : "for recording deploys";
 
 function useCopy() {
   const [said, setSaid] = useState("");
@@ -77,13 +80,13 @@ function Secret({ name, secret, read, onDone }: { name: string; secret: string; 
   );
 }
 
-function TokenRow({ t, revoking, error, onRevoke }: { t: ApiToken; revoking: boolean; error: ApiError | null; onRevoke: () => void }) {
+function TokenRow({ t, purpose, revoking, error, onRevoke }: { t: ApiToken; purpose: string | null; revoking: boolean; error: ApiError | null; onRevoke: () => void }) {
   return (
     <li className={st.token} data-testid={`token-${t.id}`}>
       <span className={st.name}>
         <b>{t.name}</b>
         <span className={s.mono}>{t.tokenPrefix}…</span>
-        {features.mcp && <span>{reads(t) ? "reads monitors" : "records deploys"}</span>}
+        {purpose && <span>{purpose}</span>}
       </span>
       <span className={st.used}>
         <span>{t.lastUsedAt ? `last used ${utcWhen(t.lastUsedAt)} UTC` : "never used"}</span>
@@ -153,6 +156,8 @@ export function DeployTokens() {
   const input = useRef<HTMLInputElement>(null);
 
   const list = tokens.data;
+  // Tokens of the other kind stay in the list when a switch is turned off.
+  const mixed = both || (list?.some((t) => reads(t) !== features.mcp) ?? false);
   const full = (list?.length ?? 0) >= MOST;
   const error = missing
     ? "Enter a name"
@@ -178,7 +183,7 @@ export function DeployTokens() {
         <h2 id="tokens-h" ref={heading} tabIndex={-1} className={st.heading}>
           API tokens
         </h2>
-        <span className={s.m}>{`for ${both ? "one purpose each" : features.mcp ? "reading only" : "deploys only"}, at most ${MOST}`}</span>
+        <span className={s.m}>{`for ${mixed ? "one purpose each" : features.mcp ? "reading only" : "deploys only"}, at most ${MOST}`}</span>
       </div>
 
       {made && (
@@ -201,6 +206,7 @@ export function DeployTokens() {
               <TokenRow
                 key={t.id}
                 t={t}
+                purpose={features.mcp || mixed ? purposeOf(t) : null}
                 revoking={revoke.isPending}
                 error={revoke.variables === t.id ? revoke.error : null}
                 onRevoke={() => onRevoke(t)}

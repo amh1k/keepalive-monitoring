@@ -235,6 +235,19 @@ describe("tokens for AI assistants", () => {
     expect(within(ex).getByTestId("token-t1")).not.toHaveTextContent("records deploys");
   });
 
+  it("tokens for reading that are left after the switch is off aren't called deploy tokens", async () => {
+    vi.spyOn(features, "mcp", "get").mockReturnValue(false);
+    tokens = [token({ id: "t1", name: "CI" }), token({ id: "t2", name: "Claude Code", scopes: ["read"] })];
+    stub();
+    renderApp("/app/settings");
+    const ex = await panel();
+    expect(await within(ex).findByTestId("token-t2")).toHaveTextContent("for reading monitors");
+    expect(within(ex).getByTestId("token-t1")).toHaveTextContent("for recording deploys");
+    expect(ex).toHaveTextContent("for one purpose each, at most 5");
+    expect(ex).not.toHaveTextContent("for deploys only");
+    expect(setup()).toBeNull();
+  });
+
   it("with only this switch on, tokens are for reading", async () => {
     vi.spyOn(features, "deploys", "get").mockReturnValue(false);
     stub();
