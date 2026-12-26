@@ -93,6 +93,7 @@ services:
       KA_DEMO_PUBLIC_URL: http://target/
       KA_STATUS_URL: http://localhost:3000/s
       KA_PORT_CHECKS: "on"
+      KA_MCP: "on"
     networks: [default, targets]
     ports: ["3000:3000"]
     healthcheck:

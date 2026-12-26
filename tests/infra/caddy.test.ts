@@ -85,7 +85,7 @@ http://:3000 {
       // Its first certificate takes a moment.
       await expect.poll(() => get("status.example.org", "/shop").catch(() => ""), { timeout: 60_000, interval: 500 })
         .toBe("GET status.example.org /s/shop 203.0.113.7");
-      for (const path of ["/", "/shop?x=1", "/api/v2/regions", "/healthz", "/hb/token", "/s/shop", "/_assets/page.css"]) {
+      for (const path of ["/", "/shop?x=1", "/api/v2/regions", "/healthz", "/hb/token", "/s/shop", "/_assets/page.css", "/mcp"]) {
         expect(await get("status.example.org", path)).toBe(`GET status.example.org /s${path} 203.0.113.7`);
       }
       // However dots and slashes are written, nothing gets out of /s.
@@ -93,6 +93,7 @@ http://:3000 {
         expect(await get("status.example.org", path)).toMatch(/^GET status\.example\.org \/s\/|^$/);
       }
       expect(await get("api.example.org", "/api/v2/regions")).toBe("GET api.example.org /api/v2/regions 203.0.113.7");
+      expect(await get("api.example.org", "/mcp")).toBe("GET api.example.org /mcp 203.0.113.7");
     } finally {
       await exec("docker", ["rm", "-f", name]).catch(() => {});
     }
