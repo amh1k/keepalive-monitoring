@@ -1,8 +1,10 @@
 import { Prisma } from "../../generated/prisma/client.js";
 import { publicStatus } from "../alerts/status.js";
 import type { Deps } from "../app.js";
+import type { AckWork } from "../changes/work.js";
 import { HttpError } from "../lib/errors.js";
 import { verifyLink } from "../lib/links.js";
+import { among, sees, type Visible } from "../monitors/visible.js";
 import {
   type IncidentAlert, type IncidentDetail, type IncidentRow, incidentView, type IncidentView, type TimelineEvent,
 } from "./views.js";
@@ -22,13 +24,14 @@ async function loadOne(deps: Deps, id: string, userId?: string): Promise<Inciden
   return rows[0];
 }
 
+/** `monitors`: which ones the answer may be about. The limit counts after it. */
 export async function listIncidents(
-  deps: Deps, userId: string, q: { status: "open" | "all"; monitorId?: string; limit: number },
+  deps: Deps, userId: string, q: { monitors: Visible; status: "open" | "all"; monitorId?: string; limit: number },
 ): Promise<IncidentView[]> {
   const open = q.status === "open" ? Prisma.sql`AND i.status <> 'RESOLVED'` : Prisma.empty;
   const mon = q.monitorId ? Prisma.sql`AND i.monitor_id = ${q.monitorId}::uuid` : Prisma.empty;
   const rows = await deps.prisma.$queryRaw<IncidentRow[]>`
-    ${SELECT} WHERE i.user_id = ${userId}::uuid ${open} ${mon}
+    ${SELECT} WHERE i.user_id = ${userId}::uuid ${among(q.monitors, Prisma.sql`i.monitor_id`)} ${open} ${mon}
     ORDER BY i.opened_at DESC, i.id DESC LIMIT ${q.limit}`;
   return rows.map(incidentView);
 }
@@ -44,9 +47,15 @@ const timelineEvent = (e: EventRow): TimelineEvent => ({
   data: e.data ?? {},
 });
 
-export async function getIncident(deps: Deps, userId: string, id: string): Promise<IncidentDetail> {
+/** One of the user's incidents, unless its monitor isn't in `monitors`: that is the same 404. */
+export async function findIncident(deps: Deps, userId: string, id: string, monitors: Visible): Promise<IncidentView> {
   const row = await loadOne(deps, id, userId);
-  if (!row) throw notFound();
+  if (!row || !sees(monitors, row.monitor_id)) throw notFound();
+  return incidentView(row);
+}
+
+export async function getIncident(deps: Deps, userId: string, id: string, monitors: Visible): Promise<IncidentDetail> {
+  const incident = await findIncident(deps, userId, id, monitors);
   const [events, alerts, deploys] = await Promise.all([
     deps.prisma.$queryRaw<EventRow[]>`
       SELECT id, at, kind::text AS kind, actor_user_id, data FROM incident_events
@@ -64,7 +73,7 @@ export async function getIncident(deps: Deps, userId: string, id: string): Promi
   ]);
   const deploy = deploys[0];
   return {
-    ...incidentView(row),
+    ...incident,
     timeline: events.map(timelineEvent),
     alerts: alerts.map((a): IncidentAlert => ({
       id: a.id, channelId: a.channel_id, channelName: a.channel_name, channelType: a.channel_type, event: a.event,
@@ -80,27 +89,34 @@ export async function getIncident(deps: Deps, userId: string, id: string): Promi
  * D63: a conditional write, so an ack racing a resolution is safe. Acknowledging an incident that is
  * already acknowledged or resolved writes nothing and answers its current state.
  */
-async function ack(deps: Deps, id: string, actor: string | null, userId?: string): Promise<IncidentRow> {
+async function ack(deps: Deps, id: string, actor: string | null, userId?: string, work?: AckWork): Promise<IncidentRow> {
   const owner = userId ? Prisma.sql`AND user_id = ${userId}::uuid` : Prisma.empty;
   await deps.prisma.$transaction(async (tx) => {
-    const done = await tx.$queryRaw<{ id: string }[]>`
+    if (work) {
+      await work.begin(tx);
+      // The monitor before the incident, as when a monitor is deleted.
+      await tx.$queryRaw`
+        SELECT 1 AS x FROM monitors m JOIN incidents i ON i.monitor_id = m.id WHERE i.id = ${id}::uuid FOR NO KEY UPDATE OF m`;
+    }
+    const done = await tx.$queryRaw<{ id: string; monitor_id: string }[]>`
       UPDATE incidents SET status = 'ACKNOWLEDGED', acknowledged_at = now(), acknowledged_by = ${actor}::uuid
-      WHERE id = ${id}::uuid ${owner} AND status = 'OPEN' RETURNING id`;
+      WHERE id = ${id}::uuid ${owner} AND status = 'OPEN' RETURNING id::text AS id, monitor_id::text AS monitor_id`;
     if (done.length) {
-      const data = actor ? {} : { via: "link" };
+      const data = work ? { via: "app" } : actor ? {} : { via: "link" };
       await tx.$executeRaw`
         INSERT INTO incident_events (incident_id, kind, actor_user_id, data)
         VALUES (${id}::uuid, 'ACKNOWLEDGED', ${actor}::uuid, ${JSON.stringify(data)}::jsonb)`;
+      await work?.acknowledged(tx, done[0]!.monitor_id, id);
     }
-  });
+  }, work?.options);
   const row = await loadOne(deps, id, userId);
   if (!row) throw notFound();
   return row;
 }
 
-export async function acknowledge(deps: Deps, user: User, id: string): Promise<IncidentView> {
-  if (!(await loadOne(deps, id, user.id))) throw notFound();
-  return incidentView(await ack(deps, id, user.id, user.id));
+export async function acknowledge(deps: Deps, user: User, id: string, monitors: Visible, work?: AckWork): Promise<IncidentView> {
+  await findIncident(deps, user.id, id, monitors);
+  return incidentView(await ack(deps, id, user.id, user.id, work));
 }
 
 /** Public updates one incident can have. */

@@ -91,6 +91,22 @@ export class OutboxStore {
       .map(toRow);
   }
 
+  /**
+   * How long a mail about apps' changes must still wait: an hour after the user's last one, and at most 4 in 24
+   * hours. Asked just before sending, because a second row can appear while the first is being sent or was put off.
+   */
+  async appChangesWaitMs(row: OutboxRow): Promise<number> {
+    const { rows } = await this.pool.query<{ ms: number | null }>(
+      `SELECT (extract(epoch FROM greatest(max(delivered_at) + INTERVAL '1 hour',
+                 (array_agg(delivered_at ORDER BY delivered_at DESC))[4] + INTERVAL '24 hours') - now()) * 1000)::float8 AS ms
+       FROM outbox
+       WHERE status = 'DELIVERED' AND delivered_at > now() - INTERVAL '24 hours' AND user_id = $1 AND channel_id IS NULL
+         AND payload->>'kind' = 'app_changes'`,
+      [row.userId],
+    );
+    return Math.max(0, Math.ceil(rows[0]?.ms ?? 0));
+  }
+
   async alreadyDelivered(key: string): Promise<boolean> {
     const { rowCount } = await this.pool.query(
       "SELECT 1 FROM alert_deliveries WHERE idempotency_key = $1 AND delivered",

@@ -52,7 +52,7 @@ const hostPortSchema = (defaultPort?: number) =>
     }
   });
 
-const fields = {
+export const fields = {
   name: z.string().min(1).max(100),
   target: targetSchema,
   method: z.enum(["GET", "HEAD", "POST"]),
@@ -175,7 +175,7 @@ export type CreatePortMonitor = z.infer<typeof createTcpSchema> | z.infer<typeof
 const TIME_ZONES = new Set(["UTC", ...Intl.supportedValuesOf("timeZone")]);
 
 /** The list has one name per zone, and not every browser uses the same one (Asia/Calcutta, Asia/Kolkata): other names are looked up. */
-function isTimeZone(tz: string): boolean {
+export function isTimeZone(tz: string): boolean {
   if (TIME_ZONES.has(tz)) return true;
   if (!/^[A-Z][A-Za-z_]+(\/[A-Z][A-Za-z0-9_+-]*){1,2}$/.test(tz)) return false;
   try {
@@ -198,7 +198,7 @@ const cronExprSchema = z.string()
     }
   });
 
-const schedule = {
+export const schedule = {
   periodS: z.number().int().min(60).max(30 * 24 * 3600),
   cronExpr: cronExprSchema,
   timezone: z.string().max(64).refine(isTimeZone, "Unknown time zone"),

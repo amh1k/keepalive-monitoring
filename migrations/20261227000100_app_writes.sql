@@ -73,9 +73,10 @@ CREATE INDEX app_writes_user_idx ON app_writes (user_id, at);
 CREATE INDEX app_writes_at_idx   ON app_writes (at);
 
 -- Counts one try. One call, so that parallel requests queue at the user's row and each statement below sees what the one
--- before committed. result: ok, gone (no write access any more), grant_limit or user_limit, with the time a place is free.
+-- before committed. result: ok, gone (no write access any more), grant_limit or user_limit, with the time a place is free
+-- (of the later one when both are full).
 CREATE FUNCTION reserve_app_write(p_user uuid, p_grant uuid, per_grant integer, per_user integer)
-RETURNS TABLE (result text, free_at timestamptz) LANGUAGE plpgsql AS $$
+RETURNS TABLE (result text, free_at timestamptz) LANGUAGE plpgsql SET lock_timeout = '5s' AS $$
 DECLARE
   since timestamptz;
 BEGIN
@@ -87,11 +88,14 @@ BEGIN
     RETURN;
   END IF;
   since := clock_timestamp() - INTERVAL '1 hour';
-  RETURN QUERY SELECT 'grant_limit'::text, w.at + INTERVAL '1 hour' FROM app_writes w
-    WHERE w.user_id = p_user AND w.grant_id = p_grant AND w.at > since ORDER BY w.at DESC OFFSET per_grant - 1 LIMIT 1;
-  IF FOUND THEN RETURN; END IF;
-  RETURN QUERY SELECT 'user_limit'::text, w.at + INTERVAL '1 hour' FROM app_writes w
-    WHERE w.user_id = p_user AND w.at > since ORDER BY w.at DESC OFFSET per_user - 1 LIMIT 1;
+  RETURN QUERY
+    SELECT f.limited_by, f.at + INTERVAL '1 hour' FROM (
+      (SELECT 'grant_limit'::text AS limited_by, w.at FROM app_writes w
+       WHERE w.user_id = p_user AND w.grant_id = p_grant AND w.at > since ORDER BY w.at DESC OFFSET per_grant - 1 LIMIT 1)
+      UNION ALL
+      (SELECT 'user_limit'::text, w.at FROM app_writes w
+       WHERE w.user_id = p_user AND w.at > since ORDER BY w.at DESC OFFSET per_user - 1 LIMIT 1)
+    ) f ORDER BY f.at DESC LIMIT 1;
   IF FOUND THEN RETURN; END IF;
   INSERT INTO app_writes (user_id, grant_id) VALUES (p_user, p_grant);
   RETURN QUERY SELECT 'ok'::text, NULL::timestamptz;

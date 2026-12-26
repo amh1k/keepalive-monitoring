@@ -18,7 +18,7 @@ const PASSED_ON = ["content-type", "accept", "mcp-protocol-version", "mcp-method
 /** One message in, one JSON answer out. Nothing is kept between requests: each one gets its own server. */
 async function answer(deps: Deps, req: Req): Promise<Response> {
   const log = req.log ?? deps.log;
-  const server = () => mcpServer(deps, req.tokenUser!.id, log);
+  const server = () => mcpServer(deps, req.tokenUser!, log);
   const headers = new Headers();
   for (const name of PASSED_ON) {
     const value = req.get(name);

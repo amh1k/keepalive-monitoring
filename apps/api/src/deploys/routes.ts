@@ -35,7 +35,7 @@ export function deploysRouter(deps: Deps): Router {
   r.use(requireUser(deps));
   r.get("/", async (req, res) => {
     const { hours, monitorId } = deploysQuery.parse(req.query);
-    res.json({ deploys: await listDeploys(deps, req.user!.id, hours, monitorId) });
+    res.json({ deploys: await listDeploys(deps, req.user!.id, { monitors: "all", hours, monitorId }) });
   });
   return r;
 }

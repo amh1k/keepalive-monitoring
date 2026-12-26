@@ -21,7 +21,7 @@ export function monitorsRouter(deps: Deps): Router {
   };
 
   r.get("/", async (req, res) => {
-    res.json({ monitors: await svc.listMonitors(deps, req.user!.id) });
+    res.json({ monitors: await svc.listMonitors(deps, req.user!.id, "all") });
   });
   r.post("/", async (req, res) => {
     const input = parseCreateMonitor(req.body ?? {});

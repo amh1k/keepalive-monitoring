@@ -2,6 +2,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import type { Deps } from "../app.js";
 import { HttpError } from "../lib/errors.js";
 import { monitorType } from "../monitors/service.js";
+import { among, sees, type Visible } from "../monitors/visible.js";
 import type { NewDeploy } from "./schemas.js";
 
 /** At most this many deploys in one list, the newest. */
@@ -48,9 +49,12 @@ export async function recordDeploy(
   });
 }
 
-/** The user's deploys of services linked to their monitors, or to one of them, newest first. */
-export async function listDeploys(deps: Deps, userId: string, hours: number, monitorId?: string): Promise<DeployView[]> {
-  if (monitorId !== undefined && (await monitorType(deps, userId, monitorId)) === undefined) {
+/** The user's deploys of services linked to `monitors`, or to one of them, newest first. */
+export async function listDeploys(
+  deps: Deps, userId: string, q: { monitors: Visible; hours: number; monitorId?: string | undefined },
+): Promise<DeployView[]> {
+  const { monitors, hours, monitorId } = q;
+  if (monitorId !== undefined && (!sees(monitors, monitorId) || (await monitorType(deps, userId, monitorId)) === undefined)) {
     throw new HttpError(404, "NOT_FOUND", "Monitor not found");
   }
   const one = monitorId === undefined ? Prisma.empty : Prisma.sql`AND m.id = ${monitorId}::uuid`;
@@ -58,7 +62,7 @@ export async function listDeploys(deps: Deps, userId: string, hours: number, mon
     SELECT ${COLUMNS} FROM deploys d
     WHERE d.user_id = ${userId}::uuid AND d.deployed_at > now() - make_interval(hours => ${hours}::int)
       AND d.service IN (SELECT l.service FROM monitor_deploy_links l JOIN monitors m ON m.id = l.monitor_id
-                        WHERE m.user_id = ${userId}::uuid AND m.deleted_at IS NULL ${one})
+                        WHERE m.user_id = ${userId}::uuid AND m.deleted_at IS NULL ${among(monitors, Prisma.sql`m.id`)} ${one})
     ORDER BY d.deployed_at DESC, d.id DESC
     LIMIT ${LIST_LIMIT}`;
   return rows.map(view);
