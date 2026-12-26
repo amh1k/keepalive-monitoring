@@ -1,5 +1,4 @@
 // Browser sign-in for the MCP server: the whole way, and every attack in turn (docs/PRODUCT_SPEC.md 4.13).
-import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Client, type OAuthClientProvider, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -9,22 +8,15 @@ import { resetTag } from "../../src/auth/reset.js";
 import { signLink } from "../../src/lib/links.js";
 import { sessionsRevokedKey } from "../../src/lib/rediskeys.js";
 import { sha256 } from "../../src/lib/tokens.js";
+import { API, challengeOf, CODE_APP, CODE_DOCUMENT, connectSteps, type Fields, LOCAL, newVerifier, type Tokens } from "./connect-helpers.js";
 import { client, closeOwnerDb, makeApp, ownerDb, randomIp, type Session, signInGuest, signUp, silentLog, TEST_LINK_SECRET, type TestApp } from "./helpers.js";
 import { describeDb } from "./setup.js";
 
-const API = "https://api.example.org";
-const CODE_APP = "https://claude.ai/oauth/claude-code-client-metadata";
 const HOSTED_APP = "https://hosted.example.com/oauth/app.json";
 const OTHER_APP = "https://evil.example/oauth/app.json";
-const LOCAL = "http://localhost:41233/callback";
 const HOSTED = "https://hosted.example.com/callback?tenant=7";
 
-type Tokens = { access_token: string; refresh_token: string; token_type: string; expires_in: number; scope: string };
-type Fields = Record<string, string | undefined>;
-
 const sleep = (ms: number) => new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), ms));
-const newVerifier = () => randomBytes(32).toString("base64url");
-const challengeOf = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
 
 describeDb("signing in an app through the browser", () => {
   let t: TestApp;
@@ -51,7 +43,7 @@ describeDb("signing in an app through the browser", () => {
   });
   beforeEach(async () => {
     documents = {
-      [CODE_APP]: { client_id: CODE_APP, client_name: "Claude Code", redirect_uris: ["http://localhost/callback", "http://127.0.0.1/callback"], token_endpoint_auth_method: "none" },
+      [CODE_APP]: CODE_DOCUMENT,
       [HOSTED_APP]: { client_id: HOSTED_APP, client_name: "Hosted", redirect_uris: [HOSTED] },
       [OTHER_APP]: { client_id: OTHER_APP, client_name: "Claude\u202e Code\u200b", redirect_uris: ["https://evil.example/cb", "http://localhost/callback"] },
     };
@@ -62,49 +54,7 @@ describeDb("signing in an app through the browser", () => {
   });
 
   const member = () => signUp(t.app, "connect");
-  const ask = (s: Session, changes: Fields | string = {}, verifier = newVerifier()) => {
-    const fields: Fields = {
-      response_type: "code", client_id: CODE_APP, redirect_uri: LOCAL, code_challenge: challengeOf(verifier), code_challenge_method: "S256",
-      state: "st/a te+&", scope: "read", resource: `${API}/mcp`, ...(typeof changes === "string" ? {} : changes),
-    };
-    const query = new URLSearchParams(Object.entries(fields).filter((e): e is [string, string] => e[1] !== undefined)).toString();
-    return s.c.post("/api/v2/connect").set("Cookie", s.cookie).send({ query: typeof changes === "string" ? query + changes : query });
-  };
-  const answer = (s: Session, id: string, allow = true) => s.c.post(`/api/v2/connect/${id}`).set("Cookie", s.cookie).send({ allow });
-  const form = (path: string, fields: Fields) =>
-    request(t.app).post(path).set("X-Forwarded-For", randomIp()).type("form")
-      .send(Object.fromEntries(Object.entries(fields).filter((e) => e[1] !== undefined)));
-  const token = (fields: Fields) => form("/oauth/token", fields);
-  const mcp = (bearer: string) =>
-    request(t.app).post("/mcp").set("X-Forwarded-For", randomIp()).set("Accept", "application/json, text/event-stream")
-      .set("Authorization", `Bearer ${bearer}`).send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_monitors", arguments: {} } });
-  const works = async (bearer: string) => {
-    const status = (await mcp(bearer)).status;
-    expect([200, 401]).toContain(status);
-    return status === 200;
-  };
-  const refused = (res: request.Response, error = "invalid_grant") => expect([res.status, res.body.error]).toEqual([400, error]);
-
-  /** The user presses Allow: the code, and all that the app needs to trade it. */
-  async function allowed(s: Session, changes: Fields = {}): Promise<Fields & { code: string }> {
-    const verifier = newVerifier();
-    const asked = await ask(s, changes, verifier);
-    expect(asked.status, asked.text).toBe(200);
-    const res = await answer(s, asked.body.question.id);
-    expect(res.status, res.text).toBe(200);
-    return {
-      grant_type: "authorization_code", code: new URL(res.body.url).searchParams.get("code")!, code_verifier: verifier,
-      client_id: changes.client_id ?? CODE_APP, redirect_uri: changes.redirect_uri ?? LOCAL,
-    };
-  }
-  async function connect(s: Session, changes: Fields = {}): Promise<Tokens> {
-    const res = await token(await allowed(s, changes));
-    expect(res.status, res.text).toBe(200);
-    return res.body;
-  }
-  const renewal = (refresh_token: string, more: Fields = {}) => token({ grant_type: "refresh_token", refresh_token, client_id: CODE_APP, ...more });
-  const connections = async (s: Session) =>
-    (await s.c.get("/api/v2/connections").set("Cookie", s.cookie)).body.connections as { id: string; name: string; host: string; lastUsedAt: string | null }[];
+  const { ask, answer, form, token, renewal, mcp, works, refused, allowed, connect, connections } = connectSteps(() => t);
   /** Moves a stored time into the past. */
   const age = (table: string, column: string, hashed: string, secret: string, seconds: number) =>
     ownerDb().query(`UPDATE ${table} SET ${column} = ${column} - make_interval(secs => $2) WHERE ${hashed} = $1`, [sha256(secret), seconds]);
@@ -137,7 +87,9 @@ describeDb("signing in an app through the browser", () => {
         token_type: "Bearer", expires_in: 3600, scope: "read",
       }]);
       expect(await works(res.body.access_token)).toBe(true);
-      expect(await connections(s)).toEqual([{ id: expect.any(String), name: "Claude Code", host: "claude.ai", createdAt: expect.any(String), lastUsedAt: expect.any(String) }]);
+      expect(await connections(s)).toEqual([{
+        id: expect.any(String), name: "Claude Code", host: "claude.ai", returnHost: null, access: "read", monitors: null, createdAt: expect.any(String), lastUsedAt: expect.any(String),
+      }]);
 
       const next = await renewal(res.body.refresh_token);
       expect(next.status).toBe(200);
@@ -157,19 +109,22 @@ describeDb("signing in an app through the browser", () => {
       expect((await connect(s, app)).scope).toBe("read");
     });
 
-    it("the official MCP client signs in, reads, renews and is sent to sign in again after Remove", async () => {
+    it.each([
+      { by: "its document", registration: "", app: { name: "Claude Code", host: "claude.ai" } },
+      { by: "registering", registration: "on", app: { name: "Test", host: null } },
+    ])("the official MCP client, known by $by, signs in, reads, renews and is sent to sign in again after Remove", async ({ registration, app }) => {
       const server = createServer().listen(0, "127.0.0.1");
       await new Promise((resolve) => server.once("listening", resolve));
       // The app must know its own address, so it is made after the port is known.
       const origin = `http://localhost:${(server.address() as AddressInfo).port}`;
-      const own = await makeApp({ KA_MCP: "on", KA_API_URL: origin });
+      const own = await makeApp({ KA_MCP: "on", KA_API_URL: origin, KA_MCP_REGISTRATION: registration });
       own.deps.fetchDocument = t.deps.fetchDocument!;
       server.on("request", own.app);
       try {
         const s = await signUp(own.app, "connect");
         const saved: { client?: never; tokens?: Tokens; verifier?: string; url?: URL; discovery?: never } = {};
         const authProvider = {
-          redirectUrl: LOCAL, clientMetadataUrl: CODE_APP, state: () => "the-state",
+          redirectUrl: LOCAL, ...(!registration && { clientMetadataUrl: CODE_APP }), state: () => "the-state",
           clientMetadata: { client_name: "Test", redirect_uris: [LOCAL], token_endpoint_auth_method: "none" },
           clientInformation: () => saved.client, saveClientInformation: (c: never) => void (saved.client = c),
           tokens: () => saved.tokens, saveTokens: (x: Tokens) => void (saved.tokens = x),
@@ -188,9 +143,11 @@ describeDb("signing in an app through the browser", () => {
         // No token yet: it reads the documents and opens the browser.
         const first = await start();
         expect(first.connected).toBe(false);
-        expect(saved.url!.origin + saved.url!.pathname).toBe("http://localhost:5173/app/connect");
-        const { question } = (await s.c.post("/api/v2/connect").set("Cookie", s.cookie).send({ query: saved.url!.search.slice(1) })).body;
-        expect(question.app).toEqual({ name: "Claude Code", host: "claude.ai" });
+        expect(saved.url!.origin + saved.url!.pathname).toBe(registration ? `${origin}/oauth/authorize` : "http://localhost:5173/app/connect");
+        const page = registration ? (await fetch(saved.url!, { redirect: "manual" })).headers.get("location")! : saved.url!.href;
+        expect(page).toBe(`http://localhost:5173/app/connect${saved.url!.search}`);
+        const { question } = (await s.c.post("/api/v2/connect").set("Cookie", s.cookie).send({ query: new URL(page).search.slice(1) })).body;
+        expect(question.app).toEqual(app);
         const back = new URL((await answer(s, question.id)).body.url);
         await first.transport.finishAuth(back.searchParams);
         expect(saved.tokens!.refresh_token).toMatch(/^kar_/);
