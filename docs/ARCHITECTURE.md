@@ -253,7 +253,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 |---|---|
 | Internet → core VM | Cloudflare in front; VM firewall allows only 80/443 and SSH by key; TLS everywhere on the public path |
 | Browser → web app and API | A strict Content-Security-Policy on both, and HSTS per host (product spec, section 12) |
-| AI assistant → `/mcp` | An API token with the scope `read`, sent as a bearer token; no cookies; requests with a foreign `Origin` refused; limits per token and per address. It reaches only read functions, and answers leave out secrets (product spec, section 4.13) |
+| AI assistant → `/mcp` | An API token with the scope `read`, sent as a bearer token; no cookies; requests with a foreign `Origin` refused; limits per user and per address. It reaches only read functions, and answers leave out secrets (product spec, section 4.13) |
 | Services ↔ Postgres / Redis | Private Docker network on one host; no published ports; passwords set. TLS would be enabled if they ever move to other machines |
 | Scheduler → probes | HMAC-signed batches with timestamps (30 s replay window); Lambda concurrency capped so a leaked URL can't run up a bill |
 | Probes → monitored sites | SSRF protection enforced at connection time (private, loopback, link-local, metadata and reserved ranges blocked after DNS resolution); redirects not followed by default; per-host rate caps |

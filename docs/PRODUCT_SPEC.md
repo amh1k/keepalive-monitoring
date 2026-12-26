@@ -200,7 +200,7 @@ The probe decides whether a check is up from every rule of its monitor (status r
 
 ### 4.6 Deploy awareness
 - **Generic deploy webhook:** `POST /api/v2/deploys` with `Authorization: Bearer ka_…` and `{ service, version, commit?, url? }`. A one-line `curl` goes in any CI pipeline. It answers 201, or 200 when the service's newest deploy is the same version and commit and at most 10 minutes old, with `linkedMonitors`. 60 requests an hour per token.
-- **API tokens:** a member can have 5. A token is shown once and can be revoked at any time. It has one scope, chosen when it is made: `deploys:write` (the default) reports deploys, `read` reads through the MCP server (section 4.13). Neither can do the other. A password reset doesn't revoke tokens; the page and the mail afterwards say how many still work and how many can read.
+- **API tokens:** a member can have 5. A token is shown once and can be revoked at any time. It has one scope, chosen when it is made: `deploys:write` (the default) reports deploys, `read` reads through the MCP server (section 4.13). Neither can do the other. A password reset doesn't revoke tokens; the page and the mail afterwards say how many still work and how many can read. While `KA_MCP` is off, tokens with `read` open nothing and aren't counted there; they work again when it is switched on.
 - **Linking:** a monitor of any type, cron jobs included, names up to 5 services whose deploys belong to it.
 - **GitHub integration [Proposal, phase 6]:** a GitHub webhook on `deployment_status` or `push` to the default branch.
 - Deploys show as vertical markers on every chart of the linked monitors. Regressions and incidents within a configurable window (default 15 min) after a deploy are tagged "possibly caused by deploy X".
@@ -304,21 +304,25 @@ For recruiters and engineers. Live numbers, refreshed every few seconds:
 ### 4.13 Reading with an AI assistant (MCP)
 `POST https://api.<domain>/mcp` is a server for the Model Context Protocol. An assistant such as Claude Code uses it to answer "which of my monitors are down, and why?" It only reads. It is off (404) unless the API has `KA_MCP=on`; the web app shows the token choice and the setup command with `VITE_MCP=on`.
 
-- **Connecting:** a member makes a token for reading in Settings, then runs `claude mcp add --transport http keepalive https://api.<domain>/mcp --header "Authorization: Bearer <token>"`. Other clients need the same address and header. There is no OAuth, so a client that can't send its own header can't connect: ChatGPT offers OAuth or no sign-in only.
+- **Connecting:** a member makes a token for reading in Settings, then runs `claude mcp add --transport http keepalive https://api.<domain>/mcp --header "Authorization: Bearer <token>"`. Other clients need the same address and header. There is no OAuth, so a client that can't send its own header can't connect: by its documentation, ChatGPT offers OAuth or no sign-in only. The documentation of claude.ai's custom connectors describes request headers; we haven't tested that.
 - **Protocol:** Streamable HTTP without sessions and without event streams: one message per POST, one JSON answer. It serves revision 2026-07-28 and the ones before it that start with `initialize`. GET and DELETE are 405. An `Origin` header other than the web app's is 403.
 - **Tools:** all are marked read-only, with a schema for input and output. Times are ISO 8601 in UTC.
 
 | Tool | Returns |
 |---|---|
-| `list_monitors` (`status`) | Status, last check, each region's newest answer, the open incident. At most 50 |
-| `get_monitor` (`monitorId`, `rounds` up to 30) | Settings and thresholds, each region's newest result with its phases, the last rounds with each region's answer |
+| `list_monitors` (`status`) | Status, last check (null: none in the last 2 days), each region's newest answer, the open incident. At most 50 |
+| `get_monitor` (`monitorId`, `rounds` up to 30) | Settings and thresholds, each region's newest result of the last 24 hours with its phases, the last rounds with each region's answer. For a round older than 2 days the answers aren't looked up: `regions` is null |
 | `list_incidents` (`status`, `monitorId`, `limit` up to 50) | Start, end, error class, regions, diagnosis |
 | `get_incident` (`incidentId`) | The same, with the timeline and alerts (the last 50 of each) and the suspected deploy |
 | `list_deploys` (`hours` up to 48, `monitorId`, `limit` up to 50) | Deploys of linked services |
 
-- **Never in an answer:** request header names and values, the request body, channel names, addresses and URLs, tokens, ping URLs and their prefix, resolved addresses, the account's email. Query strings are cut from every URL, also inside error texts, because they can hold keys. An alert's error is only a status or a code: the full text can name the receiving host.
+- **Never in an answer:** request header names and values, the request body, channel names, addresses and URLs, tokens, ping URLs and their prefix, resolved addresses, the account's email. An alert's error is only a status or a code: the full text can name the receiving host.
+- **Query strings** can hold keys, so they are cut and replaced by `?…`:
+  - A monitor's address and a deploy's link end at the first `?` or `#`. This always holds. The path before it is shown, so a key in the path is shown too.
+  - From a check's error, the values of the monitor's own query string (and fragment) are removed wherever they appear: as typed, percent-encoded, as HTML entities or escaped as in JSON, in upper or lower case. Values of 1 to 3 characters are removed only as `name=value` or as part of a query string. A site that changes a value in another way (Base64, a part of it, other spacing) can still show it.
+  - In all other free text (names, versions, public updates, the diagnosis, and other addresses in an error) whatever looks like a query string is cut: from a `?` up to the next space, quote or angle bracket, from a `#` after a slash, and later `&name=value` pairs. A key written in another form stays.
 - **Text from outside** (names, error details, versions) can hold instructions meant for the assistant. It stays in its own fields, on one line, cut to a fixed length and without invisible characters. The server's instructions say that it is data. This lowers the risk and doesn't remove it. An error detail can hold the start of the monitored site's answer, and a site that repeats request headers in it would show them there, as in the web app.
-- **Limits:** 300 requests per 15 minutes per token; 60 per 15 minutes per address for unknown tokens. Without Redis all pass, as with the other limits.
+- **Limits:** 300 requests per 15 minutes per user, for all their tokens together; 60 per 15 minutes per address for unknown tokens. Without Redis all pass, as with the other limits.
 
 ---
 
