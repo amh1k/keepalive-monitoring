@@ -11,3 +11,6 @@ export const hostOf = (target: string): string => (/^\[([^\]]*)\]/.exec(target) 
 
 /** Whether the target is an address, which needs no DNS lookup. */
 export const isIpTarget = (target: string) => target.startsWith("[") || /^\d+(\.\d+){3}$/.test(hostOf(target));
+
+/** Every type by the name the monitor form gives it. */
+export const TYPE_NAMES: Record<MonitorType, string> = { HTTP: "HTTP status", KEYWORD: "Keyword", ...PORT_TYPES, HEARTBEAT: "Cron job" };

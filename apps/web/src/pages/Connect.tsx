@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Link, useLocation } from "react-router";
 import { api, ApiError } from "../api/client";
 import { keys } from "../api/queries";
-import type { ConnectAnswer, ConnectQuestion } from "../api/types";
+import type { ConnectAnswer, ConnectQuestion, ConnectReply } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import { dropRequest, keptRequest } from "../auth/connectRequest";
 import { browser } from "../auth/redirect";
@@ -16,17 +16,18 @@ import { cx } from "../landing/motion";
 import a from "./Auth.module.css";
 import c from "./Connect.module.css";
 import { NotFound } from "./NotFound";
+import { ALL_READ, AccessChoice, useAccessChoice } from "./AccessChoice";
 
 const TIMEOUT_MS = 20_000;
 
 /** The API only gives http and https addresses. A script here would run as our page, so this looks once more. */
 const isWeb = (url: string) => /^https?:\/\//.test(url);
 
-function Panel({ title, children }: { title: string; children: ReactNode }) {
+function Panel({ title, children, ref }: { title: string; children: ReactNode; ref?: Ref<HTMLDivElement> }) {
   return (
     <section className={cx(a.page, c.page)}>
       <h1>{title}</h1>
-      <div className={cx(ex.ex, a.panel, a.sent, c.panel)}>{children}</div>
+      <div ref={ref} className={cx(ex.ex, a.panel, a.sent, c.panel)}>{children}</div>
     </section>
   );
 }
@@ -63,14 +64,21 @@ const BackLink = ({ host, url }: { host: string; url: string }) =>
     </p>
   ) : null;
 
-/** The question itself. The host is the first thing said, because the app chose its own name. */
+/**
+ * The question itself. The host is the first thing said, because the app chose its own name. An app without a proven
+ * host has only the address its answer goes to, so that comes first then.
+ */
 function Ask({ q, email }: { q: ConnectQuestion; email: string }) {
   const qc = useQueryClient();
   const settled = useSettled();
   const [done, setDone] = useState<{ allow: boolean; url: string } | null>(null);
-  const answer = useMutation<{ url: string }, ApiError, boolean>({
-    mutationFn: (allow) => api<{ url: string }>(`/api/v2/connect/${q.id}`, { method: "POST", json: { allow }, timeoutMs: TIMEOUT_MS }),
-    onSuccess: ({ url }, allow) => {
+  const offered = features.mcpWrite ? q.choice : undefined;
+  const choice = useAccessChoice();
+  const [missing, setMissing] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  const answer = useMutation<{ url: string }, ApiError, ConnectReply>({
+    mutationFn: (reply) => api<{ url: string }>(`/api/v2/connect/${q.id}`, { method: "POST", json: reply, timeoutMs: TIMEOUT_MS }),
+    onSuccess: ({ url }, { allow }) => {
       dropRequest();
       setDone({ allow, url });
       // After a no, another site only gets the browser when the user asks for it. A program on this computer waits
@@ -82,13 +90,32 @@ function Ask({ q, email }: { q: ConnectQuestion; email: string }) {
     },
   });
 
+  const onAllow = () => {
+    if (!offered) return answer.mutate({ allow: true });
+    const none = choice.monitors !== "all" && choice.monitors.length === 0;
+    setMissing(none);
+    if (none) return panel.current?.querySelector<HTMLElement>('[name="monitor"]')?.focus();
+    answer.mutate({ allow: true, access: choice.access, monitors: choice.monitors });
+  };
+  const app = q.app.host === null ? `The app that calls itself "${q.app.name}"` : q.app.name;
+  const returnTo = (
+    <div>
+      <dt>The answer goes to</dt>
+      <dd>
+        <span className={cx(q.app.host === null ? c.first : c.plain)} data-testid="return-to">
+          {q.returnTo.thisComputer ? `a program on this computer (${q.returnTo.host})` : q.returnTo.host}
+        </span>
+      </dd>
+    </div>
+  );
+
   if (done) {
     return (
       <Panel title={done.allow ? "Allowed" : "Not allowed"}>
         <p role="status">
           {done.allow
-            ? `${q.app.name} can now read your account. You can remove it in Settings.`
-            : `${q.app.name} can't read your account.`}{" "}
+            ? `${app} can now ${offered ? choice.allowed : "read your account"}. You can remove it in Settings.`
+            : `${app} can't read your account.`}{" "}
           {q.returnTo.thisComputer ? "You can close this tab." : done.allow && `Going back to ${q.returnTo.host}.`}
         </p>
         {/* Not after a yes: the address holds a code that works once, and a second visit would disconnect the app. */}
@@ -97,39 +124,57 @@ function Ask({ q, email }: { q: ConnectQuestion; email: string }) {
     );
   }
   return (
-    <Panel title="Allow this app to read your account?">
+    <Panel title={offered ? "Allow this app to use your account?" : "Allow this app to read your account?"} ref={panel}>
       <dl className={c.facts}>
+        {q.app.host === null && returnTo}
         <div>
           <dt>App</dt>
           <dd>
-            <b data-testid="app-host">{q.app.host}</b>
-            <span>
-              calls itself <bdi data-testid="app-name">{q.app.name}</bdi>
-            </span>
+            {q.app.host === null ? (
+              <span className={c.plain}>
+                The app didn&apos;t prove who it is. It calls itself <bdi data-testid="app-name">{q.app.name}</bdi>.
+              </span>
+            ) : (
+              <>
+                <b data-testid="app-host">{q.app.host}</b>
+                <span>
+                  calls itself <bdi data-testid="app-name">{q.app.name}</bdi>
+                </span>
+              </>
+            )}
           </dd>
         </div>
         <div>
           <dt>Your account</dt>
           <dd>{email}</dd>
         </div>
-        <div>
-          <dt>It can read</dt>
-          <dd>Monitors with their settings and checks, incidents, alerts and deploys. It can&apos;t change anything.</dd>
-        </div>
-        <div>
-          <dt>The answer goes to</dt>
-          <dd data-testid="return-to">{q.returnTo.thisComputer ? `a program on this computer (${q.returnTo.host})` : q.returnTo.host}</dd>
-        </div>
+        {!offered && (
+          <div>
+            <dt>It can read</dt>
+            <dd>{ALL_READ}</dd>
+          </div>
+        )}
+        {q.app.host !== null && returnTo}
       </dl>
+      {offered && (
+        <AccessChoice
+          offered={offered}
+          choice={choice}
+          missing={missing && choice.monitors !== "all" && choice.monitors.length === 0}
+        />
+      )}
       {q.returnTo.thisComputer && (
-        <p className={c.warn}>Any program on this computer can ask in the name of {q.app.host}. Continue only if you just started this yourself.</p>
+        <p className={c.warn}>
+          {q.app.host !== null && `Any program on this computer can ask in the name of ${q.app.host}. `}Continue only if you just started this
+          yourself.
+        </p>
       )}
       <p className={a.quiet}>What the app reads goes to the company that runs it. You can remove the app in Settings at any time.</p>
       <div className={c.actions}>
-        <button type="button" className={cx(s.btn, s.primary)} disabled={!settled || answer.isPending} onClick={() => answer.mutate(true)}>
-          Allow
+        <button type="button" className={cx(s.btn, s.primary)} disabled={!settled || answer.isPending} onClick={onAllow}>
+          {offered ? choice.button : "Allow"}
         </button>
-        <button type="button" className={cx(s.btn, s.line)} disabled={answer.isPending} onClick={() => answer.mutate(false)}>
+        <button type="button" className={cx(s.btn, s.line)} disabled={answer.isPending} onClick={() => answer.mutate({ allow: false })}>
           Deny
         </button>
       </div>
@@ -208,7 +253,8 @@ export function Connect() {
       </Panel>
     );
   }
-  return <Ask q={asked.data.question} email={me.data?.email ?? ""} />;
+  // A key per request: what was chosen for one isn't there for the next.
+  return <Ask key={asked.data.question.id} q={asked.data.question} email={me.data?.email ?? ""} />;
 }
 
 export default Connect;
