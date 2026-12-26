@@ -1,8 +1,9 @@
 # Production deploy (M3 plan, Task 10; spec 12.5, D39). Called by CI's deploy job once every CI
-# job passes for a push to v2, or run by hand on v2. (workflow_run is not used: GitHub runs it only
-# from the default branch, which stays main until the cutover.) Builds multi-arch images natively,
-# deploys the probe Lambdas with OpenTofu over OIDC, ships the release to the VM over SSH and syncs
-# the alert rules to Grafana Cloud.
+# job passes for a push to v2 that changes more than documentation, or run by hand on v2.
+# (workflow_run is not used: GitHub runs it only from the default branch, which stays main until the
+# cutover.) Builds multi-arch images natively, deploys the probe Lambdas with OpenTofu over OIDC,
+# ships the release to the VM over SSH, syncs the alert rules to Grafana Cloud and records the
+# released commit.
 name: Deploy
 
 on:
@@ -106,6 +107,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs: # for the released job
+      attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -154,6 +157,8 @@ jobs:
     environment: production
     permissions:
       contents: read
+    outputs: # for the released job
+      attempt: ${{ github.run_attempt }}
     env:
       HOST: ${{ secrets.KA_DEPLOY_HOST }}
       KA_DOMAIN: ${{ vars.KA_DOMAIN }}
@@ -193,6 +198,8 @@ jobs:
     environment: production
     permissions:
       contents: read
+    outputs: # for the released job
+      attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -211,3 +218,19 @@ jobs:
             docker run --rm -v "$RUNNER_TEMP/rules:/rules:ro" \
             -e MIMIR_ADDRESS -e MIMIR_TENANT_ID -e MIMIR_API_KEY \
             grafana/mimirtool:3.2.7 rules sync /rules/alerts.yaml
+
+  # Records a complete deploy: GitHub stores a deployment to `released` with the commit, and
+  # .github/scripts/needs-deploy.sh compares later pushes with it. Only when all three jobs ran in this
+  # attempt: when some are re-run later, another deploy may have run in between.
+  released:
+    needs: [probes, vm, alerts]
+    if: >-
+      needs.probes.outputs.attempt == github.run_attempt &&
+      needs.vm.outputs.attempt == github.run_attempt &&
+      needs.alerts.outputs.attempt == github.run_attempt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: released
+    permissions: {}
+    steps:
+      - run: echo "Released $SHA"

@@ -222,7 +222,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: shellcheck
-        run: shellcheck infra/bootstrap/*.sh infra/backup/*.sh infra/aws/*.sh
+        run: shellcheck infra/bootstrap/*.sh infra/backup/*.sh infra/aws/*.sh .github/scripts/*.sh
       - name: Dev database for the backup test
         run: npm run infra:up
       - name: Compose, Caddy, collector, deploy and backup checks
@@ -251,12 +251,48 @@ jobs:
           unzip -l dist/probe.zip | grep -q ' bootstrap$'
           file dist/probe/bootstrap | grep -q 'ARM aarch64'
 
-  # Production deploy (deploy.yml) after every job above passes for a push to v2. Never on PRs.
-  deploy:
+  # Documentation doesn't need a deploy. It runs after the checks, so re-running a check decides again.
+  # A failed step leaves the output empty, and then the deploy job runs.
+  changes:
     needs: [node, go, proto, e2e, infra]
     if: >-
       !cancelled() && !failure() &&
       github.event_name == 'push' && github.ref == 'refs/heads/v2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      deployments: read
+    outputs:
+      deploy: ${{ steps.decide.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v7
+        continue-on-error: true
+        timeout-minutes: 5
+        with:
+          fetch-depth: 0 # the last released commit can be any number of commits back
+      - name: Compare with the last complete deploy
+        id: decide
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/needs-deploy.sh "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+
+  # Production deploy (deploy.yml) after every check above passes for a push to v2, unless the changes
+  # job says it isn't needed. Never on PRs. The checks are named one by one because failure() would
+  # also be true for a failed changes job, which must not stop a deploy. e2e is skipped on a push.
+  deploy:
+    needs: [node, go, proto, e2e, infra, changes]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' && github.ref == 'refs/heads/v2' &&
+      needs.node.result == 'success' &&
+      needs.go.result == 'success' &&
+      needs.proto.result == 'success' &&
+      needs.infra.result == 'success' &&
+      (needs.e2e.result == 'success' || needs.e2e.result == 'skipped') &&
+      needs.changes.outputs.deploy != 'false'
     permissions:
       contents: read
       packages: write
