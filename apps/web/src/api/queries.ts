@@ -12,6 +12,7 @@ import { api, ApiError } from "./client";
 import { holdPingUrl } from "./pingUrl";
 import type {
   ApiToken,
+  TokenScope,
   Provider,
   SignInMethods,
   Alert,
@@ -549,12 +550,15 @@ export function useTokens(): UseQueryResult<ApiToken[]> {
 }
 
 /** Hands the secret to `show`. It is not in the result: results stay in the mutation cache. */
-export function useCreateToken(show: (token: ApiToken, secret: string) => void): UseMutationResult<ApiToken, ApiError, string> {
+export function useCreateToken(
+  show: (token: ApiToken, secret: string) => void,
+): UseMutationResult<ApiToken, ApiError, { name: string; scope: TokenScope }> {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (name) => {
+    mutationFn: async ({ name, scope }) => {
       const { token, secret } = await api<{ token: ApiToken; secret: string }>("/api/v2/tokens", {
-        method: "POST", json: { name }, timeoutMs: TIMEOUT_MS,
+        // Without a scope it is for deploys, also for an API that doesn't know scopes yet.
+        method: "POST", json: { name, ...(scope !== "deploys:write" && { scope }) }, timeoutMs: TIMEOUT_MS,
       });
       show(token, secret);
       return token;

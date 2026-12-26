@@ -385,5 +385,8 @@ export type Regression = {
   deploy: { service: string; version: string; deployedAt: string } | null;
 };
 
+/** What a token is for: one thing each. */
+export type TokenScope = "deploys:write" | "read";
+
 /** A token as the list shows it. The token itself is only in the answer that creates it. */
-export type ApiToken = { id: string; name: string; tokenPrefix: string; createdAt: string; lastUsedAt: string | null };
+export type ApiToken = { id: string; name: string; tokenPrefix: string; scopes: string[]; createdAt: string; lastUsedAt: string | null };

@@ -10,7 +10,7 @@ import { renderApp } from "../render";
 import { apiError, guest, member, server, url } from "../server";
 
 const SECRET = `ka_${"Ab3-".repeat(10)}xyz`;
-const token = (over: Partial<ApiToken> = {}): ApiToken => ({ id: "t1", name: "CI", tokenPrefix: "ka_Ab3-", createdAt: isoAt(T), lastUsedAt: null, ...over });
+const token = (over: Partial<ApiToken> = {}): ApiToken => ({ id: "t1", name: "CI", tokenPrefix: "ka_Ab3-", scopes: ["deploys:write"], createdAt: isoAt(T), lastUsedAt: null, ...over });
 
 let tokens: ApiToken[];
 let posts: unknown[];
@@ -27,9 +27,9 @@ function stub(user: object = member) {
     http.get(url("/api/v2/monitors"), () => HttpResponse.json({ monitors: [summary(MID, "Shop")] })),
     http.get(url("/api/v2/tokens"), () => (gets++, HttpResponse.json({ tokens }))),
     http.post(url("/api/v2/tokens"), async ({ request }) => {
-      const body = (await request.json()) as { name: string };
+      const body = (await request.json()) as { name: string; scope?: string };
       posts.push(body);
-      tokens = [...tokens, token({ id: "t9", name: body.name })];
+      tokens = [...tokens, token({ id: "t9", name: body.name, scopes: [body.scope ?? "deploys:write"] })];
       return HttpResponse.json({ token: tokens.at(-1), secret: SECRET }, { status: 201 });
     }),
     http.delete(url("/api/v2/tokens/:id"), ({ params }) => {
@@ -175,11 +175,75 @@ describe("API tokens", () => {
     expect(screen.queryByText("API tokens")).toBeNull();
     unmount();
     vi.spyOn(features, "deploys", "get").mockReturnValue(false);
+    vi.spyOn(features, "mcp", "get").mockReturnValue(false);
     stub();
     renderApp("/app/settings");
     await screen.findByTestId("method-password");
     expect(screen.queryByText("API tokens")).toBeNull();
     expect(gets).toBe(0);
+  });
+});
+
+describe("tokens for AI assistants", () => {
+  const purpose = (ex: HTMLElement) => within(ex).findByLabelText("What it is for");
+  const setup = () => screen.queryByLabelText("Command that adds Keepalive to Claude Code");
+
+  it("a token can be made for reading, and the list says what each is for", async () => {
+    tokens = [token({ id: "t1", name: "CI" })];
+    stub();
+    renderApp("/app/settings");
+    const ex = await panel();
+    expect(await purpose(ex)).toHaveValue("deploys:write");
+    await userEvent.selectOptions(await purpose(ex), "read");
+    await userEvent.type(within(ex).getByLabelText("Name of a new token"), "Claude Code");
+    await userEvent.click(within(ex).getByRole("button", { name: "Create token" }));
+    const box = await within(ex).findByRole("group", { name: "New API token" });
+    expect(posts).toEqual([{ name: "Claude Code", scope: "read" }]);
+    expect(box).toHaveTextContent("Copy it now: it can't be shown again. Your assistant needs it to read your monitors.");
+    expect(box).not.toHaveTextContent("pipeline");
+    expect(await within(ex).findByTestId("token-t9")).toHaveTextContent("reads monitors");
+    expect(within(ex).getByTestId("token-t1")).toHaveTextContent("records deploys");
+
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await userEvent.click(screen.getByRole("button", { name: "Revoke Claude Code" }));
+    expect(confirm.mock.calls[0]?.[0]).toMatch(/"Claude Code".*Assistants that use it can't read your monitors any more/);
+    expect(confirm.mock.calls[0]?.[0]).not.toMatch(/deploys/);
+  });
+
+  it("shows how to connect, never with the token in it", async () => {
+    stub();
+    const { ex } = await create();
+    const command = within(ex).getByLabelText("Command that adds Keepalive to Claude Code");
+    const text = `claude mcp add --transport http keepalive ${url("/mcp")} --header "Authorization: Bearer YOUR_TOKEN"`;
+    expect(command.textContent?.replace(/\s*\\\n\s*/g, " ")).toBe(text);
+    expect(command).not.toHaveTextContent(SECRET);
+    const writeText = vi.fn((_: string) => Promise.resolve());
+    vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText }, configurable: true } }));
+    fireEvent.click(within(ex).getByRole("button", { name: "Copy setup command" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(command.textContent));
+  });
+
+  it("with the switch off everything is as before", async () => {
+    vi.spyOn(features, "mcp", "get").mockReturnValue(false);
+    tokens = [token()];
+    stub();
+    const { ex } = await create();
+    expect(posts).toEqual([{ name: "GitHub Actions" }]);
+    expect(within(ex).queryByLabelText("What it is for")).toBeNull();
+    expect(setup()).toBeNull();
+    expect(ex).toHaveTextContent("for deploys only, at most 5");
+    expect(within(ex).getByTestId("token-t1")).not.toHaveTextContent("records deploys");
+  });
+
+  it("with only this switch on, tokens are for reading", async () => {
+    vi.spyOn(features, "deploys", "get").mockReturnValue(false);
+    stub();
+    const { ex } = await create("Claude Code");
+    expect(posts).toEqual([{ name: "Claude Code", scope: "read" }]);
+    expect(within(ex).queryByLabelText("What it is for")).toBeNull();
+    expect(setup()).toBeInTheDocument();
+    expect(screen.queryByLabelText("Command that records a deploy")).toBeNull();
+    expect(ex).toHaveTextContent("for reading only, at most 5");
   });
 });
 

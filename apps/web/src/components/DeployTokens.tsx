@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { API_URL, type ApiError } from "../api/client";
 import { useCreateToken, useRevokeToken, useTokens } from "../api/queries";
-import type { ApiToken } from "../api/types";
+import type { ApiToken, TokenScope } from "../api/types";
+import { features } from "../features";
 import ex from "../landing/exhibit.module.css";
 import { cx } from "../landing/motion";
 import s from "./app.module.css";
@@ -17,6 +18,13 @@ const NAME_LENGTH = 100;
 const COMMAND = `curl -fsS -X POST ${API_URL}/api/v2/deploys \\
   -H "Authorization: Bearer $KEEPALIVE_TOKEN" -H 'Content-Type: application/json' \\
   -d '{"service":"api","version":"1.4.2","commit":"a1b2c3d","url":"https://github.com/me/app/actions/runs/1"}'`;
+
+/** Not a variable, as above: with an empty one this would still run, and store no token. */
+const MCP_COMMAND = `claude mcp add --transport http keepalive ${API_URL}/mcp \\
+  --header "Authorization: Bearer YOUR_TOKEN"`;
+
+const PURPOSES: Record<TokenScope, string> = { "deploys:write": "Recording deploys", read: "Reading monitors with an AI assistant" };
+const reads = (t: ApiToken) => t.scopes?.includes("read") ?? false;
 
 function useCopy() {
   const [said, setSaid] = useState("");
@@ -34,7 +42,7 @@ function useCopy() {
 }
 
 /** The new token, in full. It takes the focus when it appears, because it can't be read again later. */
-function Secret({ name, secret, onDone }: { name: string; secret: string; onDone: () => void }) {
+function Secret({ name, secret, read, onDone }: { name: string; secret: string; read: boolean; onDone: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const code = useRef<HTMLElement>(null);
   const { said, copy } = useCopy();
@@ -48,7 +56,11 @@ function Secret({ name, secret, onDone }: { name: string; secret: string; onDone
         <code ref={code} data-testid="token-secret">
           {secret}
         </code>
-        <p>Copy it now: it can't be shown again. Store it as a secret of your pipeline, for example as KEEPALIVE_TOKEN.</p>
+        <p>
+          {`Copy it now: it can't be shown again. ${read
+            ? "Your assistant needs it to read your monitors."
+            : "Store it as a secret of your pipeline, for example as KEEPALIVE_TOKEN."}`}
+        </p>
         <div className={st.actions}>
           <button type="button" className={cx(s.btn, s.line, s.sm)} onClick={() => void copy("token", secret, code.current)}>
             Copy token
@@ -71,6 +83,7 @@ function TokenRow({ t, revoking, error, onRevoke }: { t: ApiToken; revoking: boo
       <span className={st.name}>
         <b>{t.name}</b>
         <span className={s.mono}>{t.tokenPrefix}…</span>
+        {features.mcp && <span>{reads(t) ? "reads monitors" : "records deploys"}</span>}
       </span>
       <span className={st.used}>
         <span>{t.lastUsedAt ? `last used ${utcWhen(t.lastUsedAt)} UTC` : "never used"}</span>
@@ -88,7 +101,30 @@ function TokenRow({ t, revoking, error, onRevoke }: { t: ApiToken; revoking: boo
   );
 }
 
-/** API tokens: they let a CI job record deploys, and nothing else. */
+/** A command to run elsewhere, with a button that copies it. */
+function Command({ intro, label, code, note, copyLabel }: { intro: string; label: string; code: string; note: string; copyLabel: string }) {
+  const command = useRef<HTMLElement>(null);
+  const { said, copy } = useCopy();
+  return (
+    <div className={cx(st.part, st.how)}>
+      <p className={st.text}>{intro}</p>
+      <pre tabIndex={0} aria-label={label}>
+        <code ref={command}>{code}</code>
+      </pre>
+      <p className={cx(s.muted, st.text)}>{note}</p>
+      <div className={st.actions}>
+        <button type="button" className={cx(s.btn, s.line, s.sm)} onClick={() => void copy("command", code, command.current)}>
+          {copyLabel}
+        </button>
+        <span role="status" className={cx(s.muted, st.said)}>
+          {said}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** API tokens: each lets a CI job record deploys or an AI assistant read, and nothing else. */
 export function DeployTokens() {
   const tokens = useTokens();
   // The secret is here only: not in a cache, the storage or the address. It is gone when the page is left.
@@ -97,7 +133,10 @@ export function DeployTokens() {
   // Here and not in the row: the row is gone once this has worked.
   const revoke = useRevokeToken();
   const onRevoke = (t: ApiToken) => {
-    const ask = `Revoke the token "${t.name}"? Pipelines that use it can't record deploys any more. Deploys already recorded stay. This can't be undone.`;
+    const ends = reads(t)
+      ? "Assistants that use it can't read your monitors any more."
+      : "Pipelines that use it can't record deploys any more. Deploys already recorded stay.";
+    const ask = `Revoke the token "${t.name}"? ${ends} This can't be undone.`;
     if (!window.confirm(ask)) return;
     revoke.mutate(t.id, {
       onSuccess: () => {
@@ -107,11 +146,11 @@ export function DeployTokens() {
     });
   };
   const [name, setName] = useState("");
+  const [scope, setScope] = useState<TokenScope>(features.deploys ? "deploys:write" : "read");
+  const both = features.deploys && features.mcp;
   const [missing, setMissing] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const command = useRef<HTMLElement>(null);
-  const { said, copy } = useCopy();
 
   const list = tokens.data;
   const full = (list?.length ?? 0) >= MOST;
@@ -130,7 +169,7 @@ export function DeployTokens() {
       input.current?.focus();
       return;
     }
-    create.mutate(text, { onSuccess: () => setName(""), onError: () => input.current?.focus() });
+    create.mutate({ name: text, scope }, { onSuccess: () => setName(""), onError: () => input.current?.focus() });
   };
 
   return (
@@ -139,7 +178,7 @@ export function DeployTokens() {
         <h2 id="tokens-h" ref={heading} tabIndex={-1} className={st.heading}>
           API tokens
         </h2>
-        <span className={s.m}>{`for deploys only, at most ${MOST}`}</span>
+        <span className={s.m}>{`for ${both ? "one purpose each" : features.mcp ? "reading only" : "deploys only"}, at most ${MOST}`}</span>
       </div>
 
       {made && (
@@ -147,6 +186,7 @@ export function DeployTokens() {
           key={made.token.id}
           name={made.token.name}
           secret={made.secret}
+          read={reads(made.token)}
           onDone={() => {
             setMade(null);
             heading.current?.focus();
@@ -180,28 +220,42 @@ export function DeployTokens() {
         {full ? (
           <p className={cx(s.muted, st.text)}>{`You have ${MOST} tokens, which is the most. Revoke one to create another.`}</p>
         ) : (
-          <div className={s.field}>
-            <label htmlFor="token-name">Name of a new token</label>
-            <div className={st.create}>
-              <input
-                ref={input}
-                id="token-name"
-                className={s.input}
-                placeholder="GitHub Actions"
-                maxLength={NAME_LENGTH}
-                autoComplete="off"
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  setMissing(false);
-                }}
-                {...(error && { "aria-invalid": true, "aria-describedby": "token-error" })}
-              />
-              <button type="submit" className={cx(s.btn, s.primary)} disabled={create.isPending}>
-                {create.isPending ? "Creating…" : "Create token"}
-              </button>
+          <>
+            {both && (
+              <div className={s.field}>
+                <label htmlFor="token-scope">What it is for</label>
+                <select id="token-scope" className={cx(s.input, st.scope)} value={scope} onChange={(e) => setScope(e.target.value as TokenScope)}>
+                  {Object.entries(PURPOSES).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className={s.field}>
+              <label htmlFor="token-name">Name of a new token</label>
+              <div className={st.create}>
+                <input
+                  ref={input}
+                  id="token-name"
+                  className={s.input}
+                  placeholder={scope === "read" ? "Claude Code" : "GitHub Actions"}
+                  maxLength={NAME_LENGTH}
+                  autoComplete="off"
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setMissing(false);
+                  }}
+                  {...(error && { "aria-invalid": true, "aria-describedby": "token-error" })}
+                />
+                <button type="submit" className={cx(s.btn, s.primary)} disabled={create.isPending}>
+                  {create.isPending ? "Creating…" : "Create token"}
+                </button>
+              </div>
             </div>
-          </div>
+          </>
         )}
         {error && (
           <p id="token-error" role="alert" className={cx(s.err, st.text)}>
@@ -210,23 +264,24 @@ export function DeployTokens() {
         )}
       </form>
 
-      <div className={cx(st.part, st.how)}>
-        <p className={st.text}>
-          Run this at the end of a deployment. The deploy is then marked on the charts of every monitor that lists the service in its form.
-        </p>
-        <pre tabIndex={0} aria-label="Command that records a deploy">
-          <code ref={command}>{COMMAND}</code>
-        </pre>
-        <p className={cx(s.muted, st.text)}>service and version are required, commit and url are optional. A token can record 60 deploys an hour.</p>
-        <div className={st.actions}>
-          <button type="button" className={cx(s.btn, s.line, s.sm)} onClick={() => void copy("command", COMMAND, command.current)}>
-            Copy command
-          </button>
-          <span role="status" className={cx(s.muted, st.said)}>
-            {said}
-          </span>
-        </div>
-      </div>
+      {features.deploys && (
+        <Command
+          intro="Run this at the end of a deployment. The deploy is then marked on the charts of every monitor that lists the service in its form."
+          label="Command that records a deploy"
+          code={COMMAND}
+          note="service and version are required, commit and url are optional. A token can record 60 deploys an hour."
+          copyLabel="Copy command"
+        />
+      )}
+      {features.mcp && (
+        <Command
+          intro="Run this to let Claude Code read your monitors, incidents and deploys. It can't change anything. Use a token made for reading instead of YOUR_TOKEN."
+          label="Command that adds Keepalive to Claude Code"
+          code={MCP_COMMAND}
+          note={`Other assistants need the address ${API_URL}/mcp and the same Authorization header. What an assistant reads goes to the company that runs it.`}
+          copyLabel="Copy setup command"
+        />
+      )}
     </section>
   );
 }
