@@ -91,6 +91,25 @@ describeDb("incidents", () => {
     expect(d.durationMs).toBe(Date.parse(d.resolvedAt) - Date.parse(d.openedAt));
   });
 
+  it("detail tells an alert that was skipped from one that was delivered", async () => {
+    const s = await signUp(t.app, "inc-skip");
+    const { incidentId } = await seedIncident(s.id);
+    for (const [name, note] of [["off", "skipped: demo feed off"], ["twice", "skipped: already delivered"], ["sent", null]]) {
+      const enc = encrypt(t.deps.config.encKeys, Buffer.from('{"url":"https://x.example"}'), AAD_CHANNEL_CONFIG);
+      await ownerDb().query(
+        `WITH c AS (INSERT INTO notification_channels (user_id, type, name, config_enc, enc_key_id) VALUES ($1, 'WEBHOOK', $2, $3, $4) RETURNING id)
+         INSERT INTO outbox (idempotency_key, user_id, channel_id, incident_id, event_type, payload, status, attempts, last_error, delivered_at)
+         SELECT 'inc:' || $5 || ':DOWN:0:' || c.id, $1::uuid, c.id, $5::uuid, 'DOWN', '{}', 'DELIVERED', 1, $6, now() FROM c`,
+        [s.id, name, enc.data, enc.keyId, incidentId, note]);
+    }
+    const { alerts } = (await s.c.get(`/api/v2/incidents/${incidentId}`).set("Cookie", s.cookie)).body.incident;
+    const by = Object.fromEntries(alerts.map((a: { channelName: string }) => [a.channelName, a]));
+    expect(by.off).toMatchObject({ status: "SKIPPED", skipReason: "demo feed off", lastError: null, deliveredAt: null });
+    for (const name of ["twice", "sent"]) {
+      expect(by[name]).toMatchObject({ status: "DELIVERED", skipReason: null, lastError: null, deliveredAt: expect.any(String) });
+    }
+  });
+
   it("detail names the suspected deploy until it is deleted", async () => {
     const s = await signUp(t.app, "inc-dep");
     const other = await signUp(t.app, "inc-dep");

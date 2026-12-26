@@ -1,6 +1,7 @@
 // The notifier's database access (DATABASE 5.5, D52). Runs as ka_notifier_svc: it can read channels and
 // the outbox, write the outbox, alert_deliveries and incident_events, and nothing else.
 import type pg from "pg";
+import { skipNote } from "../alerts/status.js";
 import type { ChannelType } from "../lib/channels.js";
 import { AAD_CHANNEL_CONFIG, AAD_CHANNEL_SECRET, decrypt, type KeyRing } from "../lib/secrets.js";
 import { CLAIM_LIMIT, LEASE_MS, MAX_ATTEMPTS, retryDelay, PER_CHANNEL_CLAIM } from "./backoff.js";
@@ -98,6 +99,10 @@ export class OutboxStore {
     return (rowCount ?? 0) > 0;
   }
 
+  /**
+   * Whether the incident's RECOVERED on this channel is done. One that was skipped counts too: nothing more
+   * will be sent about the incident, so a DOWN sent now would never be followed by the news that it is over.
+   */
   async recoveredDelivered(incidentId: string, channelId: string): Promise<boolean> {
     const { rowCount } = await this.pool.query(
       `SELECT 1 FROM outbox
@@ -168,7 +173,7 @@ export class OutboxStore {
           break;
         case "skipped":
           sql = `UPDATE outbox SET status = 'DELIVERED', delivered_at = now(), last_error = $4 ${claim}`;
-          params = [...base, clip(`skipped: ${outcome.reason}`)];
+          params = [...base, clip(skipNote(outcome.reason))];
           break;
         case "deferred":
           sql = `UPDATE outbox SET status = 'PENDING', attempts = attempts - 1,

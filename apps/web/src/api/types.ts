@@ -233,7 +233,8 @@ export type Incident = {
 
 export type TimelineEvent = { id: string; at: string; kind: string; actor: "system" | "user" | "link"; data: Record<string, unknown> };
 
-export type AlertStatus = "PENDING" | "SENDING" | "DELIVERED" | "FAILED";
+/** SKIPPED: ended without being sent. An older API says DELIVERED for it (see skipped.ts). */
+export type AlertStatus = "PENDING" | "SENDING" | "DELIVERED" | "FAILED" | "SKIPPED";
 
 export type IncidentAlert = {
   id: string;
@@ -242,6 +243,8 @@ export type IncidentAlert = {
   channelType: string;
   event: "DOWN" | "RECOVERED";
   status: AlertStatus;
+  /** Why it was not sent, with SKIPPED. An older API leaves it out. */
+  skipReason?: string | null;
   attempts: number;
   lastError: string | null;
   deliveredAt: string | null;
@@ -282,6 +285,8 @@ export type Alert = {
   channelId: string;
   event: "DOWN" | "RECOVERED" | "TEST" | "CERT_EXPIRY" | "REGRESSION";
   status: AlertStatus;
+  /** Why it was not sent, with SKIPPED. An older API leaves it out. */
+  skipReason?: string | null;
   attempts: number;
   lastError: string | null;
   createdAt: string;
@@ -312,6 +317,8 @@ export type DemoFeedRow = {
   id: string;
   event: "DOWN" | "RECOVERED";
   status: string;
+  /** Why it was not sent, with SKIPPED. An older API leaves it out. */
+  skipReason?: string | null;
   createdAt: string;
   deliveredAt: string | null;
   summary: string;

@@ -2,10 +2,10 @@ import type { Deps } from "../app.js";
 import { HttpError } from "../lib/errors.js";
 import type { OutboxRow } from "../notifier/types.js";
 import { publishOutboxNudge } from "./nudge.js";
+import { type PublicStatus, publicStatus } from "./status.js";
 
-export type AlertView = {
-  id: string; channelId: string; event: OutboxRow["eventType"]; status: "PENDING" | "SENDING" | "DELIVERED" | "FAILED";
-  attempts: number; lastError: string | null; createdAt: string; deliveredAt: string | null;
+export type AlertView = PublicStatus & {
+  id: string; channelId: string; event: OutboxRow["eventType"]; attempts: number; createdAt: string;
 };
 
 const notFound = () => new HttpError(404, "NOT_FOUND", "Alert not found");
@@ -20,9 +20,8 @@ export async function getAlert(deps: Deps, userId: string, id: string): Promise<
   });
   if (!r) throw notFound();
   return {
-    id: r.id, channelId: r.channel_id!, event: r.event_type as AlertView["event"], status: r.status,
-    attempts: r.attempts, lastError: r.last_error, createdAt: r.created_at.toISOString(),
-    deliveredAt: r.delivered_at?.toISOString() ?? null,
+    id: r.id, channelId: r.channel_id!, event: r.event_type as AlertView["event"], attempts: r.attempts,
+    createdAt: r.created_at.toISOString(), ...publicStatus(r),
   };
 }
 

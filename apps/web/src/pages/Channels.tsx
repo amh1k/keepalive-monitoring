@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { useAlert, useChannels, useDeleteChannel, useRetryAlert, useSendTest } from "../api/queries";
+import { skipped } from "../api/skipped";
 import type { Alert, Channel } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import s from "../components/app.module.css";
 import { ChannelForm } from "../components/ChannelForm";
+import { sentence } from "../components/cron";
 import { DeliveryLog } from "../components/DeliveryLog";
 import { LoadError, Loading } from "../components/LoadState";
 import { formatDuration, StatusCell } from "../components/StatusCell";
@@ -14,8 +16,17 @@ import { cx } from "../landing/motion";
 
 const MAX_CHANNELS = 10;
 
-/** The test alert as it moves PENDING → SENDING → DELIVERED (or FAILED). */
+/** The test alert as it moves PENDING → SENDING → DELIVERED (or FAILED, or SKIPPED). */
 function TestResult({ alert, onRetry, retrying }: { alert: Alert; onRetry(): void; retrying: boolean }) {
+  const skip = skipped(alert);
+  if (skip) {
+    return (
+      <>
+        <StatusCell status="SKIPPED" />
+        {skip.why && <span className={s.result}>{`${sentence(skip.why)}.`}</span>}
+      </>
+    );
+  }
   if (alert.status === "DELIVERED") {
     const took = alert.deliveredAt ? Date.parse(alert.deliveredAt) - Date.parse(alert.createdAt) : null;
     return (
@@ -57,7 +68,7 @@ function ChannelRow({ channel, selected, onSelect }: { channel: Channel; selecte
   const retry = useRetryAlert();
   const [alertId, setAlertId] = useState<string | null>(null);
   const alert = useAlert(alertId);
-  const running = alertId != null && alert.data != null && alert.data.status !== "DELIVERED" && alert.data.status !== "FAILED";
+  const running = alertId != null && (alert.data?.status === "PENDING" || alert.data?.status === "SENDING");
 
   const onDelete = () => {
     if (window.confirm(`Delete "${channel.name}"? Monitors stop alerting it.`)) del.mutate();

@@ -452,7 +452,7 @@ Acknowledging from a signed link goes through the web page `/ack/<token>` (a GET
 stateDiagram-v2
     [*] --> PENDING: evaluator inserts it in the same transaction as the incident change
     PENDING --> SENDING: notifier claims it with SKIP LOCKED, attempts plus 1, 60 s lease
-    SENDING --> DELIVERED: receiver accepted it
+    SENDING --> DELIVERED: receiver accepted it, or skipped without a send
     SENDING --> PENDING: send failed, retry after backoff
     SENDING --> SENDING: lease expired because the notifier died, claimed again
     SENDING --> FAILED: 8 attempts used up
@@ -1462,7 +1462,7 @@ Finishing a claim is one transaction: insert the attempt into `alert_deliveries`
 UPDATE outbox SET status = 'DELIVERED', delivered_at = now()      -- or PENDING + backoff, or FAILED
 WHERE id = $1 AND claimed_by = $2 AND attempts = $3 AND status = 'SENDING';
 ```
-Zero rows means the lease ran out and another notifier owns the row: the stale worker changes nothing but its own `alert_deliveries` entry. `ALERT_DELIVERED` / `ALERT_FAILED` events are written only when the update applied. Skipped rows (disabled channel, unverified email, already delivered, already recovered) become `DELIVERED` with `last_error = 'skipped: …'` and no delivery row. A **deferred** row (the demo webhook's rate limit, D62) is released without using an attempt: `status = 'PENDING', attempts = attempts - 1, next_attempt_at = now() + <wait>`.
+Zero rows means the lease ran out and another notifier owns the row: the stale worker changes nothing but its own `alert_deliveries` entry. `ALERT_DELIVERED` / `ALERT_FAILED` events are written only when the update applied. Skipped rows (disabled channel, unverified email, already delivered, already recovered, demo feed off) become `DELIVERED` with `last_error = 'skipped: …'` and no delivery row. So `status = 'DELIVERED'` alone does not mean that an alert was sent: `apps/api/src/alerts/status.ts` turns such a row into `SKIPPED` for API answers, except `already delivered`. A **deferred** row (the demo webhook's rate limit, D62) is released without using an attempt: `status = 'PENDING', attempts = attempts - 1, next_attempt_at = now() + <wait>`.
 
 ### 5.6 API: dashboard and status pages
 

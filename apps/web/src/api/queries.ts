@@ -303,9 +303,9 @@ export function useSendTest(id: string): UseMutationResult<{ alertId: string }, 
   return useMutation({ mutationFn: () => api<{ alertId: string }>(`${ch(id)}/test`, { method: "POST" }) });
 }
 
-const settled = (a: Alert | undefined) => a?.status === "DELIVERED" || a?.status === "FAILED";
+const settled = (a: Alert | undefined) => a != null && a.status !== "PENDING" && a.status !== "SENDING";
 
-/** One alert, polled every second until it is DELIVERED or FAILED. */
+/** One alert, polled every second until it is DELIVERED, FAILED or SKIPPED. */
 export function useAlert(id: string | null): UseQueryResult<Alert> {
   return useQuery({
     queryKey: keys.alert(id ?? ""),
