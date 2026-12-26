@@ -33,6 +33,16 @@ func TestInvalidRowsAreRefused(t *testing.T) {
 			`INSERT INTO user_identities (provider, provider_subject, user_id) VALUES ('google', '111', $1), ('google', '111', $2)`,
 			func(w world) []any { return []any{w.A.user, w.B.user} }},
 
+		// Connected apps: the version before write access only knows the scope 'read', so nothing else may hold it.
+		{"app that may write, with the scope of one that reads all", checkViolation, "oauth_grants_limits",
+			`INSERT INTO oauth_grants (user_id, client_id, client_name, scopes, access, expires_at) VALUES ($1, 'https://a.example', 'A', '{read}', 'write', now())`, userA},
+		{"app that reads chosen monitors, with the scope of one that reads all", checkViolation, "oauth_grants_limits",
+			`INSERT INTO oauth_grants (user_id, client_id, client_name, scopes, monitor_ids, expires_at)
+			 VALUES ($1, 'https://a.example', 'A', '{read}', ARRAY[gen_random_uuid()], now())`, userA},
+		{"app with an empty list of monitors", checkViolation, "oauth_grants_monitor_ids_check",
+			`INSERT INTO oauth_grants (user_id, client_id, client_name, scopes, monitor_ids, expires_at)
+			 VALUES ($1, 'https://a.example', 'A', '{limited}', '{}', now())`, userA},
+
 		// Monitors
 		{"cron job check with a URL", checkViolation, "monitors_target",
 			`INSERT INTO monitors (user_id, type, name, target, regions) VALUES ($1, 'HEARTBEAT', 'job', 'https://x.io', '{}')`, userA},
@@ -144,7 +154,7 @@ func TestOutboxAccountKinds(t *testing.T) {
 			                      VALUES (gen_random_uuid()::text, $1, 'TEST', $2::text::jsonb)`, w.A.user, payload)
 		})
 	}
-	for _, kind := range []string{"confirm_account", "reset_password", "reset_provider_only", "password_changed"} {
+	for _, kind := range []string{"confirm_account", "reset_password", "reset_provider_only", "password_changed", "app_changes"} {
 		t.Run(kind, func(t *testing.T) {
 			if err := insert(t, `{"kind":"`+kind+`"}`); err != nil {
 				t.Fatalf("account mail refused: %v", err)

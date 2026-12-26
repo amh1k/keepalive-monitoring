@@ -288,7 +288,10 @@ function MonitorFields(props: FieldsProps) {
     const { type: _type, ...now } = inputOf(v, certificate);
     void _type;
     const changed = Object.entries(now).filter(([key, value]) => !same(value, before[key as keyof typeof before]) || refused.current.has(key));
-    return saveChanges({ ...(Object.fromEntries(changed) as UpdateMonitorInput), ...sent, ...servicesPatch(v) });
+    const patch: Partial<CreateHttpInput> = { ...Object.fromEntries(changed), ...sent };
+    // New headers or a new body are for the address the form shows. An app may have set another one meanwhile.
+    if ((patch.headers && Object.keys(patch.headers).length > 0) || patch.body) patch.target = v.target.trim();
+    return saveChanges({ ...(patch as UpdateMonitorInput), ...servicesPatch(v) });
   }, rejected);
 
   /** The checked fields as the API takes them, without the headers and services. */

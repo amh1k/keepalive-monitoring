@@ -448,6 +448,14 @@ export async function getMonitor(deps: Deps, userId: string, id: string) {
   };
 }
 
+/** Headers and bodies hold keys. Who adds them to a monitor whose address an app set must name the address too. */
+async function assertOwnTarget(tx: Prisma.TransactionClient, id: string): Promise<void> {
+  const m = await tx.monitors.findUniqueOrThrow({ where: { id }, select: { set_by_app: true } });
+  if (!(m.set_by_app as Record<string, string>).target) return;
+  throw new HttpError(409, "TARGET_SET_BY_APP",
+    "A connected app changed this monitor's address. Send the address together with the headers or the body");
+}
+
 export async function updateMonitor(deps: Deps, user: User, id: string, patch: UpdateMonitor, work?: UpdateWork) {
   await assertWritable(deps, user.id, id);
   const cur = await loadOwned(deps, user.id, id);
@@ -456,7 +464,8 @@ export async function updateMonitor(deps: Deps, user: User, id: string, patch: U
   if (patch.target !== undefined && patch.target !== cur.target) {
     if (isPortType(cur.type)) await assertPortChecks(deps, user.id);
     const pair = await assertTarget(deps, cur.type, patch.target, work?.dns);
-    await countTarget(deps, deps.prisma, user.id, cur.type, pair);
+    // Undo isn't counted: an app could use up the day's targets, and the old address couldn't come back.
+    if (work?.dns !== false) await countTarget(deps, deps.prisma, user.id, cur.type, pair);
   }
 
   const data = {
@@ -480,6 +489,7 @@ export async function updateMonitor(deps: Deps, user: User, id: string, patch: U
     ...(patch.tags !== undefined && { tags: patch.tags }),
   };
   const configured = Object.keys(data).length > 0;
+  const addsSecrets = (patch.headers !== undefined && Object.keys(patch.headers).length > 0) || patch.body != null;
   const { services } = patch;
   let written = configured;
   if (configured || services) {
@@ -500,6 +510,8 @@ export async function updateMonitor(deps: Deps, user: User, id: string, patch: U
           where: { id, user_id: user.id, deleted_at: null }, data: { ...data, ...(marks && { set_by_app: marks.monitor }) },
         });
         if (count !== 1) throw notFound();
+        // The row is locked by now, so an app's change is either seen here or comes after this one and is refused.
+        if (!work && addsSecrets && patch.target === undefined) await assertOwnTarget(tx, id);
       }
       if (services) await replaceServices(tx, user.id, id, services);
     }, work?.options);

@@ -21,6 +21,8 @@ let unseen: number;
 let asked: (string | null)[];
 let undos: string[];
 let seen: number;
+let shownUpTo: unknown[];
+let later: number;
 
 function stub(user: object = member) {
   server.use(
@@ -34,10 +36,11 @@ function stub(user: object = member) {
       const from = before ? changes.findIndex((c) => c.id === before) + 1 : 0;
       return HttpResponse.json({ changes: changes.slice(from, from + 2), more: changes.length > from + 2, unseenRisky: unseen });
     }),
-    http.post(url("/api/v2/app-changes/seen"), () => {
+    http.post(url("/api/v2/app-changes/seen"), async ({ request }) => {
       seen++;
-      unseen = 0;
-      return new HttpResponse(null, { status: 204 });
+      shownUpTo.push(await request.json());
+      unseen = later;
+      return HttpResponse.json({ unseenRisky: unseen });
     }),
     http.post(url("/api/v2/app-changes/:id/undo"), ({ params }) => {
       undos.push(params.id as string);
@@ -55,6 +58,8 @@ beforeEach(() => {
   asked = [];
   undos = [];
   seen = 0;
+  shownUpTo = [];
+  later = 0;
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -192,19 +197,41 @@ describe("seen", () => {
   });
 
   it("the dashboard says how many, links to the list, and stops after it was opened", async () => {
-    unseen = 3;
+    unseen = 2;
+    changes = [change({ id: "new" }), change()];
     stub();
     const { router } = renderApp("/app");
     const notice = await screen.findByRole("status", { name: "Changes by apps" });
-    expect(notice).toHaveTextContent("Apps changed 3 settings that can hide an outage.");
+    expect(notice).toHaveTextContent("Apps changed 2 settings that can hide an outage.");
     expect(asked).toEqual([null]);
     await userEvent.click(within(notice).getByRole("link", { name: "See the changes" }));
     await row();
     await waitFor(() => expect(screen.getByRole("heading", { name: "Changes by apps" })).toHaveFocus());
-    await waitFor(() => expect(seen).toBe(1));
+    await waitFor(() => expect(shownUpTo).toEqual([{ newest: "new" }]));
     await act(() => router.navigate("/app"));
     await screen.findByTestId(`monitor-row-${MID}`);
     expect(screen.queryByRole("status", { name: "Changes by apps" })).toBeNull();
+  });
+
+  it("the notice stays for changes that weren't on the page", async () => {
+    // One came after the list was loaded.
+    [unseen, later] = [1, 1];
+    stub();
+    const { router, unmount } = renderApp("/app/settings");
+    await row();
+    await waitFor(() => expect(seen).toBe(1));
+    await act(() => router.navigate("/app"));
+    expect(await screen.findByRole("status", { name: "Changes by apps" })).toHaveTextContent("An app changed a setting");
+    unmount();
+    // More than one page of them: the rest has to be loaded first.
+    [unseen, later, seen] = [3, 0, 0];
+    changes = [change({ id: "a" }), change({ id: "b" }), change({ id: "c" })];
+    renderApp("/app/settings");
+    await row("a");
+    await act(async () => {});
+    expect(seen).toBe(0);
+    await userEvent.click(screen.getByRole("button", { name: "Show older" }));
+    await waitFor(() => expect(shownUpTo.at(-1)).toEqual({ newest: "a" }));
   });
 
   it("the dashboard says nothing without such changes, for guests, with the switch off, or when the API doesn't know", async () => {

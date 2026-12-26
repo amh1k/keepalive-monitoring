@@ -95,22 +95,29 @@ export async function listChanges(
   const [rows, unseen] = await Promise.all([
     deps.prisma.$queryRaw<Row[]>`
       ${SELECT} WHERE user_id = ${userId}::uuid ${older} ORDER BY at DESC, id DESC LIMIT ${PAGE + 1}`,
-    deps.prisma.$queryRaw<{ n: number }[]>`
-      SELECT count(*)::int AS n FROM monitor_changes c JOIN users u ON u.id = c.user_id
-      WHERE c.user_id = ${userId}::uuid AND c.risky AND c.undone_at IS NULL AND c.at > coalesce(u.app_changes_seen_at, '-infinity')`,
+    countUnseen(deps, userId),
   ]);
-  return { changes: await views(deps, userId, rows.slice(0, PAGE)), more: rows.length > PAGE, unseenRisky: unseen[0]?.n ?? 0 };
+  return { changes: await views(deps, userId, rows.slice(0, PAGE)), more: rows.length > PAGE, unseenRisky: unseen };
 }
 
+const countUnseen = async (deps: Deps, userId: string): Promise<number> => {
+  const [r] = await deps.prisma.$queryRaw<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM monitor_changes c JOIN users u ON u.id = c.user_id
+    WHERE c.user_id = ${userId}::uuid AND c.risky AND c.undone_at IS NULL AND c.at > coalesce(u.app_changes_seen_at, '-infinity')`;
+  return r?.n ?? 0;
+};
+
 /**
- * Up to the newest change there is, not up to now: one that is being written at this moment stays unseen. A user's
- * changes have rising times, because they queue at the user's row.
+ * Up to the newest change the page showed: a later one stays unseen. A user's changes have rising times, because they
+ * queue at the user's row. Answers how many are still unseen.
  */
-export async function markSeen(deps: Deps, userId: string): Promise<void> {
+export async function markSeen(deps: Deps, userId: string, newest: string): Promise<number> {
   await deps.prisma.$executeRaw`
-    UPDATE users SET app_changes_seen_at = s.at
-    FROM (SELECT max(at) AS at FROM monitor_changes WHERE user_id = ${userId}::uuid) s
-    WHERE id = ${userId}::uuid AND s.at > coalesce(app_changes_seen_at, '-infinity')`;
+    UPDATE users SET app_changes_seen_at = c.at
+    FROM monitor_changes c
+    WHERE users.id = ${userId}::uuid AND c.id = ${newest}::uuid AND c.user_id = users.id
+      AND c.at > coalesce(app_changes_seen_at, '-infinity')`;
+  return countUnseen(deps, userId);
 }
 
 class Undo implements UpdateWork {
@@ -137,6 +144,11 @@ class Undo implements UpdateWork {
     const other = changedSince(change, before);
     if (other) {
       throw new HttpError(409, "CHANGED_SINCE", `This can't be undone, because a setting was changed since: ${LABELS[other]}`);
+    }
+    // The old address is an app's too, and the user has added headers or a body for the address of now.
+    if (change.changes.target?.by && (before.monitor.headers_enc !== null || before.monitor.body !== null)) {
+      throw new HttpError(409, "TARGET_SET_BY_APP",
+        "The address before this change was set by an app too, and this monitor sends headers or a body. Set the address in the monitor's form");
     }
     const marks = { monitor: { ...before.monitor.set_by_app }, heartbeat: { ...before.heartbeat?.set_by_app } };
     for (const [s, { by }] of Object.entries(left(change)) as [Setting, { by: string | null }][]) {

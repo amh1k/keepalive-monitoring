@@ -56,9 +56,9 @@ const isComplete = (p: TestPayload): boolean => {
 };
 
 const WHAT: Record<Reason, string> = {
-  paused: "paused", target: "address changed", keyword: "keyword changed", expectStatus: "more status codes accepted",
-  regions: "region removed", quorum: "more failing regions needed", failureThreshold: "more failed rounds needed",
-  intervalS: "checked less often", timeoutMs: "longer timeout", maxLatencyMs: "latency limit raised or removed",
+  paused: "paused", target: "address changed", keyword: "keyword changed", expectStatus: "accepted status codes changed",
+  regions: "regions changed", quorum: "failing regions needed changed", failureThreshold: "more failed rounds needed",
+  intervalS: "checked less often", timeoutMs: "timeout changed", maxLatencyMs: "latency limit changed",
   recoveryThreshold: "good rounds needed changed", tlsWarnDays: "later certificate warning", schedule: "schedule changed",
   graceS: "grace time changed",
 };

@@ -8,6 +8,8 @@ import { HttpError } from "../lib/errors.js";
 import { listChanges, markSeen, undoChange } from "./service.js";
 
 const listQuery = z.object({ before: z.uuid().optional() });
+/** The newest change the page showed. */
+const seenBody = z.object({ newest: z.uuid() });
 const idParam = z.object({ id: z.uuid() });
 
 export function changesRouter(deps: Deps): Router {
@@ -18,8 +20,8 @@ export function changesRouter(deps: Deps): Router {
     res.json(await listChanges(deps, req.user!.id, before));
   });
   r.post("/seen", async (req, res) => {
-    await markSeen(deps, req.user!.id);
-    res.status(204).end();
+    const { newest } = seenBody.parse(req.body);
+    res.json({ unseenRisky: await markSeen(deps, req.user!.id, newest) });
   });
   r.post("/:id/undo", async (req, res) => {
     const p = idParam.safeParse(req.params);

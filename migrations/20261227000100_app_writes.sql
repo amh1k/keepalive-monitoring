@@ -2,6 +2,9 @@
 -- docs/DATABASE.md sections 4.2 (connected apps), 4.3 (set_by_app), 4.6 (account mail), 4.8 and 6. Additive: the version
 -- before this one keeps working, and finds no 'read' in the scopes of a connection whose limits it doesn't know.
 
+-- Whoever waits for these tables queues behind this transaction. Rather fail, change nothing and run the deploy again.
+SET LOCAL lock_timeout = '5s';
+
 -- What the user allowed. NULL monitor_ids: all monitors, later ones too. app_host: where a registered app's answer goes.
 ALTER TABLE oauth_grants
   ADD COLUMN access      text   NOT NULL DEFAULT 'read' CHECK (access IN ('read', 'write')),

@@ -655,14 +655,15 @@ export function useUnseenChanges(enabled: boolean): number {
   return data ?? 0;
 }
 
-export function useChangesSeen(): UseMutationResult<void, ApiError, void> {
+export function useChangesSeen(): UseMutationResult<{ unseenRisky: number }, ApiError, string> {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api<void>("/api/v2/app-changes/seen", { method: "POST", timeoutMs: TIMEOUT_MS }),
-    onSuccess: () => {
-      qc.setQueryData(keys.unseenChanges, 0);
+    /** The id of the newest change that was on the page. */
+    mutationFn: (newest) => api<{ unseenRisky: number }>("/api/v2/app-changes/seen", { method: "POST", json: { newest }, timeoutMs: TIMEOUT_MS }),
+    onSuccess: ({ unseenRisky }) => {
+      qc.setQueryData(keys.unseenChanges, unseenRisky);
       qc.setQueryData<InfiniteData<AppChanges>>(keys.appChangeList, (old) =>
-        old && { ...old, pages: old.pages.map((p) => ({ ...p, unseenRisky: 0 })) });
+        old && { ...old, pages: old.pages.map((p) => ({ ...p, unseenRisky })) });
     },
     ...AT_ONCE,
   });

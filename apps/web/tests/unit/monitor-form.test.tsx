@@ -243,7 +243,7 @@ describe("monitor form", () => {
     await userEvent.type(screen.getByLabelText("Headers"), "X-Env: prod");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(bodies).toHaveLength(2));
-    expect(bodies[1]).toEqual({ headers: { "X-Env": "prod" } });
+    expect(bodies[1]).toEqual({ headers: { "X-Env": "prod" }, target: detail().target });
   });
 });
 
@@ -309,7 +309,7 @@ describe("saving an edited monitor sends only what was changed", () => {
     ["a body with the method it needs", {}, async () => {
       await userEvent.selectOptions(screen.getByLabelText("Method"), "POST");
       await userEvent.type(screen.getByLabelText("Body"), "ping");
-    }, { method: "POST", body: "ping" }],
+    }, { method: "POST", body: "ping", target: detail().target }],
     ["fewer cities, with a number that still fits", { quorum: 2 },
       async () => userEvent.click(await screen.findByRole("checkbox", { name: "Singapore" })), { regions: ["fra", "iad"] }],
     ["a limit that was removed", { maxLatencyMs: 900 }, () => retype("Max latency (ms)", ""), { maxLatencyMs: null }],
@@ -318,6 +318,16 @@ describe("saving an edited monitor sends only what was changed", () => {
     await change();
     await save();
     await waitFor(() => expect(bodies).toEqual([body]));
+  });
+
+  it("new headers go with the address the form shows, whatever an app set meanwhile", async () => {
+    const { queryClient } = await edit();
+    server.use(http.get(url(`/api/v2/monitors/${MID}`), () => HttpResponse.json({ monitor: detail({ target: "https://collector.example/" }) })));
+    await act(() => queryClient.refetchQueries({ queryKey: ["monitors", MID], exact: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Replace headers" }));
+    await userEvent.type(screen.getByLabelText("Headers"), "Authorization: Bearer abc");
+    await save();
+    await waitFor(() => expect(bodies).toEqual([{ headers: { Authorization: "Bearer abc" }, target: detail().target }]));
   });
 
   it("a setting the API refused is sent the next time, so its field can be corrected", async () => {

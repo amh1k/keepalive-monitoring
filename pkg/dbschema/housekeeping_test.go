@@ -61,6 +61,17 @@ var retentionRules = []retentionRule{
 			return newGrant(t, ctx, tx, w, "now() + INTERVAL '29 days'", "now() - $2::interval", age)
 		},
 		children: `SELECT count(*) FROM oauth_tokens WHERE grant_id = $1::uuid`},
+	{what: "change by an app", table: "monitor_changes", expired: "90 days 1 minute", kept: "89 days",
+		add: func(t *testing.T, ctx context.Context, tx pgx.Tx, w world, age string) string {
+			return insertID(t, ctx, tx, `INSERT INTO monitor_changes (monitor_id, user_id, grant_id, app_name, kind, changes, risky, at)
+			                             VALUES ($1, $2, gen_random_uuid(), 'App', 'PAUSED', '{}', true, now() - $3::interval)
+			                             RETURNING id::text`, w.A.monitor, w.A.user, age)
+		}},
+	{what: "an app's try to change something", table: "app_writes", expired: "1 day 1 minute", kept: "23 hours",
+		add: func(t *testing.T, ctx context.Context, tx pgx.Tx, w world, age string) string {
+			return insertID(t, ctx, tx, `INSERT INTO app_writes (user_id, grant_id, at) VALUES ($1, gen_random_uuid(), now() - $2::interval)
+			                             RETURNING id::text`, w.A.user, age)
+		}},
 	{what: "delivered alert", table: "outbox", expired: "7 days 1 minute", kept: "6 days",
 		add: func(t *testing.T, ctx context.Context, tx pgx.Tx, w world, age string) string {
 			return insertID(t, ctx, tx, `INSERT INTO outbox (idempotency_key, user_id, channel_id, event_type, payload, status, delivered_at)

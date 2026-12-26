@@ -140,10 +140,13 @@ export function AppChanges() {
   // Settings is long: only a list that was on the screen counts as seen.
   const onScreen = useOnScreen(box, some);
   const unseen = pages?.[0]?.unseenRisky ?? 0;
+  const newest = changes[0]?.id;
+  // The unseen ones are the newest. While some of them are on a page that wasn't loaded, the notice stays.
+  const loadedRisky = changes.filter((c) => c.risky && !c.undoneAt).length;
   const { mutate: markSeen } = seen;
   useEffect(() => {
-    if (onScreen && unseen > 0) markSeen();
-  }, [onScreen, unseen, markSeen]);
+    if (onScreen && newest && unseen > 0 && loadedRisky >= unseen) markSeen(newest);
+  }, [onScreen, newest, unseen, loadedRisky, markSeen]);
 
   // The dashboard's link. The browser looked for the place before the list was there.
   const loaded = pages !== undefined;

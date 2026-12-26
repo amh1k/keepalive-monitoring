@@ -6,6 +6,7 @@ import { resetTag } from "../../src/auth/reset.js";
 import { openAccountMail } from "../../src/lib/accountmail.js";
 import { signLink } from "../../src/lib/links.js";
 import { AAD_CHANNEL_CONFIG, AAD_MONITOR_HEADERS, encrypt } from "../../src/lib/secrets.js";
+import { targetDayKey } from "../../src/lib/rediskeys.js";
 import { type Answer, API, CODE_DOCUMENT, connectSteps } from "./connect-helpers.js";
 import { client, closeOwnerDb, makeApp, ownerDb, randomIp, type Session, signUp, TEST_LINK_SECRET, type TestApp } from "./helpers.js";
 import { describeDb } from "./setup.js";
@@ -177,6 +178,21 @@ describeDb("an app with write access", () => {
       expect((await row(id)).paused_at).toBeNull();
     });
   });
+
+  it("a change doesn't wait for the evaluator, and gives up on a lock that doesn't come", async () => {
+    const s = await member();
+    const w = await writer(s);
+    const id = await addMonitor(s);
+    const evaluator = await hold("INSERT INTO incidents (monitor_id, user_id, first_failure_at, opened_at) VALUES ($1, $2, now(), now())", [id, s.id]);
+    const from = Date.now();
+    await ok(w, "update_monitor", { monitorId: id, intervalS: 300 });
+    expect(Date.now() - from).toBeLessThan(4000);
+    await evaluator.release();
+    const stuck = await hold("SELECT 1 FROM monitors WHERE id = $1 FOR UPDATE", [id]);
+    expect(await refused(w, "update_monitor", { monitorId: id, intervalS: 60 })).toMatch(/again/i);
+    await stuck.release();
+    expect((await row(id)).interval_s).toBe(300);
+  }, 20_000);
 
   describe("chosen monitors", () => {
     it("every tool answers for a hidden one as for one that doesn't exist, also in upper case", async () => {
@@ -443,6 +459,48 @@ describeDb("an app with write access", () => {
       expect((await row(id)).interval_s).toBe(120);
     });
 
+    it("brings an address back when its name can't be resolved and the day's new addresses are used up", async () => {
+      const s = await member();
+      const w = await writer(s);
+      const id = await addMonitor(s, { target: "https://gone.invalid/" });
+      await ok(w, "update_monitor", { monitorId: id, target: "https://8.8.8.8/" });
+      await t.deps.redis.sadd(targetDayKey(s.id, new Date()), ...Array.from({ length: 60 }, (_, i) => `x${i}:443`));
+      expect((await web(s, "patch", `/monitors/${id}`, { target: "https://9.9.9.9/" })).body.error.code).toBe("TARGET_DAILY_LIMIT");
+      const [c] = (await list(s)).changes;
+      expect((await undo(s, c.id)).status).toBe(200);
+      expect((await row(id)).target).toBe("https://gone.invalid/");
+    });
+
+    it("an app's address gets no headers of the user: not from an old form, and not by Undo", async () => {
+      const s = await member();
+      const w = await writer(s);
+      const id = await addMonitor(s);
+      await ok(w, "update_monitor", { monitorId: id, target: "https://8.8.8.8/first" });
+      for (const body of [{ headers: { Authorization: "secret" } }, { method: "POST", body: "secret" }]) {
+        const res = await web(s, "patch", `/monitors/${id}`, body);
+        expect([res.status, res.body.error.code]).toEqual([409, "TARGET_SET_BY_APP"]);
+      }
+      expect(await row(id)).toMatchObject({ headers_enc: null, body: null, method: "GET" });
+      await ok(w, "update_monitor", { monitorId: id, target: "https://9.9.9.9/second" });
+      expect((await web(s, "patch", `/monitors/${id}`, { headers: { Authorization: "secret" }, target: "https://9.9.9.9/second" })).status).toBe(200);
+      const [second] = (await list(s)).changes;
+      expect((await undo(s, second.id)).body.error.code).toBe("TARGET_SET_BY_APP");
+      expect(await row(id)).toMatchObject({ target: "https://9.9.9.9/second" });
+      expect((await list(s)).changes[0].undoneAt).toBeNull();
+    });
+
+    it("a schedule that somebody else wrote since stays, also with the same value", async () => {
+      const s = await member();
+      const w = await writer(s);
+      const id = await addCron(s);
+      await ok(w, "update_monitor", { monitorId: id, graceS: 600 });
+      await db("UPDATE heartbeats SET grace_s = 900 WHERE monitor_id = $1", [id]);
+      await db("UPDATE heartbeats SET grace_s = 600 WHERE monitor_id = $1", [id]);
+      const [c] = (await list(s)).changes;
+      expect(c.undo).toBe("changed");
+      expect((await undo(s, c.id)).body.error.code).toBe("CHANGED_SINCE");
+    });
+
     it("is only for the signed-in user", async () => {
       const s = await member();
       const w = await writer(s);
@@ -477,9 +535,32 @@ describeDb("an app with write access", () => {
       expect(mail.payload.changes).toHaveLength(20);
       expect(openAccountMail(t.deps.config.encKeys, mail.payload)!.to).toMatch(/^mcpwrite-/);
       expect((await list(s)).unseenRisky).toBe(25);
-      expect((await web(s, "post", "/app-changes/seen")).status).toBe(204);
+      // One that came after the page was loaded stays unseen, and another user's id marks nothing.
+      const { changes } = await list(s);
+      const seen = async (who: Session, newest: string) => (await web(who, "post", "/app-changes/seen", { newest })).body.unseenRisky;
+      expect(await seen(s, changes[1].id)).toBe(1);
+      expect(await seen(s, changes[3].id)).toBe(1);
+      const other = await member();
+      const theirs = await addMonitor(other);
+      await ok(await writer(other), "pause_monitor", { monitorId: theirs });
+      expect(await seen(other, changes[0].id)).toBe(1);
+      expect(await seen(s, (await list(other)).changes[0].id)).toBe(1);
+      expect(await seen(s, changes[0].id)).toBe(0);
       expect((await list(s)).unseenRisky).toBe(0);
     }, 60_000);
+
+    it("a change waits for a notifier that takes the mail, and starts another one", async () => {
+      const s = await member();
+      const w = await writer(s);
+      const id = await addMonitor(s);
+      await ok(w, "pause_monitor", { monitorId: id });
+      const claim = await hold("UPDATE outbox SET status = 'SENDING', attempts = 1 WHERE user_id = $1 AND payload->>'kind' = 'app_changes'", [s.id]);
+      const change = ok(w, "update_monitor", { monitorId: id, intervalS: 300 });
+      await waiting();
+      await claim.release();
+      await change;
+      expect((await mails(s)).map((m) => m.payload.changes.map((c: { what: string[] }) => c.what)).sort()).toEqual([[["intervalS"]], [["paused"]]]);
+    });
 
     it("holds no text that an app wrote, and one that is being sent isn't changed", async () => {
       const s = await member();
