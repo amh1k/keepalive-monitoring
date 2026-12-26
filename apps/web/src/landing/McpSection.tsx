@@ -11,7 +11,7 @@ import { cx, useMotion } from "./motion";
 
 /** Cursor isn't named: how its newest version signs in wasn't checked. */
 const NAMED: Record<string, string> = {
-  "claude-code": "Claude Code", codex: "Codex CLI", vscode: "Visual Studio Code", opencode: "OpenCode", gemini: "Gemini CLI",
+  "claude-code": "Claude Code", codex: "Codex CLI", opencode: "OpenCode", gemini: "Gemini CLI",
 };
 /** Only those that can connect with what is switched on. */
 const worksWith = (): string[] => offered().flatMap((a) => NAMED[a.id] ?? []);

@@ -51,12 +51,12 @@ describe("the section", () => {
   it("names only assistants that can connect with what is switched on", () => {
     const names = () => within(section()).getAllByRole("listitem").map((li) => li.textContent);
     const { unmount } = renderApp("/");
-    expect(names()).toEqual(["Claude Code", "Codex CLI", "Visual Studio Code"]);
+    expect(names()).toEqual(["Claude Code", "Codex CLI"]);
     expect(prompt()).not.toHaveTextContent(/OpenCode|Gemini|Cursor/);
     unmount();
     flag("mcpRegistration", true);
     renderApp("/");
-    expect(names()).toEqual(["Claude Code", "Codex CLI", "OpenCode", "Visual Studio Code", "Gemini CLI"]);
+    expect(names()).toEqual(["Claude Code", "Codex CLI", "OpenCode", "Gemini CLI"]);
   });
 
   it("with mcpWrite off nothing is said about changing anything, and with it on the limits are there", () => {
