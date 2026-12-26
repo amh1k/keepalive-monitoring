@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectAnswer, ConnectQuestion, Connection } from "../../src/api/types";
-import { keepRequest, keptRequest } from "../../src/auth/connectRequest";
+import { adoptRequest, keepRequest, keptRequest } from "../../src/auth/connectRequest";
 import { browser } from "../../src/auth/redirect";
 import { features } from "../../src/features";
 import { setClipboard } from "../clipboard";
@@ -50,6 +50,7 @@ beforeEach(() => {
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   sessionStorage.clear();
+  localStorage.clear();
   user = member;
   asked = [];
   answers = [];
@@ -423,6 +424,84 @@ describe("the request survives sign-in", () => {
     renderApp(PAGE);
     expect(await screen.findByRole("heading", { name: "Create an account first" })).toBeInTheDocument();
     expect(asked).toEqual([]);
+    expect(screen.getByRole("link", { name: "Create an account" })).toHaveAttribute("href", "/register?next=/app/connect");
+    expect(keptRequest()).toBe(`?${QUERY}`);
+  });
+
+  const pending = { ...guest, pendingEmail: "ada@example.com" };
+  /** No account: from the app's page through sign-in to the form that makes one. */
+  async function signUp() {
+    user = null;
+    stub();
+    server.use(
+      http.post(url("/api/v2/auth/register"), () => HttpResponse.json({ user: (user = pending) }, { status: 201 })),
+      http.post(url("/api/v2/auth/confirm-email"), () => HttpResponse.json({ user: (user = member) })),
+    );
+    const page = renderApp(PAGE);
+    await userEvent.click(await screen.findByRole("link", { name: "Create one" }));
+    await screen.findByRole("heading", { name: "Create an account" });
+    await userEvent.type(await screen.findByLabelText("Email"), "ada@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "correct horse");
+    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    expect(await screen.findByText(/An app is waiting for your answer/)).toBeInTheDocument();
+    return page;
+  }
+
+  it("creating an account: the tab that the mail opens shows the request", async () => {
+    const { unmount } = await signUp();
+    unmount();
+    sessionStorage.clear(); // a new tab
+    renderApp("/confirm-account/tok");
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm my email" }));
+    await allow();
+    expect(asked).toEqual([{ query: QUERY }]);
+    expect(screen.queryByTestId("late")).toBeNull();
+  });
+
+  it("creating an account, confirmed on another device: a button goes on", async () => {
+    await signUp();
+    let renewed = 0;
+    server.use(http.post(url("/api/v2/auth/refresh"), () => (renewed++, HttpResponse.json({}))));
+    await userEvent.click(screen.getByRole("button", { name: "I confirmed my email" }));
+    expect(await screen.findByText(/isn't confirmed yet/)).toBeInTheDocument();
+    user = member;
+    await userEvent.click(screen.getByRole("button", { name: "I confirmed my email" }));
+    await allow();
+    // Without a new session the API would still see a guest.
+    expect(renewed).toBe(2);
+    expect(asked).toEqual([{ query: QUERY }]);
+  });
+
+  it("a guest who has yet to confirm is told so", async () => {
+    user = pending;
+    stub();
+    renderApp(PAGE);
+    expect(await screen.findByRole("heading", { name: "Confirm your email first" })).toBeInTheDocument();
+    user = member;
+    await userEvent.click(screen.getByRole("button", { name: "I confirmed my email" }));
+    await allow();
+  });
+
+  it("after some minutes the page says that the assistant may have stopped waiting", async () => {
+    keepRequest(`?${QUERY}`);
+    vi.useFakeTimers({ now: Date.now() + 7 * 60_000, toFake: ["Date"] });
+    stub();
+    renderApp("/app/connect");
+    expect(await screen.findByTestId("late")).toHaveTextContent("The app asked 7 minutes ago and may have stopped waiting.");
+    vi.useRealTimers();
+  });
+
+  it("an answered or old request isn't there for a new tab", async () => {
+    stub();
+    keepRequest(`?${QUERY}`);
+    renderApp("/app/connect");
+    await userEvent.click(await allow());
+    await screen.findByRole("heading", { name: "Allowed" });
+    expect(adoptRequest()).toBe(false);
+    keepRequest(`?${QUERY}`);
+    vi.useFakeTimers({ now: Date.now() + 31 * 60_000, toFake: ["Date"] });
+    expect(adoptRequest()).toBe(false);
+    vi.useRealTimers();
   });
 
   it("a session that ended leads to sign-in", async () => {
@@ -465,7 +544,7 @@ describe("Settings", () => {
     const ex = await screen.findByRole("region", { name: "Connect an assistant" });
     const text = within(ex).getByLabelText("Setup prompt for your assistant").textContent!;
     expect(text).toContain(`Address: ${url("/mcp")}\n- Transport: Streamable HTTP`);
-    expect(text).toContain("waits until I press Allow there. Leave that to me.");
+    expect(text).toContain("waits until I press Allow there. Leave that to me. I may have to create an account there first.");
     for (const command of [
       `claude mcp add --scope user --transport http keepalive ${url("/mcp")}\n`,
       'script -qec "claude mcp login keepalive" /dev/null', 'restart with "claude --continue"',
