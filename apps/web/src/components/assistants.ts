@@ -63,7 +63,8 @@ export const ASSISTANTS: Assistant[] = [
   {
     id: "opencode",
     name: "OpenCode",
-    needsRegistration: false,
+    // 1.x always registers (tried with 1.19.6, npm's latest in December 2026). 2.x can use a metadata document.
+    needsRegistration: true,
     steps: [
       { text: "Add the server in a terminal.", code: OPENCODE_ADD },
       { text: "Sign in. A page opens in your browser.", code: "opencode mcp auth keepalive" },

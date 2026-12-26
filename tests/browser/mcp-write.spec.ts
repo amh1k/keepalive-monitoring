@@ -29,13 +29,14 @@ const answers: Record<string, object> = {
       { id: "c2", name: "Gemini CLI", host: null, returnHost: "localhost", access: "read", monitors: null, createdAt: at(0), lastUsedAt: null },
     ],
   },
+  "/app-changes/seen": { unseenRisky: 0 },
   "/app-changes": {
     more: true, unseenRisky: 2,
     changes: [
       change("40", { risky: true, changes: { intervalS: { from: 60, to: 300 }, regions: { from: ["fra", "iad", "sin"], to: ["fra"] }, target: { from: sites[3]!.target, to: sites[4]!.target } } }),
       change("30", { risky: true, kind: "PAUSED", undo: "done", undoneAt: at(31) }),
       change("20", { kind: "CREATED", changes: { target: { from: null, to: "https://a.example/" }, intervalS: { from: null, to: 60 } } }),
-      change("10", { undo: "changed", changes: { name: { from: "Shop", to: "Shop-".repeat(12) } }, app: { name: "Gemini CLI", host: null } }),
+      change("10", { risky: true, undo: "changed", changes: { name: { from: "Shop", to: "Shop-".repeat(12) } }, app: { name: "Gemini CLI", host: null } }),
     ],
   },
 };
@@ -62,8 +63,8 @@ async function open(page: Page, host: string | null = "claude.ai") {
     const path = new URL(req.url()).pathname.replace("/api/v2", "");
     const json =
       path === "/connect" ? question(host) : path === "/connect/r1" ? { url: "about:blank" } : answers[path];
-    if (req.method() === "POST" && path !== "/connect") sent.push([path, req.postDataJSON()]);
-    if (path === "/app-changes/seen" || req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    if (req.method() === "POST" && path !== "/connect" && path !== "/auth/refresh") sent.push([path, req.postDataJSON()]);
+    if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
     return json ? route.fulfill({ json, headers }) : route.fulfill({ status: 404, headers, json: { error: { code: "NOT_FOUND", message: "Not found" } } });
   });
   return { sent, refused };
@@ -84,10 +85,10 @@ test("the Allow page: reading first, writing and monitors by choice", async ({ p
   await expect(page.getByRole("radio", { name: "Read only" })).toBeChecked();
   await fits(page);
   await shot(page, "allow");
-  // The row can be pressed anywhere, also on its text.
-  await page.getByText("It can also create monitors").click();
-  await page.getByRole("radio", { name: "Only the ones I choose" }).check();
-  await page.getByRole("checkbox", { name: /Orders db/ }).check();
+  // The row can be pressed anywhere, also on its text. The label lies over it, so without force Playwright waits.
+  await page.getByText("It can also create monitors").click({ force: true });
+  await page.getByText("Only the ones I choose").click();
+  await page.getByRole("checkbox", { name: /Orders db/ }).check({ force: true });
   await fits(page);
   await shot(page, "allow-write");
   await page.getByRole("button", { name: "Allow reading and changes" }).click();
@@ -112,7 +113,7 @@ test("the dashboard's notice leads to the changes, which then count as seen", as
   await shot(page, "dashboard");
   await page.getByRole("link", { name: "See the changes" }).click();
   await expect(page.getByRole("heading", { name: "Changes by apps" })).toBeInViewport();
-  await expect.poll(() => sent).toEqual([["/app-changes/seen", null]]);
+  await expect.poll(() => sent).toEqual([["/app-changes/seen", { newest: "40" }]]);
   await fits(page);
   await page.getByRole("button", { name: "VS Code" }).click();
   await expect(page.getByRole("list", { name: "Steps for VS Code" })).toBeVisible();
