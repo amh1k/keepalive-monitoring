@@ -26,6 +26,7 @@ var (
 var documentedPermissions = map[string]map[string][]string{
 	"ka_api": {
 		"users": readWrite, "user_identities": readWrite, "refresh_tokens": readWrite, "api_tokens": readWrite,
+		"oauth_grants": readInsUpd, "oauth_codes": readInsUpd, "oauth_tokens": readInsUpd,
 		"monitors": readWrite, "heartbeats": readWrite,
 		"regions": readOnly, "probes": readOnly,
 		"notification_channels": readWrite, "notification_policies": readWrite,

@@ -48,6 +48,7 @@ export const routes: RouteObject[] = [
               { path: "status-pages", lazy: page(() => import("../pages/StatusPages")) },
               { path: "status-pages/:id", lazy: page(() => import("../pages/StatusPageEditor")) },
               { path: "keep-monitors", lazy: page(() => import("../pages/KeepMonitors")) },
+              { path: "connect", lazy: page(() => import("../pages/Connect")) },
               { path: "settings", lazy: page(() => import("../pages/Settings")) },
             ],
           },

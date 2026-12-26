@@ -45,6 +45,8 @@
 │  user_identities               regions  ──── probes           rounds            ◆      │
 │  refresh_tokens                                                                       │
 │  api_tokens                    deploys  ──── monitor_deploy_links                      │
+│  oauth_grants ── oauth_codes                                                           │
+│       └── oauth_tokens                                                                 │
 │                                status_pages ── status_page_monitors                    │
 │                                                               monitor_state            │
 │                                                               latency_1m / latency_1h ▲│
@@ -102,6 +104,9 @@ erDiagram
     users ||--o{ user_identities : "Google / GitHub logins"
     users ||--o{ refresh_tokens : "sessions"
     users ||--o{ api_tokens : "deploys with"
+    users ||--o{ oauth_grants : "connected apps"
+    oauth_grants ||--o{ oauth_tokens : "access and refresh"
+    users ||--o{ oauth_codes : "pressed Allow"
     users ||--o{ monitors : owns
     users ||--o{ notification_channels : owns
     users ||--o{ status_pages : owns
@@ -169,6 +174,27 @@ erDiagram
         bytea token_hash UK
         text[] scopes
     }
+    oauth_grants {
+        uuid id PK
+        uuid user_id FK
+        text client_id "address of the app's document"
+        text client_name "what the app calls itself"
+        timestamptz expires_at "30 days after the last renewal"
+        timestamptz revoked_at
+    }
+    oauth_codes {
+        bytea code_hash PK "sha256"
+        uuid user_id FK
+        uuid grant_id FK "made with it"
+        text code_challenge "PKCE"
+        timestamptz used_at
+    }
+    oauth_tokens {
+        bytea token_hash PK "sha256"
+        uuid grant_id FK
+        text kind "access or refresh"
+        timestamptz used_at "reuse after 30 s = theft: end the grant"
+    }
     monitors {
         uuid id PK
         uuid user_id FK
@@ -231,6 +257,9 @@ erDiagram
     users ||--o{ user_identities : ""
     users ||--o{ refresh_tokens : ""
     users ||--o{ api_tokens : ""
+    users ||--o{ oauth_grants : ""
+    users ||--o{ oauth_codes : ""
+    oauth_grants ||--o{ oauth_tokens : ""
     users ||--o{ monitors : ""
     users ||--o{ status_pages : ""
     users ||--o{ deploys : ""
@@ -595,6 +624,50 @@ CREATE TABLE api_tokens (
   revoked_at   timestamptz
 );
 CREATE INDEX api_tokens_user_idx ON api_tokens (user_id);
+
+-- An app that a member let read the account through the MCP server, by pressing Allow. Ending the row ends its tokens.
+CREATE TABLE oauth_grants (
+  id           uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id      uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  client_id    text        NOT NULL CHECK (length(client_id) <= 500),            -- the https address of the app's document
+  client_name  text        NOT NULL CHECK (length(client_name) BETWEEN 1 AND 60), -- what the app calls itself
+  scopes       text[]      NOT NULL,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  last_used_at timestamptz,
+  expires_at   timestamptz NOT NULL,                      -- pushed forward by every renewal
+  revoked_at   timestamptz,
+  UNIQUE (id, user_id)
+);
+CREATE INDEX oauth_grants_user_idx ON oauth_grants (user_id);
+
+-- The code that goes back to the app through the browser. It works once, for a minute, and makes the grant.
+CREATE TABLE oauth_codes (
+  code_hash      bytea       PRIMARY KEY,                 -- sha256(code)
+  user_id        uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  client_id      text        NOT NULL,
+  client_name    text        NOT NULL,
+  redirect_uri   text        NOT NULL,
+  code_challenge text        NOT NULL,                    -- PKCE, S256
+  scopes         text[]      NOT NULL,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  expires_at     timestamptz NOT NULL,
+  used_at        timestamptz,
+  grant_id       uuid,                                    -- made with it; a second use ends it
+  FOREIGN KEY (grant_id, user_id) REFERENCES oauth_grants (id, user_id) ON DELETE CASCADE
+);
+CREATE INDEX oauth_codes_user_idx  ON oauth_codes (user_id);
+CREATE INDEX oauth_codes_grant_idx ON oauth_codes (grant_id);
+
+CREATE TABLE oauth_tokens (
+  token_hash bytea       PRIMARY KEY,                     -- sha256(token)
+  grant_id   uuid        NOT NULL REFERENCES oauth_grants (id) ON DELETE CASCADE,
+  kind       text        NOT NULL CHECK (kind IN ('access', 'refresh')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL,
+  used_at    timestamptz                                  -- refresh tokens: when it was replaced
+);
+CREATE INDEX oauth_tokens_grant_idx  ON oauth_tokens (grant_id);
+CREATE INDEX oauth_tokens_expiry_idx ON oauth_tokens (expires_at);
 ```
 
 **Notes**
@@ -783,6 +856,7 @@ CREATE INDEX status_page_monitors_monitor_idx ON status_page_monitors (monitor_i
 - **When `probes` is written (M3 D33):** only the scheduler leader writes it. Successful calls are coalesced per `probe_id` (`aws:<AWS region>`) and upserted every 5 s, plus once more when leadership ends: `version`, `health` and `last_batch_at` come from the newest batch, and `last_cold_start_at` is set only by a batch that was a cold start (otherwise the old value is kept). Failed or skipped calls don't touch the row: the probe didn't answer, so there is no version or health to record. A failed flush keeps its rows for the next one.
 - **Deploys (M5):** only the API writes `deploys`. The same version and commit as the service's newest deploy, within 10 minutes, is one row; an advisory lock per user and service makes parallel repeats wait. `url` is stored encoded, `http` or `https` only, without credentials. `monitor_deploy_links` holds at most 5 services per monitor (the API checks this). Changing them doesn't write `monitors`, so `config_version` stays.
 - **`api_tokens`:** `token_hash` is the SHA-256 of `ka_` plus 43 base64url characters. `scopes` holds one value, which the API checks: `deploys:write` for the deploy webhook or `read` for the MCP server. Rows from before `read` existed have `deploys:write`, so they can't read. At most 5 unrevoked per member, none for guests. `last_used_at` is written at most once a minute. Revoking sets `revoked_at`.
+- **`oauth_grants`, `oauth_codes`, `oauth_tokens`:** apps that signed in through the browser (spec section 4.13). One grant per Allow, so the same app can have several. A grant is live while `revoked_at` is null and `expires_at` is ahead; ending the row ends all of its tokens, which are looked up together with it. A renewal locks the grant's row, so two at once come one after the other. A code is used up by `UPDATE … WHERE used_at IS NULL`; its `grant_id` finds what to end when it comes back. Trading a code, allowing an app and a password reset each lock the user's row first, so a reset misses nothing. Allowing an app also needs an unrevoked row in `refresh_tokens` that is as old as the session's access token: after a reset there is none, whatever Redis says. At most 20 live grants per member.
 
 ### 4.4 Evaluation and time series
 
@@ -1240,6 +1314,7 @@ Each service connects as its own login role, a member of one of these group role
 | Table | api | scheduler | evaluator | notifier |
 |---|---|---|---|---|
 | `users`, `user_identities`, `refresh_tokens`, `api_tokens` | read/write | – | – | – |
+| `oauth_grants`, `oauth_codes`, `oauth_tokens` | read, insert, update | – | – | – |
 | `monitors` | read/write | read | read | – |
 | `heartbeats` | read/write | read, update `published_ping_at`, `next_due_at`, `schedule_error`, `unjudged_at` | read, update `processed_ping_at` | – |
 | `regions` | read | read | read | – |
@@ -1281,6 +1356,8 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO ka_readonly;
 GRANT SELECT, INSERT, UPDATE, DELETE ON users, user_identities, refresh_tokens, api_tokens, monitors, heartbeats,
   notification_channels, notification_policies, status_pages, status_page_monitors, deploys,
   monitor_deploy_links, chaos_sessions TO ka_api;
+-- Connected apps: rows go with their user or through housekeeping.
+GRANT SELECT, INSERT, UPDATE ON oauth_grants, oauth_codes, oauth_tokens TO ka_api;
 GRANT SELECT ON regions, probes, monitor_state, rounds, check_results, latency_1m, latency_1h, uptime_1h,
   incident_groups, regressions, system_events, alert_deliveries, accuracy_measurements TO ka_api;
 GRANT SELECT, INSERT ON incident_events, chaos_truth, outbox TO ka_api;
@@ -1554,6 +1631,8 @@ Resuming a paused monitor or changing its schedule sets `armed_at = now()` and b
 | Guests and everything they own | 24 h after last activity | housekeeping job (cascades from `users`) |
 | Soft-deleted monitors | 30 days after deletion | housekeeping job |
 | Expired refresh tokens | 1 day after expiry | housekeeping job |
+| `oauth_codes`, `oauth_tokens` | 1 day after expiry | housekeeping job |
+| `oauth_grants` | 1 day after they expired or were removed, with their codes and tokens | housekeeping job |
 | `outbox` rows that were delivered | 7 days | housekeeping job |
 | `alert_deliveries` | 90 days | housekeeping job |
 | Resolved incidents and their timelines | 1 year | housekeeping job |
@@ -1572,6 +1651,9 @@ BEGIN
   DELETE FROM users                 WHERE is_guest AND guest_expires_at < now();
   DELETE FROM monitors              WHERE deleted_at < now() - INTERVAL '30 days';
   DELETE FROM refresh_tokens        WHERE expires_at < now() - INTERVAL '1 day';
+  DELETE FROM oauth_codes           WHERE expires_at < now() - INTERVAL '1 day';
+  DELETE FROM oauth_tokens          WHERE expires_at < now() - INTERVAL '1 day';
+  DELETE FROM oauth_grants          WHERE least(expires_at, revoked_at) < now() - INTERVAL '1 day';
   DELETE FROM outbox                WHERE status = 'DELIVERED' AND delivered_at < now() - INTERVAL '7 days';
   DELETE FROM alert_deliveries      WHERE at < now() - INTERVAL '90 days';
   DELETE FROM incidents             WHERE status = 'RESOLVED' AND resolved_at < now() - INTERVAL '1 year';

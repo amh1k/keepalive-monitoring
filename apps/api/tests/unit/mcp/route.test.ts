@@ -24,7 +24,7 @@ function setup(opts: { mcp?: string; tokens?: unknown[]; redis?: boolean } = {})
     config: loadConfig({
       NODE_ENV: "test", DATABASE_URL: "postgres://u:p@localhost/db", REDIS_URL: "redis://localhost:6379/0",
       KA_JWT_SECRET: "x".repeat(32), KA_ENC_KEYS: `1:${Buffer.alloc(32, 1).toString("base64")}`,
-      KA_WEB_ORIGIN: ORIGIN, KA_LINK_SECRET: "l".repeat(32), KA_WEB_URL: ORIGIN, KA_MCP: opts.mcp ?? "on",
+      KA_WEB_ORIGIN: ORIGIN, KA_LINK_SECRET: "l".repeat(32), KA_WEB_URL: ORIGIN, KA_MCP: opts.mcp ?? "on", KA_API_URL: "https://api.example.org",
     }),
     prisma: { $queryRaw: lookup } as unknown as Deps["prisma"],
     redis: { call } as unknown as Deps["redis"],
@@ -99,20 +99,32 @@ describe("the MCP endpoint", () => {
     expect((await post().set("Origin", ORIGIN).send(LIST)).status).toBe(200);
   });
 
-  it("asks for the read scope, and answers 401 like the deploy webhook", async () => {
+  it("asks for the read scope, and a 401 says where to sign in", async () => {
     const known = setup();
     await known.post().send(LIST);
     expect(known.lookup.mock.calls[0]).toContain("read");
     const { post, lookup } = setup({ tokens: [] });
+    const signIn = 'Bearer resource_metadata="https://api.example.org/.well-known/oauth-protected-resource/mcp", scope="read"';
     for (const header of [`Bearer ${TOKEN}`, "", "Bearer x", `Basic ${TOKEN}`]) {
       const res = await post(header).send(LIST);
-      expect([res.status, res.headers["www-authenticate"], res.body]).toEqual([
-        401, "Bearer", { error: { code: "TOKEN_INVALID", message: "The API token is missing, wrong or revoked" } },
+      expect([res.status, res.headers["www-authenticate"], res.body], header).toEqual([
+        401, header === "" ? signIn : `${signIn}, error="invalid_token"`, { error: { code: "TOKEN_INVALID", message: "The API token is missing, wrong or revoked" } },
       ]);
     }
     expect(lookup).toHaveBeenCalledTimes(1); // only for the one that could be ours
     const cookie = await request(known.app).post("/mcp").set("Cookie", `ka_at=${TOKEN}`).send(LIST);
     expect(cookie.status).toBe(401);
+  });
+
+  it("a sign-in that starts isn't counted: many users share the addresses of claude.ai", async () => {
+    const { post, counts } = setup({ tokens: [] });
+    expect((await post("").send(LIST)).status).toBe(401);
+    expect([...counts]).toEqual([]);
+    await post("Bearer x").send(LIST);
+    expect([...counts.values()]).toEqual([1]);
+    // An access token whose hour is over: the 401 is how its app learns to renew.
+    expect((await post(`Bearer kao_${"o".repeat(43)}`).send(LIST)).status).toBe(401);
+    expect([...counts.values()]).toEqual([1]);
   });
 
   it("300 requests per user, however many tokens; 60 unknown ones per address; without Redis all pass", async () => {

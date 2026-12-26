@@ -17,6 +17,7 @@ import type {
   SignInMethods,
   Alert,
   Channel,
+  Connection,
   CreateChannelInput,
   Delivery,
   Incident,
@@ -56,6 +57,7 @@ export const keys = {
   deploys: (id: string) => ["monitors", id, "deploys"] as const,
   regressions: (id: string) => ["monitors", id, "regressions"] as const,
   tokens: ["tokens"] as const,
+  connections: ["connections"] as const,
   /** Every incident query starts with this, so one invalidation reaches lists, counts and pages. */
   incidentsAll: ["incidents"] as const,
   incidents: (f: IncidentFilter) => ["incidents", "list", f.status, f.monitorId ?? null] as const,
@@ -582,6 +584,32 @@ export function useRevokeToken(): UseMutationResult<void, ApiError, string> {
       qc.setQueryData<ApiToken[]>(keys.tokens, (old) => old?.filter((t) => t.id !== id));
     },
     onSettled: () => void qc.invalidateQueries({ queryKey: keys.tokens }),
+    ...AT_ONCE,
+  });
+}
+
+/* ---------- Connected apps ---------- */
+
+export function useConnections(): UseQueryResult<Connection[]> {
+  return useQuery({
+    queryKey: keys.connections,
+    queryFn: async () => (await api<{ connections: Connection[] }>("/api/v2/connections")).connections,
+  });
+}
+
+export function useRemoveConnection(): UseMutationResult<void, ApiError, string> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id) => {
+      try {
+        await api<void>(`/api/v2/connections/${encodeURIComponent(id)}`, { method: "DELETE", timeoutMs: TIMEOUT_MS });
+      } catch (e) {
+        // Removed in another tab, or by the app itself.
+        if (!(e instanceof ApiError && e.status === 404)) throw e;
+      }
+      qc.setQueryData<Connection[]>(keys.connections, (old) => old?.filter((c) => c.id !== id));
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.connections }),
     ...AT_ONCE,
   });
 }

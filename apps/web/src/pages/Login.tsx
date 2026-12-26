@@ -5,6 +5,7 @@ import { api, ApiError } from "../api/client";
 import { keys } from "../api/queries";
 import type { User } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
+import { CONNECT_PATH, keptRequest } from "../auth/connectRequest";
 import type { Credentials } from "../auth/credentials";
 import { CredentialsForm } from "../auth/CredentialsForm";
 import { appReturnTo, oauthMessage } from "../auth/oauth";
@@ -20,7 +21,9 @@ export function Login() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const next = safeNext(params.get("next"));
+  // A sign-in with a provider that failed comes back without `next`, while an app may still wait for an answer.
+  const asked = params.get("next") ?? (keptRequest() ? CONNECT_PATH : null);
+  const next = safeNext(asked);
   const oauthError = params.get("oauth_error");
   /** Set when the password was right but the email was never confirmed: what the resend sends. */
   const [unconfirmed, setUnconfirmed] = useState<Credentials | null>(null);
@@ -33,7 +36,7 @@ export function Login() {
         </p>
       )}
       <div className={`${ex.ex} ${styles.panel}`}>
-        <ProviderButtons returnTo={appReturnTo(params.get("next"))} />
+        <ProviderButtons returnTo={appReturnTo(asked)} />
         <CredentialsForm
           mode="login"
           submitLabel="Sign in"

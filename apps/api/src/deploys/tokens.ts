@@ -13,17 +13,21 @@ const PREFIX_LENGTH = 7;
 
 const TOKEN = /^ka_[A-Za-z0-9_-]{43}$/;
 
-/** The token of `Authorization: Bearer <token>`, or null when it can't be one of ours. */
-function bearerToken(req: Pick<Request, "get">): string | null {
-  const token = /^bearer +(\S+)$/i.exec(req.get("authorization") ?? "")?.[1];
-  return token !== undefined && TOKEN.test(token) ? token : null;
-}
+/** The token of `Authorization: Bearer <token>`, of whatever kind. */
+export const bearerToken = (req: Pick<Request, "get">): string | undefined =>
+  /^bearer +(\S+)$/i.exec(req.get("authorization") ?? "")?.[1];
 
 /** What the limit per token counts by: the token's hash, so no Redis key holds a token. */
 export const tokenLimitKey = (req: Pick<Request, "get">): string => sha256(bearerToken(req) ?? "").toString("hex");
 
-/** The token's row, unless it is revoked or lacks the scope. Notes the use at most once a minute. */
-async function findToken(deps: Deps, token: string, scope: string): Promise<{ id: string; tokenId: string } | undefined> {
+export type TokenUser = { id: string; tokenId: string };
+
+/**
+ * The owner of an API token, unless it is revoked or lacks the scope. Notes the use at most once a minute.
+ * What can't be an API token costs no query.
+ */
+export async function findApiToken(deps: Deps, token: string, scope: Scope): Promise<TokenUser | undefined> {
+  if (!TOKEN.test(token)) return undefined;
   const [row] = await deps.prisma.$queryRaw<{ id: string; user_id: string }[]>`
     WITH t AS (
       SELECT id, user_id FROM api_tokens
@@ -36,14 +40,18 @@ async function findToken(deps: Deps, token: string, scope: string): Promise<{ id
   return row && { id: row.user_id, tokenId: row.id };
 }
 
+export const tokenInvalid = () => new HttpError(401, "TOKEN_INVALID", "The API token is missing, wrong or revoked");
+
 /**
- * Sets req.tokenUser from the Authorization header, and reads no cookie. Malformed, unknown and revoked tokens
- * all count on `limitUnknown` and get the same answer; a malformed one costs no query.
+ * Sets req.tokenUser from the Authorization header, and reads no cookie. `find` says whose the token is. Malformed,
+ * unknown and revoked tokens all count on `limitUnknown` and get the same answer, with `challenge`.
  */
-export function requireToken(deps: Deps, scope: Scope, limitUnknown: RequestHandler): RequestHandler {
+export function requireToken(
+  find: (token: string) => Promise<TokenUser | undefined>, limitUnknown: RequestHandler, challenge = "Bearer",
+): RequestHandler {
   return async (req, res, next) => {
     const token = bearerToken(req);
-    const user = token === null ? undefined : await findToken(deps, token, scope);
+    const user = token === undefined ? undefined : await find(token);
     if (user) {
       req.tokenUser = user;
       next();
@@ -54,8 +62,8 @@ export function requireToken(deps: Deps, scope: Scope, limitUnknown: RequestHand
         next(err);
         return;
       }
-      res.setHeader("WWW-Authenticate", "Bearer");
-      next(new HttpError(401, "TOKEN_INVALID", "The API token is missing, wrong or revoked"));
+      res.setHeader("WWW-Authenticate", challenge);
+      next(tokenInvalid());
     });
   };
 }

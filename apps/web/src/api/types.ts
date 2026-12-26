@@ -395,5 +395,17 @@ export type Regression = {
 /** What a token is for: one thing each. */
 export type TokenScope = "deploys:write" | "read";
 
+/** An app that asks to read the account (POST /api/v2/connect). `host` is where it is; the name is its own claim. */
+export type ConnectQuestion = {
+  id: string;
+  app: { name: string; host: string };
+  returnTo: { host: string; thisComputer: boolean };
+  scopes: string[];
+};
+export type ConnectAnswer = { question: ConnectQuestion } | { refusal: { message: string; returnTo: { host: string; url: string } } };
+
+/** An app that was allowed. */
+export type Connection = { id: string; name: string; host: string; createdAt: string; lastUsedAt: string | null };
+
 /** A token as the list shows it. The token itself is only in the answer that creates it. */
 export type ApiToken = { id: string; name: string; tokenPrefix: string; scopes: string[]; createdAt: string; lastUsedAt: string | null };
