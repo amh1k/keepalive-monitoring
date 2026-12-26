@@ -1,6 +1,7 @@
 import { Link, useLocation, useNavigate } from "react-router";
 import type { User } from "../api/types";
 import { useSignOut } from "../auth/session";
+import { features } from "../features";
 import { MotionToggle } from "../landing/motion";
 import controls from "../styles/controls.module.css";
 import styles from "./PublicChrome.module.css";
@@ -52,6 +53,11 @@ export function SiteNav({ user }: { user: User | null }) {
           <SectionLink id="vote" className={styles.hideSm}>
             How it works
           </SectionLink>
+          {features.mcp && (
+            <SectionLink id="mcp" className={styles.hideSm}>
+              MCP
+            </SectionLink>
+          )}
           <Link to="/bot" className={styles.hideSm}>
             KeepaliveBot
           </Link>
@@ -88,6 +94,7 @@ export function SiteFooter({ user, motion }: { user: User | null; motion: boolea
         <nav aria-label="Footer">
           <Link to="/bot">KeepaliveBot</Link>
           <SectionLink id="vote">How it works</SectionLink>
+          {features.mcp && <SectionLink id="mcp">MCP</SectionLink>}
           {user ? <Link to="/app">Dashboard</Link> : <Link to="/login">Sign in</Link>}
           {motion && <MotionToggle className={styles.linkbtn} />}
         </nav>

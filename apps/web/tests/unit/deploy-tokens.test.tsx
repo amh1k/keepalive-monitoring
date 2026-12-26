@@ -187,7 +187,7 @@ describe("API tokens", () => {
 
 describe("tokens for AI assistants", () => {
   const purpose = (ex: HTMLElement) => within(ex).findByLabelText("What it is for");
-  const setup = () => screen.queryByLabelText("Command that adds Keepalive with a token");
+  const setup = () => screen.queryByLabelText("Address and header for a token");
 
   it("a token can be made for reading, and the list says what each is for", async () => {
     tokens = [token({ id: "t1", name: "CI" })];
@@ -214,13 +214,12 @@ describe("tokens for AI assistants", () => {
   it("shows how to connect, never with the token in it", async () => {
     stub();
     const { ex } = await create();
-    const command = within(ex).getByLabelText("Command that adds Keepalive with a token");
-    const text = `claude mcp add --transport http keepalive ${url("/mcp")} --header "Authorization: Bearer YOUR_TOKEN"`;
-    expect(command.textContent?.replace(/\s*\\\n\s*/g, " ")).toBe(text);
+    const command = within(ex).getByLabelText("Address and header for a token");
+    expect(command.textContent).toBe(`${url("/mcp")}\nAuthorization: Bearer YOUR_TOKEN`);
     expect(command).not.toHaveTextContent(SECRET);
     const writeText = vi.fn((_: string) => Promise.resolve());
     setClipboard({ writeText });
-    fireEvent.click(within(ex).getByRole("button", { name: "Copy command with a token" }));
+    fireEvent.click(within(ex).getByRole("button", { name: "Copy address and header" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(command.textContent));
   });
 

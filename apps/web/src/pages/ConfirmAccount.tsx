@@ -4,6 +4,7 @@ import { api, type ApiError } from "../api/client";
 import { keys } from "../api/queries";
 import type { User } from "../api/types";
 import { usePageTitle } from "../app/usePageTitle";
+import { adoptRequest, CONNECT_PATH } from "../auth/connectRequest";
 import { useMe } from "../auth/session";
 import s from "../components/app.module.css";
 import ex from "../landing/exhibit.module.css";
@@ -35,7 +36,9 @@ export function ConfirmAccount() {
       }),
     onSuccess: async ({ user }) => {
       qc.setQueryData(keys.me, user);
-      await navigate(user.pendingMerge ? "/app/keep-monitors" : "/app", {
+      // An app may be waiting in the tab where the account was created. This is the tab that the user looks at now.
+      const next = adoptRequest() ? CONNECT_PATH : "/app";
+      await navigate(user.pendingMerge ? "/app/keep-monitors" : next, {
         replace: true,
       });
     },
