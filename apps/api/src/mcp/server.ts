@@ -12,6 +12,8 @@ import * as v from "./views.js";
 
 /** More than an account can have today. */
 const MONITOR_LIMIT = 50;
+/** How far back the answers of rounds are read, as in history(). */
+const ANSWERS_MINUTES = 2 * 24 * 60;
 /** Any monitor has at most one unresolved incident. */
 const OPEN_LIMIT = 100;
 
@@ -78,7 +80,7 @@ export function mcpServer(deps: Deps, userId: string, log: Logger): McpServer {
 
   tool(
     "get_monitor", "Get one monitor",
-    "Returns one monitor: its settings and thresholds, the newest result of each region with the time of every phase, "
+    "Returns one monitor: its settings and thresholds, the newest result of each region in the last 24 hours with the time of every phase, "
       + "and the last rounds with each region's answer. A round is one check from all regions.",
     z.strictObject({
       monitorId: z.uuid().describe("The id from list_monitors"),
@@ -88,11 +90,15 @@ export function mcpServer(deps: Deps, userId: string, log: Logger): McpServer {
     async ({ monitorId, rounds }) => {
       const m = await getMonitor(deps, userId, monitorId);
       const closed = await listRounds(deps, userId, monitorId, rounds);
-      // The checks of these rounds and no more: back to the oldest of them.
+      const shown = { monitor: v.toMonitorDetail(m), latest: m.latest.map((r) => v.toRegionResult(r, m.target)) };
+      // A cron job's rounds have no regions.
+      if (m.type === "HEARTBEAT") return { ...shown, recentRounds: v.toRounds(closed, [], new Date(0)) };
+      // The checks of these rounds and no more: back to the oldest of them. A minute more, for the database's clock.
+      const now = Date.now();
       const oldest = closed.at(-1)?.scheduledAt;
-      const minutes = oldest instanceof Date ? Math.ceil((Date.now() - oldest.getTime()) / 60_000) + 1 : 0;
-      const results = minutes > 0 && m.type !== "HEARTBEAT" ? await checks(deps, userId, monitorId, Math.min(minutes, 2 * 24 * 60)) : [];
-      return { monitor: v.toMonitorDetail(m), latest: m.latest.map(v.toRegionResult), recentRounds: v.toRounds(closed, results) };
+      const minutes = oldest instanceof Date ? Math.min(Math.ceil((now - oldest.getTime()) / 60_000), ANSWERS_MINUTES) + 1 : 0;
+      const results = minutes > 0 ? await checks(deps, userId, monitorId, minutes) : [];
+      return { ...shown, recentRounds: v.toRounds(closed, results, new Date(now - ANSWERS_MINUTES * 60_000)) };
     },
   );
 

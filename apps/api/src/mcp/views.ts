@@ -5,22 +5,7 @@ import { z } from "zod";
 import type { DeployView } from "../deploys/service.js";
 import type { IncidentDetail, IncidentView, TimelineEvent } from "../incidents/views.js";
 import type { checks, getMonitor, HistoryRound, listMonitors, listRounds } from "../monitors/service.js";
-
-const LINK_TAIL = /(https?:\/\/[^\s"'<>?#]*)[?#][^\s"'<>]*/gi;
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu;
-
-/**
- * Text that a user, a CI job or a monitored site wrote, made safe to hand to a model: one line, at most `max` long,
- * no characters a person can't see, and no query strings, which can hold keys. It is still not to be trusted.
- */
-export function text(s: string, max: number): string;
-export function text(s: string | null, max: number): string | null;
-export function text(s: string | null, max: number): string | null {
-  if (s === null) return null;
-  const clean = s.replace(LINK_TAIL, "$1?…").replace(UNSEEN, " ").replace(/ {2,}/g, " ").trim();
-  // A cut through a surrogate pair would leave half a character.
-  return clean.length <= max ? clean : `${clean.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
-}
+import { errorText, link, text } from "./text.js";
 
 /** Why an alert failed, without the text: that can name the receiving host. */
 export const alertError = (error: string | null): string | null =>
@@ -43,7 +28,7 @@ const statusOf = (m: { pausedAt: Date | null; state: { verdict: string } | null 
 
 export const monitorSummary = z.object({
   id: z.string(), name: z.string(), type: z.string(), target: maybe.string, status: z.enum(STATUSES), statusSince: maybe.time,
-  lastCheckAt: maybe.time,
+  lastCheckAt: maybe.time.describe("The newest judged round, ISO 8601, UTC. null: none in the last 2 days"),
   regions: z.array(z.object({ region: z.string(), ok: z.boolean(), ms: maybe.number })),
   openIncident: z.object({ id: z.string(), status: z.string(), openedAt: time, errorClass: maybe.string, summary: maybe.string }).nullable(),
 });
@@ -55,7 +40,7 @@ export function toMonitorSummary(
 ): z.infer<typeof monitorSummary> {
   const regions = Object.entries((m.state?.regionStatus ?? {}) as Record<string, { ok?: unknown; ms?: unknown }>);
   return {
-    id: m.id, name: text(m.name, 100), type: m.type, target: text(m.target, 300), status: statusOf(m),
+    id: m.id, name: text(m.name, 100), type: m.type, target: link(m.target, 300), status: statusOf(m),
     statusSince: iso(m.pausedAt ?? m.state?.verdictSince), lastCheckAt: iso(last?.scheduledAt),
     regions: regions.map(([region, r]) => ({ region, ok: r.ok === true, ms: num(r.ms) })),
     openIncident: open
@@ -84,7 +69,7 @@ type FullMonitor = Awaited<ReturnType<typeof getMonitor>>;
 export function toMonitorDetail(m: FullMonitor): z.infer<typeof monitorDetail> {
   const h = m.heartbeat;
   return {
-    id: m.id, name: text(m.name, 100), type: m.type, target: text(m.target, 300), status: statusOf(m),
+    id: m.id, name: text(m.name, 100), type: m.type, target: link(m.target, 300), status: statusOf(m),
     statusSince: iso(m.pausedAt ?? m.state?.verdictSince), intervalS: m.intervalS, timeoutMs: m.timeoutMs, regions: words(m.regions),
     quorum: m.quorum, failureThreshold: m.failureThreshold, recoveryThreshold: m.recoveryThreshold, maxLatencyMs: m.maxLatencyMs,
     expectStatus: m.expectStatus as number[][], keyword: text(m.keyword, 256), keywordMode: m.keywordMode,
@@ -102,22 +87,24 @@ export const regionResult = z.object({
   dnsMs: maybe.number, connectMs: maybe.number, tlsMs: maybe.number, ttfbMs: maybe.number, totalMs: maybe.number,
 });
 
-export const toRegionResult = (r: FullMonitor["latest"][number]): z.infer<typeof regionResult> => ({
+export const toRegionResult = (r: FullMonitor["latest"][number], target: string | null): z.infer<typeof regionResult> => ({
   region: word(r.region) ?? "", checkedAt: iso(r.scheduledAt), ok: r.ok === true, statusCode: num(r.statusCode),
-  errorClass: word(r.errorClass), errorDetail: text((r.errorDetail as string | null) ?? null, 300),
+  errorClass: word(r.errorClass), errorDetail: errorText((r.errorDetail as string | null) ?? null, target, 300),
   dnsMs: num(r.dnsMs), connectMs: num(r.connectMs), tlsMs: num(r.tlsMs), ttfbMs: num(r.ttfbMs), totalMs: num(r.totalMs),
 });
 
 export const round = z.object({
   scheduledAt: maybe.time, verdict: maybe.string, quorum: maybe.number, reporting: maybe.number, failures: maybe.number,
   errorClass: maybe.string.describe("Only for a cron job; otherwise see regions"),
-  regions: z.array(z.object({ region: z.string(), ok: z.boolean(), errorClass: maybe.string, totalMs: maybe.number })),
+  regions: z.array(z.object({ region: z.string(), ok: z.boolean(), errorClass: maybe.string, totalMs: maybe.number })).nullable()
+    .describe("A region that isn't listed gave no answer. null: the round is older than 2 days, so the answers were not looked up. Empty for a cron job"),
 });
 
 type Round = Awaited<ReturnType<typeof listRounds>>[number];
 type Check = Awaited<ReturnType<typeof checks>>[number];
 
-export function toRounds(rounds: Round[], results: Check[]): z.infer<typeof round>[] {
+/** `since`: `results` holds the checks from then on. */
+export function toRounds(rounds: Round[], results: Check[], since: Date): z.infer<typeof round>[] {
   const byRound = new Map<string | null, Check[]>();
   for (const c of results) {
     const at = iso(c.scheduledAt);
@@ -126,7 +113,7 @@ export function toRounds(rounds: Round[], results: Check[]): z.infer<typeof roun
   return rounds.map((r) => ({
     scheduledAt: iso(r.scheduledAt), verdict: word(r.verdict), quorum: num(r.quorum), reporting: num(r.reporting),
     failures: num(r.failures), errorClass: word(r.errorClass),
-    regions: (byRound.get(iso(r.scheduledAt)) ?? []).map((c) => ({
+    regions: (r.scheduledAt as Date) < since ? null : (byRound.get(iso(r.scheduledAt)) ?? []).map((c) => ({
       region: word(c.region) ?? "", ok: c.ok === true, errorClass: word(c.errorClass), totalMs: num(c.totalMs),
     })),
   }));
@@ -194,5 +181,5 @@ export const deploy = z.object({
 });
 
 export const toDeploy = (d: DeployView): z.infer<typeof deploy> => ({
-  id: d.id, service: d.service, version: text(d.version, 128), commit: d.commit, url: text(d.url, 300), source: d.source, deployedAt: iso(d.deployedAt),
+  id: d.id, service: d.service, version: text(d.version, 128), commit: d.commit, url: link(d.url, 300), source: d.source, deployedAt: iso(d.deployedAt),
 });
