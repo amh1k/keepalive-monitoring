@@ -107,6 +107,8 @@ const UNREAD = [
   "/api", // CORS, the Origin check and the general limit
   "/api/v2/incidents", // drops public pages from memory after a change
   "/api/v2/monitors", // the same
+  "/api/v2/app-changes", // the same, for Undo
+  "/oauth/register", // its own limit and body size
 ];
 
 const key = (r: FoundRoute) => `${r.method} ${r.path}`;

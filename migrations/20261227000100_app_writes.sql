@@ -115,9 +115,7 @@ ALTER TABLE outbox ADD CONSTRAINT outbox_channel_or_account CHECK (
 
 GRANT SELECT, INSERT, UPDATE (undone_at) ON monitor_changes TO ka_api;
 GRANT SELECT, INSERT ON app_writes TO ka_api;
-GRANT SELECT ON app_writes TO ka_readonly;
-GRANT SELECT (id, user_id, monitor_id, grant_id, app_name, app_host, kind, incident_id, changes, risky, at, undone_at)
-  ON monitor_changes TO ka_readonly;
+GRANT SELECT ON monitor_changes, app_writes TO ka_readonly;
 
 -- As in 20261226000100, with the two new tables.
 CREATE OR REPLACE PROCEDURE ka_housekeeping(job_id integer, config jsonb)

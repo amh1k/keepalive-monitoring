@@ -54,7 +54,7 @@ describeDb("an app with write access", () => {
   };
   const addCron = async (s: Session) => {
     const id = await addMonitor(s, { type: "HEARTBEAT", name: "Backup", target: null, regions: [], failure_threshold: 1, recovery_threshold: 1 });
-    await db("INSERT INTO heartbeats (monitor_id, token_hash, token_prefix, period_s, grace_s) VALUES ($1, decode(md5($1::text) || md5($1::text), 'hex'), 'abcdef', 3600, 300)", [id]);
+    await db("INSERT INTO heartbeats (monitor_id, token_hash, token_prefix, period_s, grace_s) VALUES ($1, decode(md5($2) || md5($2), 'hex'), 'abcdef', 3600, 300)", [id, id]);
     return id;
   };
   const row = async (id: string) => (await db("SELECT * FROM monitors WHERE id = $1", [id])).rows[0];
@@ -250,7 +250,7 @@ describeDb("an app with write access", () => {
                 VALUES (${at}, $1, '{fra}', 1, now(), 'DOWN', 1, 1, now(), 'ALL_REPORTED')`, [id]);
       await db(`INSERT INTO check_results (scheduled_at, monitor_id, region, source, probe_id, started_at, received_at, ok, status_code, error_class, error_detail, total_ms)
                 VALUES (${at}, $1, 'fra', 'PROBE', $2, now(), now(), false, 503, 'HTTP_5XX', $2, 9)`, [id, evil]);
-      const deploy = (await db("INSERT INTO deploys (user_id, service, version, commit_sha, url) VALUES ($1, 'api', $2, $2, $3) RETURNING id", [s.id, evil, `https://ci.example/${MARK}`])).rows[0].id;
+      const deploy = (await db("INSERT INTO deploys (user_id, service, version, commit_sha, url) VALUES ($1, 'api', $2, 'abcdef0', $3) RETURNING id", [s.id, evil, `https://ci.example/${MARK}`])).rows[0].id;
       await db("INSERT INTO monitor_deploy_links (monitor_id, service) VALUES ($1, 'api')", [id]);
       const incident = (await db(
         `INSERT INTO incidents (monitor_id, user_id, first_failure_at, opened_at, error_class, failing_regions, summary, suspected_deploy_id)
