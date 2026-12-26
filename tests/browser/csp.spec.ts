@@ -88,7 +88,7 @@ test("a guest's pages stay within the policy", async ({ page }) => {
     for (const [path, heading] of [
       ["/app/monitors/new", "Add a monitor"], ["/app/channels", "Alert channels"], ["/app/settings", "Settings"],
       ["/app/status-pages", "Status pages"], ["/app/status-pages/00000000-0000-4000-8000-000000000000", "Status pages"],
-      ["/app/keep-monitors", /\S/],
+      ["/app/keep-monitors", /\S/], ["/app/connect?client_id=x", "Create an account first"],
     ] as const) await visit(page, path, heading);
 
     await visit(page, "/app/incidents", "Incidents");

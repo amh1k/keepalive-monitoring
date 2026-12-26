@@ -65,9 +65,10 @@ function Ask({ q, email }: { q: ConnectQuestion; email: string }) {
           {done.allow
             ? `${q.app.name} can now read your account. You can remove it in Settings.`
             : `${q.app.name} can't read your account.`}{" "}
-          {q.returnTo.thisComputer && "You can close this tab."}
+          {q.returnTo.thisComputer ? "You can close this tab." : done.allow && `Going back to ${q.returnTo.host}.`}
         </p>
-        {!q.returnTo.thisComputer && <BackLink host={q.returnTo.host} url={done.url} />}
+        {/* Not after a yes: the address holds a code that works once, and a second visit would disconnect the app. */}
+        {!done.allow && !q.returnTo.thisComputer && <BackLink host={q.returnTo.host} url={done.url} />}
       </Panel>
     );
   }

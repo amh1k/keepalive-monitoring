@@ -118,6 +118,16 @@ describe("the question", () => {
     expect(replace).not.toHaveBeenCalled();
   });
 
+  it("after Allow a hosted app gets the browser once, and there is no link to go twice", async () => {
+    const back = "https://claude.ai/api/mcp/auth_callback?code=kac_x";
+    stub({ question: hosted }, back);
+    renderApp(PAGE);
+    await userEvent.click(await allow());
+    expect(await screen.findByRole("status")).toHaveTextContent("Going back to claude.ai.");
+    expect(replace.mock.calls).toEqual([[back]]);
+    expect(screen.queryByRole("link", { name: /Go back/ })).toBeNull();
+  });
+
   it("never opens an address that isn't a web address", async () => {
     // eslint-disable-next-line no-script-url
     stub({ question: hosted }, "javascript:alert(1)");

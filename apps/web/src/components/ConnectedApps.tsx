@@ -72,7 +72,7 @@ export function ConnectedApps() {
           code={PROMPT}
           copyLabel="Copy setup prompt"
           what="setup prompt"
-          wrap
+          prompt
           note={`In another assistant that signs in through the browser, add a server or connector with the address ${API_URL}/mcp. What an assistant reads goes to the company that runs it.`}
         />
       </section>
