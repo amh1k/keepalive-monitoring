@@ -3,48 +3,57 @@ import { RequireUser } from "../auth/session";
 import { Bot } from "../pages/Bot";
 import { Landing } from "../pages/Landing";
 import { NotFound } from "../pages/NotFound";
+import { PageError } from "../pages/PageError";
 import { Layout } from "./Layout";
+import { page } from "./page";
 
 /** The /app and sign-in pages are lazy chunks, so the landing page never loads them (or Recharts and the form libraries). */
 export const routes: RouteObject[] = [
   {
     element: <Layout />,
+    errorElement: <PageError />,
     children: [
-      { path: "/", element: <Landing /> },
-      { path: "/bot", element: <Bot /> },
-      { path: "/login", lazy: async () => ({ Component: (await import("../pages/Login")).default }) },
-      { path: "/register", lazy: async () => ({ Component: (await import("../pages/Register")).default }) },
-      { path: "/forgot-password", lazy: async () => ({ Component: (await import("../pages/ForgotPassword")).default }) },
-      // Optional: the page takes the token out of the address, so a reload comes without one.
-      { path: "/reset-password/:token?", lazy: async () => ({ Component: (await import("../pages/ResetPassword")).default }) },
-      { path: "/ack/:token", lazy: async () => ({ Component: (await import("../pages/AckPage")).default }) },
-      { path: "/confirm-account/:token", lazy: async () => ({ Component: (await import("../pages/ConfirmAccount")).default }) },
-      { path: "/verify-email/:token", lazy: async () => ({ Component: (await import("../pages/VerifyEmail")).default }) },
       {
-        path: "/app",
-        element: (
-          <RequireUser>
-            <Outlet />
-          </RequireUser>
-        ),
+        // On a route of its own, so that the header stays when a page fails.
+        errorElement: <PageError />,
         children: [
-          { index: true, lazy: async () => ({ Component: (await import("../pages/Dashboard")).default }) },
-          { path: "monitors/new", lazy: async () => ({ Component: (await import("../pages/MonitorForm")).default }) },
-          { path: "monitors/:id", lazy: async () => ({ Component: (await import("../pages/MonitorPage")).default }) },
+          { path: "/", element: <Landing /> },
+          { path: "/bot", element: <Bot /> },
+          { path: "/login", lazy: page(() => import("../pages/Login")) },
+          { path: "/register", lazy: page(() => import("../pages/Register")) },
+          { path: "/forgot-password", lazy: page(() => import("../pages/ForgotPassword")) },
+          // Optional: the page takes the token out of the address, so a reload comes without one.
+          { path: "/reset-password/:token?", lazy: page(() => import("../pages/ResetPassword")) },
+          { path: "/ack/:token", lazy: page(() => import("../pages/AckPage")) },
+          { path: "/confirm-account/:token", lazy: page(() => import("../pages/ConfirmAccount")) },
+          { path: "/verify-email/:token", lazy: page(() => import("../pages/VerifyEmail")) },
           {
-            path: "monitors/:id/edit",
-            lazy: async () => ({ Component: (await import("../pages/MonitorForm")).default }),
+            path: "/app",
+            element: (
+              <RequireUser>
+                <Outlet />
+              </RequireUser>
+            ),
+            children: [
+              { index: true, lazy: page(() => import("../pages/Dashboard")) },
+              { path: "monitors/new", lazy: page(() => import("../pages/MonitorForm")) },
+              { path: "monitors/:id", lazy: page(() => import("../pages/MonitorPage")) },
+              {
+                path: "monitors/:id/edit",
+                lazy: page(() => import("../pages/MonitorForm")),
+              },
+              { path: "incidents", lazy: page(() => import("../pages/Incidents")) },
+              { path: "incidents/:id", lazy: page(() => import("../pages/IncidentPage")) },
+              { path: "channels", lazy: page(() => import("../pages/Channels")) },
+              { path: "status-pages", lazy: page(() => import("../pages/StatusPages")) },
+              { path: "status-pages/:id", lazy: page(() => import("../pages/StatusPageEditor")) },
+              { path: "keep-monitors", lazy: page(() => import("../pages/KeepMonitors")) },
+              { path: "settings", lazy: page(() => import("../pages/Settings")) },
+            ],
           },
-          { path: "incidents", lazy: async () => ({ Component: (await import("../pages/Incidents")).default }) },
-          { path: "incidents/:id", lazy: async () => ({ Component: (await import("../pages/IncidentPage")).default }) },
-          { path: "channels", lazy: async () => ({ Component: (await import("../pages/Channels")).default }) },
-          { path: "status-pages", lazy: async () => ({ Component: (await import("../pages/StatusPages")).default }) },
-          { path: "status-pages/:id", lazy: async () => ({ Component: (await import("../pages/StatusPageEditor")).default }) },
-          { path: "keep-monitors", lazy: async () => ({ Component: (await import("../pages/KeepMonitors")).default }) },
-          { path: "settings", lazy: async () => ({ Component: (await import("../pages/Settings")).default }) },
+          { path: "*", element: <NotFound /> },
         ],
       },
-      { path: "*", element: <NotFound /> },
     ],
   },
 ];

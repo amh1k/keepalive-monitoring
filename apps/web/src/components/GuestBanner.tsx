@@ -1,12 +1,13 @@
 import { lazy, Suspense, useState } from "react";
 import type { User } from "../api/types";
+import { loadPage } from "../app/page";
 import { ResendLink } from "../auth/ResendLink";
 import { cx } from "../landing/motion";
 import controls from "../styles/controls.module.css";
 import styles from "./GuestBanner.module.css";
 
 /** Lazy so the form libraries (zod, react-hook-form) load only once a guest opens it. */
-const UpgradeForm = lazy(async () => ({ default: (await import("../auth/UpgradeForm")).UpgradeForm }));
+const UpgradeForm = lazy(async () => ({ default: (await loadPage(() => import("../auth/UpgradeForm"))).UpgradeForm }));
 
 const utc = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC" });
 
