@@ -1,5 +1,6 @@
 // One step: a number of monitors, a warm-up, a measured phase without visitors and one with them.
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { cpus } from "node:os";
 import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { lockHolders, sleepMs } from "../chaos/stack.ts";
@@ -54,6 +55,12 @@ export function every(ms: number, tick: () => Promise<unknown>) {
 }
 
 // ---- Readings ----
+
+/** Ticks of all cores since boot: Docker Desktop's containers run on this kernel too. */
+function machineTicks(): { all: number; idle: number } {
+  const t = readFileSync("/proc/stat", "utf8").split("\n")[0]!.trim().split(/\s+/).slice(1, 9).map(Number);
+  return { all: t.reduce((a, b) => a + b, 0), idle: t[3]! + t[4]! };
+}
 
 export const readStatements = async (): Promise<Statement[]> => (await query(`
   SELECT s.queryid::text AS id, s.userid::regrole::text AS role, s.query, s.calls, s.total_exec_time AS ms, s.blk_read_time AS read_ms, s.rows
@@ -112,7 +119,7 @@ export type StepOptions = {
   series: string; cpu: CpuMode; mix: Mix; monitors: number; warmupS: number; measureS: number; visitors: number;
   results: string; signal: AbortSignal; log: (s: string) => void;
 };
-type Mark = { at: number; counters: Awaited<ReturnType<typeof readCounters>>; statements: Statement[]; restarts: number };
+type Mark = { at: number; ticks: ReturnType<typeof machineTicks>; counters: Awaited<ReturnType<typeof readCounters>>; statements: Statement[]; restarts: number };
 
 export async function runStep(o: StepOptions): Promise<StepFile> {
   const startedAt = Date.now();
@@ -130,7 +137,7 @@ export async function runStep(o: StepOptions): Promise<StepFile> {
   const delay = monitorEventLoopDelay({ resolution: 20 });
   delay.enable();
 
-  const mark = async (): Promise<Mark> => ({ at: Date.now(), counters: await readCounters(), statements: await readStatements(), restarts: await restarts() });
+  const mark = async (): Promise<Mark> => ({ at: Date.now(), ticks: machineTicks(), counters: await readCounters(), statements: await readStatements(), restarts: await restarts() });
   const measured: { name: PhaseName; a: Mark; b: Mark; delayMs: number }[] = [];
   const measure = async (name: PhaseName) => {
     o.log(`  ${name}: measuring for ${o.measureS} s`);
@@ -207,6 +214,8 @@ export async function runStep(o: StepOptions): Promise<StepFile> {
         api: m.name === "visitors" ? apiStats(calls.filter((c) => c.at >= from && c.at < to)) : null,
         statements: statementDelta(m.a.statements, m.b.statements),
         walMb: Math.round((wal.n / 1024 / 1024) * 10) / 10, generatorDelayP99Ms: m.delayMs,
+        // Everything on the laptop, other programs included: near all cores means the step was disturbed.
+        machineCpus: Math.round((1 - (m.b.ticks.idle - m.a.ticks.idle) / (m.b.ticks.all - m.a.ticks.all)) * cpus().length * 100) / 100,
         postgres: Object.fromEntries(Object.keys(m.a.counters).filter((k) => k !== "lsn" && k !== "at").map((k) => [k, Number(m.b.counters[k]) - Number(m.a.counters[k])])),
       };
       out.phases.push(phase);
