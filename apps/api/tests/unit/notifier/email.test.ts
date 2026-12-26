@@ -178,6 +178,9 @@ describe("email", () => {
     const token = mail({ apiTokens: 1, link }).text;
     expect(token).toContain("1 API token still works; it can only record deploys.");
     expect(token).not.toContain("linked");
+    expect(mail({ apiTokens: 1, readTokens: 1, link }).text).toContain("1 API token still works; it can read your monitors, incidents and deploys.");
+    expect(mail({ apiTokens: 3, readTokens: 2, link }).text)
+      .toContain("3 API tokens still work; 2 of them can read your monitors, incidents and deploys.");
     // Queued by an API that didn't list anything, or nothing to list.
     expect(mail({}).text).not.toMatch(/still|Settings/);
   });

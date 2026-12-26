@@ -113,9 +113,11 @@ export async function completeReset(deps: Deps, token: string, password: string)
       // Read under the lock on the users row, which linking a provider and making a token take too.
       const ids = await tx.$queryRaw<{ provider: "github" | "google" }[]>`
         SELECT provider FROM user_identities WHERE user_id = ${userId}::uuid ORDER BY provider`;
+      const readTokens = await tx.api_tokens.count({ where: { user_id: userId, revoked_at: null, scopes: { has: "read" } } });
       const left: RemainingAccess = {
         linked: ids.map((i) => i.provider),
         apiTokens: await tx.api_tokens.count({ where: { user_id: userId, revoked_at: null } }),
+        ...(readTokens && { readTokens }),
       };
       const settings = `${deps.config.webUrl}/app/settings`;
       await tx.outbox.create({ data: mailRow(deps, userId, email, { kind: "password_changed", access: left, settings }) });

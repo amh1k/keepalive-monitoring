@@ -31,9 +31,13 @@ const providerNames = (p: TestPayload) =>
 function stillWorks(p: TestPayload): string[] {
   const names = providerNames(p);
   const n = p.apiTokens ?? 0;
+  const read = p.readTokens ?? 0;
+  const reads = "can read your monitors, incidents and deploys.";
   const parts = [
     ...(names.length ? [`${names.join(" and ")} ${names.length > 1 ? "are" : "is"} still linked and can sign in to this account.`] : []),
-    ...(n ? [n === 1 ? "1 API token still works; it can only record deploys." : `${n} API tokens still work; they can only record deploys.`] : []),
+    ...(n ? [n === 1
+      ? `1 API token still works; it ${read ? reads : "can only record deploys."}`
+      : `${n} API tokens still work; ${read ? `${read} of them ${reads}` : "they can only record deploys."}`] : []),
   ];
   return parts.length ? [parts.join(" ")] : [];
 }

@@ -271,6 +271,7 @@ describeDb("password reset", () => {
          VALUES ($1, $2, 'ka_abcd', sha256($3::bytea), CASE WHEN $4 THEN now() END)`,
         [u.id, name, Buffer.from(`${u.id}:${name}`), revoked]);
     }
+    await ownerDb().query("UPDATE api_tokens SET scopes = '{read}' WHERE user_id = $1 AND name <> 'typed one'", [u.id]);
     const token = await resetToken(u);
     const weak = await reset(token, "short");
     expect(weak.status).toBe(400);
@@ -278,10 +279,10 @@ describeDb("password reset", () => {
 
     const ok = await reset(token);
     expect(ok.status).toBe(200);
-    expect(ok.body).toEqual({ linked: ["github"], apiTokens: 2 });
+    expect(ok.body).toEqual({ linked: ["github"], apiTokens: 2, readTokens: 1 });
     const raw = JSON.parse((await mails(u.id)).at(-1)!.raw);
     expect(raw).toMatchObject({
-      kind: "password_changed", providers: ["github"], apiTokens: 2, link: `${ORIGIN}/app/settings`,
+      kind: "password_changed", providers: ["github"], apiTokens: 2, readTokens: 1, link: `${ORIGIN}/app/settings`,
     });
     expect(JSON.stringify(raw)).not.toMatch(/typed|ka_abcd/);
 
