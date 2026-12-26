@@ -177,6 +177,25 @@ describe("channels", () => {
     expect(alertGets).toBe(settled); // polling stopped
   }, 10_000);
 
+  it.each([
+    ["this API", alertRow({ status: "SKIPPED", attempts: 1, skipReason: "channel disabled" })],
+    ["an older API", alertRow({ status: "DELIVERED", attempts: 1, lastError: "skipped: channel disabled", deliveredAt: isoAt(T + 40) })],
+  ])("a test that was not sent says why, and polling stops, with %s", async (_, a) => {
+    alertSeq = [a];
+    stub();
+    await open();
+    const row = await screen.findByTestId(`channel-row-${CID}`);
+    await userEvent.click(within(row).getByRole("button", { name: "Send test" }));
+    expect(await within(row).findByText("Not sent")).toBeInTheDocument();
+    expect(within(row).getByText("The channel is switched off.")).toBeInTheDocument();
+    expect(within(row).queryByText(/Delivered|Sending/)).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Retry" })).toBeNull(); // the API retries failed alerts only
+    expect(within(row).getByRole("button", { name: "Send test" })).toBeEnabled();
+    const settled = alertGets;
+    await new Promise((r) => setTimeout(r, 1300));
+    expect(alertGets).toBe(settled);
+  });
+
   it("a failed test shows the error and Retry", async () => {
     alertSeq = [alertRow({ status: "FAILED", attempts: 1, lastError: "404 Not Found" })];
     stub();

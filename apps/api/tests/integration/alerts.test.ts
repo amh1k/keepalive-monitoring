@@ -76,6 +76,24 @@ describeDb("alerts", () => {
     expect((await other.c.get(`/api/v2/alerts/${mine}`).set("Cookie", other.cookie)).status).toBe(404);
   });
 
+  it("an alert that was never sent is SKIPPED, not DELIVERED", async () => {
+    const s = await signUp(t.app, "al");
+    const ch = await channel(s);
+    const get = async (note: string) => {
+      const id = await outboxRow(s, ch, "DELIVERED", 1);
+      await ownerDb().query("UPDATE outbox SET last_error = $2 WHERE id = $1", [id, note]);
+      return { id, alert: (await s.c.get(`/api/v2/alerts/${id}`).set("Cookie", s.cookie)).body.alert };
+    };
+    const off = await get("skipped: channel disabled");
+    expect(off.alert).toMatchObject({ status: "SKIPPED", skipReason: "channel disabled", lastError: null, deliveredAt: null });
+    const again = await s.c.post(`/api/v2/alerts/${off.id}/retry`).set("Cookie", s.cookie);
+    expect(again.status).toBe(409);
+    // Its first send went through: only the second one was skipped.
+    const before = await get("skipped: already delivered");
+    expect(before.alert).toMatchObject({ status: "DELIVERED", skipReason: null, lastError: null });
+    expect(before.alert.deliveredAt).not.toBeNull();
+  });
+
   it("deliveries are newest first and scoped", async () => {
     const s = await signUp(t.app, "al");
     const other = await signUp(t.app, "al");

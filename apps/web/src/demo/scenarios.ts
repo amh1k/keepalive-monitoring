@@ -1,3 +1,4 @@
+import { skipped } from "../api/skipped";
 import type { DemoRound, DemoState } from "../api/types";
 
 /** The break-it modes the API accepts (apps/api/src/demo/modes.ts). */
@@ -90,8 +91,12 @@ export function observe(mode: PanelMode, s: DemoState, now: number): Step[] {
   const inc = s.incident;
   const incidentAfterClick = inc != null && Date.parse(inc.openedAt) >= since;
   const feedSince = inc && !incidentAfterClick && inc.resolvedAt == null ? Math.min(since, Date.parse(inc.openedAt)) : since;
-  const delivered = (event: "DOWN" | "RECOVERED") =>
-    s.feed.find((f) => f.event === event && f.status === "DELIVERED" && Date.parse(f.createdAt) >= feedSince) ?? null;
+  /** The step of an alert that is delivered, or listed in the feed without being sent. */
+  const listed = (event: "DOWN" | "RECOVERED"): [at: string | null, extra?: Partial<Step>] => {
+    const row = s.feed.find((f) => f.event === event && (f.status === "DELIVERED" || skipped(f)) && Date.parse(f.createdAt) >= feedSince);
+    const skip = row && skipped(row);
+    return skip ? [row.createdAt, { note: skip.why ? `not sent, ${skip.why}` : "not sent" }] : [row?.deliveredAt ?? null];
+  };
   const r = regionOf(mode);
   const quiet = r ? QUIET_ROUNDS : FLAKY_ROUNDS;
 
@@ -138,14 +143,14 @@ export function observe(mode: PanelMode, s: DemoState, now: number): Step[] {
         if (!incidentAfterClick) return step(inc.openedAt, { note: `already open since ${hhmm(inc.openedAt)}` });
         return step(inc.openedAt, mode === "tls_expired" && inc.summary ? { note: inc.summary } : {});
       }
-      case "alert": {
-        const row = delivered("DOWN");
-        return step(row?.deliveredAt ?? null);
-      }
+      case "alert":
+        return step(...listed("DOWN"));
       case "no_incident":
       case "no_alert": {
-        const broke = id === "no_incident" ? incidentAfterClick : s.feed.some((f) => Date.parse(f.createdAt) >= since);
-        if (broke) return { id, label, done: false, at: null, note: id === "no_incident" ? "an incident opened" : "an alert was sent" };
+        const alerts = s.feed.filter((f) => Date.parse(f.createdAt) >= since);
+        const broke = id === "no_incident" ? incidentAfterClick : alerts.length > 0;
+        const what = alerts.every(skipped) ? "an alert was created, but not sent" : "an alert was sent";
+        if (broke) return { id, label, done: false, at: null, note: id === "no_incident" ? "an incident opened" : what };
         if (rounds.length >= quiet) {
           const note = r && id === "no_alert" ? "a monitor in one city would have sent an alert" : undefined;
           return step(rounds[quiet - 1]!.scheduledAt, note ? { note } : {});
@@ -158,7 +163,7 @@ export function observe(mode: PanelMode, s: DemoState, now: number): Step[] {
       }
       case "recovered": {
         if (!inc) return { id, label, done: true, at: s.modeSince, note: "no incident, so no alert" };
-        return step(delivered("RECOVERED")?.deliveredAt ?? null);
+        return step(...listed("RECOVERED"));
       }
       default:
         return step(null);

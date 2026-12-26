@@ -60,6 +60,27 @@ describe("demo feed", () => {
     expect(within(feed).queryByText(/public Discord channel/)).toBeNull();
   });
 
+  it("an alert that was not sent says so, and nothing is built on a delivery", async () => {
+    vi.stubEnv("VITE_DEMO_DISCORD_INVITE", "https://discord.gg/keepalive-demo");
+    const demo = demoState({
+      feed: [{ id: "f1", event: "DOWN", status: "SKIPPED", skipReason: "demo feed off", createdAt: isoAt(T), deliveredAt: null, summary: "Demo target is down in all 3 regions" }],
+    });
+    server.use(
+      http.get(url("/api/v2/auth/me"), () => HttpResponse.json({ user: guest })),
+      http.get(url("/api/v2/regions"), () => HttpResponse.json({ regions })),
+      http.get(url("/api/v2/monitors"), () => HttpResponse.json({ monitors: [] })),
+      http.get(url("/api/v2/demo"), () => HttpResponse.json({ demo })),
+    );
+    renderApp("/app");
+    const feed = await screen.findByRole("region", { name: "Demo feed" });
+    expect(within(feed).getByTestId("feed-row-f1")).toHaveTextContent("Not sent");
+    expect(within(feed).getByText("The demo's Discord channel is switched off, so alerts are only listed here.")).toBeInTheDocument();
+    expect(within(feed).queryByText(/delivered/)).toBeNull();
+    expect(within(feed).getByRole("link", { name: "Create an account" })).toHaveAttribute("href", "/register");
+    expect(within(feed).queryByText(/The same alerts go to a public Discord channel/)).toBeNull();
+    expect(within(feed).queryByRole("link", { name: "Open the public Discord channel" })).toBeNull();
+  });
+
   it("a delivered alert offers the same for the guest's own site", async () => {
     const down = { id: "f1", event: "DOWN" as const, createdAt: isoAt(T), summary: "Demo target is down in all 3 regions" };
     let demo = demoState({ feed: [{ ...down, status: "PENDING", deliveredAt: null }] });

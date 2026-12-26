@@ -190,6 +190,25 @@ describe("break-it exhibit", () => {
     expect(within(ex).getByRole("listitem", { name: "Demo feed" })).toHaveTextContent("delivered in 1 s");
   });
 
+  it("an alert that was not sent ends the scenario without a delivery", async () => {
+    const t = Date.now();
+    demo = {
+      ...demo, mode: "down_all", modeSince: isoAt(t - 25_000),
+      rounds: [demoRound(t - 10_000, "DOWN", ["fra", "iad", "sin"]), demoRound(t - 20_000, "DOWN", ["fra", "iad", "sin"])],
+      incident: { id: "i1", status: "OPEN", openedAt: isoAt(t - 8000), resolvedAt: null, summary: "Down in all 3 regions." },
+      feed: [{ id: "f1", event: "DOWN", status: "SKIPPED", skipReason: "demo feed off", createdAt: isoAt(t - 8000), deliveredAt: null, summary: "Demo target is down" }],
+    };
+    stub(guest);
+    const ex = await exhibit();
+    const message = within(ex).getByRole("listitem", { name: "Demo feed" });
+    expect(message).toHaveTextContent("not sent");
+    expect(message).toHaveTextContent("The demo's Discord channel is switched off.");
+    const step = within(within(ex).getByRole("list", { name: "Expected" })).getByText("one alert in the feed").closest("li")!;
+    expect(step).toHaveAttribute("data-done", "true");
+    expect(step).toHaveTextContent("not sent, the demo's Discord channel is switched off");
+    expect(within(ex).getAllByTestId("tape-alert").some((c) => c.classList.contains("acc"))).toBe(false);
+  });
+
   it("every answer is there to open, round by round", async () => {
     const t = Date.now();
     demo = { ...demo, mode: "down_region:sin", modeSince: isoAt(t - 45_000), rounds: [demoRound(t - 10_000, "DEGRADED", ["sin"])] };
