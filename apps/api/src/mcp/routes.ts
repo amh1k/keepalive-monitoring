@@ -3,8 +3,8 @@ import express, { type Request as Req, type RequestHandler } from "express";
 import type { Deps } from "../app.js";
 import { noStore } from "../deploys/routes.js";
 import { RESOURCE_METADATA_PATH } from "../connect/metadata.js";
-import { findAccessToken } from "../connect/tokens.js";
-import { findApiToken, requireToken, tokenInvalid } from "../deploys/tokens.js";
+import { findAccessToken, isAccessToken } from "../connect/tokens.js";
+import { bearerToken, findApiToken, requireToken, tokenInvalid } from "../deploys/tokens.js";
 import { HttpError } from "../lib/errors.js";
 import { mcpServer } from "./server.js";
 
@@ -68,7 +68,10 @@ export function mcpEndpoint(deps: Deps, limit: { user: RequestHandler; unknown: 
     // Made by hand in Settings, or given to a connected app. Each kind has its own prefix and its own table.
     requireToken(
       async (token) => (await findApiToken(deps, token, "read")) ?? findAccessToken(deps, token),
-      limit.unknown, `${signIn}, error="invalid_token"`,
+      // An app whose hour is over renews when it gets the 401. At claude.ai many users share an address, so a limit
+      // would lock out others, and it saves nothing: the lookup is done, and nobody guesses 32 random bytes.
+      (req, res, next) => (isAccessToken(bearerToken(req) ?? "") ? next() : limit.unknown(req, res, next)),
+      `${signIn}, error="invalid_token"`,
     ),
     limit.user,
     express.json({ limit: "64kb" }),

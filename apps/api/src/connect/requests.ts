@@ -2,7 +2,6 @@
 import type { Deps } from "../app.js";
 import { HttpError } from "../lib/errors.js";
 import { connectKey } from "../lib/rediskeys.js";
-import { isRevoked } from "../lib/sessions.js";
 import { randomToken } from "../lib/tokens.js";
 import { findReturnAddress, getApp, type ReturnAddress } from "./clients.js";
 import { isOurResource, issuerOf, SCOPE } from "./metadata.js";
@@ -111,10 +110,14 @@ export async function answerRequest(deps: Deps, user: { id: string; iat: number 
   if (!allow) return answerUrl(deps, waiting.redirectUri, waiting.state, { error: "access_denied" });
 
   const code = await deps.prisma.$transaction(async (tx) => {
-    // Waits for a running password reset. The session is checked again after that: a thief who is signed in with
-    // the old password must not connect an app that survives the reset.
+    // Waits for a running password reset. A thief who is signed in with the old password must not connect an app that
+    // survives it. The reset has revoked every refresh token, so one from the time of this session must still be good.
+    // The mark in Redis isn't enough here: it comes after the reset, and Redis can be down. (2 s: iat has no fractions.)
     const [row] = await tx.$queryRaw<{ is_guest: boolean }[]>`SELECT is_guest FROM users WHERE id = ${user.id}::uuid FOR SHARE`;
-    if (!row || (await isRevoked(deps, { sub: user.id, iat: user.iat }))) {
+    const alive = await tx.$queryRaw<unknown[]>`
+      SELECT 1 AS x FROM refresh_tokens
+      WHERE user_id = ${user.id}::uuid AND revoked_at IS NULL AND created_at <= to_timestamp(${user.iat + 2}) LIMIT 1`;
+    if (!row || alive.length === 0) {
       throw new HttpError(401, "UNAUTHENTICATED", "Sign in to continue");
     }
     // The row decides who is a guest, not the access token.

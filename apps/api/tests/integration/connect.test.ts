@@ -8,7 +8,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { resetTag } from "../../src/auth/reset.js";
 import { signLink } from "../../src/lib/links.js";
 import { sessionsRevokedKey } from "../../src/lib/rediskeys.js";
-import { revokeSessions } from "../../src/lib/sessions.js";
 import { sha256 } from "../../src/lib/tokens.js";
 import { client, closeOwnerDb, makeApp, ownerDb, randomIp, type Session, signInGuest, signUp, silentLog, TEST_LINK_SECRET, type TestApp } from "./helpers.js";
 import { describeDb } from "./setup.js";
@@ -23,6 +22,7 @@ const HOSTED = "https://hosted.example.com/callback?tenant=7";
 type Tokens = { access_token: string; refresh_token: string; token_type: string; expires_in: number; scope: string };
 type Fields = Record<string, string | undefined>;
 
+const sleep = (ms: number) => new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), ms));
 const newVerifier = () => randomBytes(32).toString("base64url");
 const challengeOf = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
 
@@ -322,19 +322,34 @@ describeDb("signing in an app through the browser", () => {
       expect((await ownerDb().query("SELECT client_name FROM oauth_codes WHERE user_id = $1", [s.id])).rows).toEqual([{ client_name: "Hosted" }]);
     });
 
-    it("a session that a reset has ended can't connect an app, not even in the middle of the reset", async () => {
+    it("waits for a running reset, and is refused after it", async () => {
       const s = await member();
       const { id } = (await ask(s)).body.question;
-      // The request passes the first look at the session; the reset ends it before the row is locked.
-      const spy = vi.spyOn(t.deps.redis, "getdel").mockImplementationOnce(async (key) => {
-        const raw = await t.deps.redis.get(key as string);
-        await revokeSessions(t.deps, s.id);
-        return raw;
-      });
-      const res = await answer(s, id);
-      spy.mockRestore();
-      expect([res.status, res.body.error.code]).toEqual([401, "UNAUTHENTICATED"]);
+      const db = await ownerDb().connect();
+      try {
+        // As completeReset does it, stopped before its commit.
+        await db.query("BEGIN");
+        await db.query("UPDATE users SET password_hash = 'new' WHERE id = $1", [s.id]);
+        await db.query("UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = $1", [s.id]);
+        const running = answer(s, id).then((r) => r);
+        expect(await Promise.race([running, sleep(400)])).toBeUndefined();
+        await db.query("COMMIT");
+        expect((await running).status).toBe(401);
+      } finally {
+        await db.query("ROLLBACK"); // only after a failure above
+        db.release();
+      }
       expect((await ownerDb().query("SELECT 1 FROM oauth_codes WHERE user_id = $1", [s.id])).rowCount).toBe(0);
+    });
+
+    it("an old session can't connect an app after a reset, also when Redis didn't take the mark", async () => {
+      const s = await member();
+      const spy = vi.spyOn(t.deps.redis, "set").mockRejectedValueOnce(new Error("Command timed out"));
+      expect((await reset(s)).status).toBe(200);
+      expect(spy.mock.calls[0]![0]).toBe(sessionsRevokedKey(s.id));
+      spy.mockRestore();
+      const { id } = (await ask(s)).body.question; // the old access token still opens the page
+      expect((await answer(s, id)).status).toBe(401);
     });
 
     it("a member can open 30 in 15 minutes", async () => {
@@ -396,7 +411,9 @@ describeDb("signing in an app through the browser", () => {
       try {
         // localtest.me and nip.io point at 127.0.0.1 and 10.0.0.1; without a network the name isn't found, which ends the same.
         for (const client_id of ["https://localtest.me/app.json", "https://10.0.0.1.nip.io/app.json"]) {
+          logged.length = 0;
           expect((await ask(s, { client_id })).body.error.code, client_id).toBe("APP_UNREADABLE");
+          expect(JSON.stringify(logged), client_id).toMatch(/UnsafeMonitorUrlError|ENOTFOUND|EAI_AGAIN/);
         }
         for (const client_id of ["https://127.0.0.1/app.json", "https://169.254.169.254/latest/meta-data", "https://localhost/app.json", "http://claude.ai/app"]) {
           expect((await ask(s, { client_id })).body.error.code, client_id).toBe("APP_ADDRESS_INVALID");
@@ -529,23 +546,51 @@ describeDb("signing in an app through the browser", () => {
       expect((await a.c.delete(`/api/v2/connections/${id}`).set("Cookie", a.cookie)).status).toBe(404);
     });
 
-    it("a reset also ends a code that is on its way, and what was connected while it ran", async () => {
+    it("a reset also ends a code that is on its way", async () => {
       const s = await member();
       const open = await allowed(s);
-      const late = await allowed(s);
-      // An answer that slips in after the reset's transaction and before the sessions are marked.
-      const real = t.deps.redis.set.bind(t.deps.redis);
-      const spy = vi.spyOn(t.deps.redis, "set").mockImplementation((async (key: string, ...rest: unknown[]) => {
-        if (key === sessionsRevokedKey(s.id)) {
-          await ownerDb().query("UPDATE oauth_codes SET used_at = NULL WHERE code_hash = $1", [sha256(late.code)]);
-        }
-        return (real as (...a: unknown[]) => unknown)(key, ...rest);
-      }) as never);
       expect((await reset(s)).status).toBe(200);
-      spy.mockRestore();
       refused(await token(open));
-      refused(await token(late));
       expect((await ownerDb().query("SELECT 1 FROM oauth_grants WHERE user_id = $1", [s.id])).rowCount).toBe(0);
+    });
+
+    it("trading a code waits for a running reset, and renewing for a running Remove", async () => {
+      const s = await member();
+      const first = await connect(s);
+      const c = await allowed(s);
+      const db = await ownerDb().connect();
+      const heldBack = async (change: string, send: () => request.Test) => {
+        await db.query("BEGIN");
+        await db.query(change, [s.id]);
+        const running = send().then((r) => r);
+        expect(await Promise.race([running, sleep(400)])).toBeUndefined();
+        await db.query("COMMIT");
+        return running;
+      };
+      try {
+        // Without the wait, a grant could be made after the reset has looked for grants.
+        expect((await heldBack("UPDATE users SET password_hash = password_hash WHERE id = $1", () => token(c))).status).toBe(200);
+        refused(await heldBack("UPDATE oauth_grants SET revoked_at = now() WHERE user_id = $1", () => renewal(first.refresh_token)));
+      } finally {
+        await db.query("ROLLBACK"); // only after a failure above
+        db.release();
+      }
+    });
+
+    it("a reset and housekeeping never touch the same rows", async () => {
+      const s = await member();
+      await ownerDb().query(
+        `INSERT INTO oauth_grants (user_id, client_id, client_name, scopes, expires_at) VALUES ($1, 'https://a.example/x', 'X', '{read}', now() - interval '25 hours')`, [s.id]);
+      const db = await ownerDb().connect();
+      try {
+        await db.query("BEGIN");
+        await db.query("DELETE FROM oauth_grants WHERE user_id = $1", [s.id]);
+        const res = await Promise.race([reset(s).then((r) => r.status), sleep(5000)]);
+        expect(res).toBe(200);
+      } finally {
+        await db.query("ROLLBACK");
+        db.release();
+      }
     });
 
     it("the app can sign out with either token, but not another app's", async () => {
@@ -611,6 +656,25 @@ describeDb("signing in an app through the browser", () => {
     const text = JSON.stringify(logged);
     expect(text).toContain("/oauth/token");
     for (const secret of [c.code, c.code_verifier!, pair.access_token, pair.refresh_token, "st/a te", "code_challenge"]) expect(text).not.toContain(secret);
+  });
+
+  it("other people's failures at an address don't keep an app from learning that it must renew or sign in", async () => {
+    const s = await member();
+    const pair = await connect(s);
+    const ip = randomIp();
+    const from = (r: request.Test) => r.set("X-Forwarded-For", ip);
+    const atMcp = (bearer: string) => from(request(t.app).post("/mcp")).set("Authorization", `Bearer ${bearer}`).send({});
+    const refresh = (refresh_token: string) => from(request(t.app).post("/oauth/token")).type("form").send({ grant_type: "refresh_token", refresh_token });
+    for (const [name, most] of [["mcp-unknown", 60], ["oauth-failed", 300]] as const) await t.deps.redis.set(`ka:rl:${name}:${ip}`, String(most), "EX", 60);
+    expect((await atMcp("junk")).status).toBe(429);
+    expect((await from(request(t.app).post("/oauth/token")).type("form").send({})).status).toBe(429);
+    expect((await from(request(t.app).post("/oauth/revoke")).type("form").send({ token: "junk" })).status).toBe(429);
+
+    const old = await atMcp(`kao_${"o".repeat(43)}`);
+    expect([old.status, old.headers["www-authenticate"]]).toEqual([401, expect.stringContaining("resource_metadata=")]);
+    refused(await refresh(`kar_${"o".repeat(43)}`));
+    expect((await refresh(pair.refresh_token)).status).toBe(200);
+    expect((await from(request(t.app).post("/oauth/revoke")).type("form").send({ token: pair.access_token })).status).toBe(200);
   });
 
   it("housekeeping removes what ended a day ago, and keeps the rest", async () => {

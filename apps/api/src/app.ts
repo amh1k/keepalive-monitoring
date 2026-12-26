@@ -179,8 +179,7 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
     app.all("/mcp", mcpEndpoint(deps, {
       // By user: more tokens don't give more requests.
       user: limiter(deps, "mcp", 15 * MIN, 300, (req) => req.tokenUser!.id),
-      // An app whose hour is over needs the 401 to renew, and the users of claude.ai share its addresses.
-      unknown: limiter(deps, "mcp-unknown", 15 * MIN, 300),
+      unknown: limiter(deps, "mcp-unknown", 15 * MIN, 60),
     }));
   }
 

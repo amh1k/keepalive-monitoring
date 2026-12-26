@@ -635,7 +635,8 @@ CREATE TABLE oauth_grants (
   created_at   timestamptz NOT NULL DEFAULT now(),
   last_used_at timestamptz,
   expires_at   timestamptz NOT NULL,                      -- pushed forward by every renewal
-  revoked_at   timestamptz
+  revoked_at   timestamptz,
+  UNIQUE (id, user_id)
 );
 CREATE INDEX oauth_grants_user_idx ON oauth_grants (user_id);
 
@@ -651,7 +652,8 @@ CREATE TABLE oauth_codes (
   created_at     timestamptz NOT NULL DEFAULT now(),
   expires_at     timestamptz NOT NULL,
   used_at        timestamptz,
-  grant_id       uuid        REFERENCES oauth_grants (id) ON DELETE CASCADE  -- made with it; a second use ends it
+  grant_id       uuid,                                    -- made with it; a second use ends it
+  FOREIGN KEY (grant_id, user_id) REFERENCES oauth_grants (id, user_id) ON DELETE CASCADE
 );
 CREATE INDEX oauth_codes_user_idx  ON oauth_codes (user_id);
 CREATE INDEX oauth_codes_grant_idx ON oauth_codes (grant_id);
@@ -854,7 +856,7 @@ CREATE INDEX status_page_monitors_monitor_idx ON status_page_monitors (monitor_i
 - **When `probes` is written (M3 D33):** only the scheduler leader writes it. Successful calls are coalesced per `probe_id` (`aws:<AWS region>`) and upserted every 5 s, plus once more when leadership ends: `version`, `health` and `last_batch_at` come from the newest batch, and `last_cold_start_at` is set only by a batch that was a cold start (otherwise the old value is kept). Failed or skipped calls don't touch the row: the probe didn't answer, so there is no version or health to record. A failed flush keeps its rows for the next one.
 - **Deploys (M5):** only the API writes `deploys`. The same version and commit as the service's newest deploy, within 10 minutes, is one row; an advisory lock per user and service makes parallel repeats wait. `url` is stored encoded, `http` or `https` only, without credentials. `monitor_deploy_links` holds at most 5 services per monitor (the API checks this). Changing them doesn't write `monitors`, so `config_version` stays.
 - **`api_tokens`:** `token_hash` is the SHA-256 of `ka_` plus 43 base64url characters. `scopes` holds one value, which the API checks: `deploys:write` for the deploy webhook or `read` for the MCP server. Rows from before `read` existed have `deploys:write`, so they can't read. At most 5 unrevoked per member, none for guests. `last_used_at` is written at most once a minute. Revoking sets `revoked_at`.
-- **`oauth_grants`, `oauth_codes`, `oauth_tokens`:** apps that signed in through the browser (spec section 4.13). One grant per Allow, so the same app can have several. A grant is live while `revoked_at` is null and `expires_at` is ahead; ending the row ends all of its tokens, which are looked up together with it. A renewal locks the grant's row, so two at once come one after the other. A code is used up by `UPDATE … WHERE used_at IS NULL`; its `grant_id` finds what to end when it comes back. Trading a code, allowing an app and a password reset each lock the user's row first, so a reset misses nothing. At most 20 live grants per member.
+- **`oauth_grants`, `oauth_codes`, `oauth_tokens`:** apps that signed in through the browser (spec section 4.13). One grant per Allow, so the same app can have several. A grant is live while `revoked_at` is null and `expires_at` is ahead; ending the row ends all of its tokens, which are looked up together with it. A renewal locks the grant's row, so two at once come one after the other. A code is used up by `UPDATE … WHERE used_at IS NULL`; its `grant_id` finds what to end when it comes back. Trading a code, allowing an app and a password reset each lock the user's row first, so a reset misses nothing. Allowing an app also needs an unrevoked row in `refresh_tokens` that is as old as the session's access token: after a reset there is none, whatever Redis says. At most 20 live grants per member.
 
 ### 4.4 Evaluation and time series
 
@@ -1348,7 +1350,7 @@ CREATE ROLE ka_notifier  NOLOGIN;
 CREATE ROLE ka_readonly  NOLOGIN;   -- Grafana and debugging
 
 GRANT USAGE ON SCHEMA public TO ka_api, ka_scheduler, ka_evaluator, ka_notifier, ka_readonly;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO ka_readonly;   -- oauth_codes and oauth_tokens: without the hashes and the challenge
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO ka_readonly;
 
 -- api
 GRANT SELECT, INSERT, UPDATE, DELETE ON users, user_identities, refresh_tokens, api_tokens, monitors, heartbeats,

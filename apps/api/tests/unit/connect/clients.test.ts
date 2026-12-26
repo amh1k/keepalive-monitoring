@@ -7,7 +7,7 @@ import type { AddressInfo, LookupFunction } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { cacheSeconds, fetchDocument, findReturnAddress, parseClientId, readDocument } from "../../../src/connect/clients.js";
+import { cacheSeconds, fetchDocument, findReturnAddress, parseClientId, readDocument, safeFetch } from "../../../src/connect/clients.js";
 import { createSafeLookup, parseAllowList } from "../../../src/lib/ssrf.js";
 
 const ID = "https://claude.ai/oauth/claude-code-client-metadata";
@@ -178,6 +178,13 @@ describe("loading a document", () => {
     for (const address of ["127.0.0.1", "10.0.0.5", "169.254.169.254", "192.168.1.1", "100.64.0.1"]) {
       await expect(load(url, names(address)), address).rejects.toMatchObject({ code: "EUNSAFEURL" });
     }
+    expect(seen).toEqual([]);
+  });
+
+  it("the loader of production refuses them itself", async () => {
+    const { url, seen } = await serve((_req, res) => res.writeHead(200, json).end("{}"));
+    // A name that leads to this machine everywhere, without a network.
+    await expect(safeFetch(undefined)(new URL(`https://localhost:${url.port}/app.json`))).rejects.toMatchObject({ code: "EUNSAFEURL" });
     expect(seen).toEqual([]);
   });
 

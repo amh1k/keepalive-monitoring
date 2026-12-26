@@ -122,9 +122,12 @@ describe("the MCP endpoint", () => {
     expect([...counts]).toEqual([]);
     await post("Bearer x").send(LIST);
     expect([...counts.values()]).toEqual([1]);
+    // An access token whose hour is over: the 401 is how its app learns to renew.
+    expect((await post(`Bearer kao_${"o".repeat(43)}`).send(LIST)).status).toBe(401);
+    expect([...counts.values()]).toEqual([1]);
   });
 
-  it("300 requests per user, however many tokens; 300 unknown ones per address; without Redis all pass", async () => {
+  it("300 requests per user, however many tokens; 60 unknown ones per address; without Redis all pass", async () => {
     const { post, counts, lookup } = setup();
     expect((await post().send(LIST)).status).toBe(200);
     const [key] = [...counts.keys()];
@@ -142,7 +145,7 @@ describe("the MCP endpoint", () => {
     expect((await unknown.post().send(LIST)).status).toBe(401);
     const [address] = [...unknown.counts.keys()];
     expect(address).toMatch(/^ka:rl:mcp-unknown:/);
-    unknown.counts.set(address!, 300);
+    unknown.counts.set(address!, 60);
     expect((await unknown.post().send(LIST)).status).toBe(429);
 
     expect((await setup({ redis: false }).post().send(LIST)).status).toBe(200);

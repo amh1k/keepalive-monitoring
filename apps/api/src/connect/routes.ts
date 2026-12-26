@@ -1,6 +1,6 @@
 // Browser sign-in for the MCP server (docs/PRODUCT_SPEC.md 4.13): the question and its answer for the web app, the
 // connected apps in Settings, and the token endpoint for the apps themselves.
-import express, { type ErrorRequestHandler, type Request, type RequestHandler, Router } from "express";
+import express, { type ErrorRequestHandler, type Request, type RequestHandler, type Response, Router } from "express";
 import { z } from "zod";
 import type { Deps } from "../app.js";
 import { requireUser } from "../auth/middleware.js";
@@ -62,6 +62,8 @@ class TokenError extends Error {
   }
 }
 
+const tooMany = () => new TokenError("temporarily_unavailable", "Too many failed requests, try again later", 429);
+
 /** The fields of the form. One that is sent twice, or no form at all, is refused. */
 function formOf(req: Request): Partial<Record<string, string>> {
   const body = req.body as Record<string, unknown> | undefined;
@@ -104,6 +106,9 @@ export function tokenRouter(deps: Deps, limitFailures: RequestHandler): Router {
   const r = Router();
   r.use(noStore);
   const form = express.urlencoded({ extended: false, limit: "16kb" });
+  /** Counts a failure of this address, and says whether there were too many. */
+  const isOver = (req: Request, res: Response) =>
+    new Promise<boolean>((resolve) => void limitFailures(req, res, (over?: unknown) => resolve(over !== undefined)));
   r.post("/token", form, async (req, res) => {
     const pair = await tokensFor(deps, formOf(req));
     res.json({
@@ -114,7 +119,9 @@ export function tokenRouter(deps: Deps, limitFailures: RequestHandler): Router {
   r.post("/revoke", form, async (req, res) => {
     const { token, client_id: clientId } = formOf(req);
     if (!token) throw new TokenError("invalid_request", "token is required");
-    await giveBack(deps, token, clientId);
+    const ended = await giveBack(deps, token, clientId);
+    const over = !ended && (await isOver(req, res));
+    if (over) throw tooMany();
     res.status(200).end();
   });
 
@@ -124,11 +131,11 @@ export function tokenRouter(deps: Deps, limitFailures: RequestHandler): Router {
     const known = err instanceof TokenError ? err
       : typeof status === "number" && status < 500 ? new TokenError("invalid_request", "The request could not be read", status) : undefined;
     if (!known) return next(err);
-    await limitFailures(req, res, (over?: unknown) => {
-      const e = over ? new TokenError("temporarily_unavailable", "Too many failed requests, try again later", 429) : known;
-      if (e.status === 401) res.setHeader("WWW-Authenticate", "Basic");
-      res.status(e.status).json({ error: e.error, error_description: e.description });
-    });
+    // Whatever others at this address do, an app must learn that its sign-in is over.
+    const ended = known.error === "invalid_grant" && (req.body as { grant_type?: unknown }).grant_type === "refresh_token";
+    const e = known.status !== 429 && !ended && (await isOver(req, res)) ? tooMany() : known;
+    if (e.status === 401) res.setHeader("WWW-Authenticate", "Basic");
+    res.status(e.status).json({ error: e.error, error_description: e.description });
   };
   r.use(onError);
   return r;

@@ -132,18 +132,22 @@ export async function renew(deps: Deps, token: string, clientId: string | undefi
   });
 }
 
-/** The app signs out: either of its tokens ends the grant. Another app's token, or an unknown one, changes nothing. */
-export async function giveBack(deps: Deps, token: string, clientId: string | undefined): Promise<void> {
-  if (!ACCESS.test(token) && !REFRESH.test(token)) return;
-  await deps.prisma.$executeRaw`
+/** The app signs out: either of its tokens ends the grant. False when nothing ended: unknown, over, or another app's. */
+export async function giveBack(deps: Deps, token: string, clientId: string | undefined): Promise<boolean> {
+  if (!ACCESS.test(token) && !REFRESH.test(token)) return false;
+  const ended = await deps.prisma.$executeRaw`
     UPDATE oauth_grants g SET revoked_at = now() FROM oauth_tokens t
     WHERE t.token_hash = ${sha256(token)} AND g.id = t.grant_id AND g.revoked_at IS NULL
       AND (${clientId ?? null}::text IS NULL OR g.client_id = ${clientId ?? null})`;
+  return ended > 0;
 }
+
+/** Whether it looks like one of our access tokens. An app holds an old one for as long as it hasn't renewed. */
+export const isAccessToken = (token: string): boolean => ACCESS.test(token);
 
 /** Whose access token this is, unless it is too old or its grant has ended. Notes the use at most once a minute. */
 export async function findAccessToken(deps: Deps, token: string): Promise<TokenUser | undefined> {
-  if (!ACCESS.test(token)) return undefined;
+  if (!isAccessToken(token)) return undefined;
   const [row] = await deps.prisma.$queryRaw<{ id: string; user_id: string }[]>`
     WITH found AS (
       SELECT g.id, g.user_id FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id
@@ -163,8 +167,11 @@ export async function countGrants(db: Db, userId: string): Promise<number> {
   return r!.n;
 }
 
-/** Ends every connected app of a user, and the codes that could still make one. Call it with the user's row locked. */
+/**
+ * Ends every connected app of a user, and the codes that could still make one. Call it with the user's row locked.
+ * It leaves out what is over anyway: housekeeping may be deleting that, in another order, and the two could deadlock.
+ */
 export async function endAllGrants(db: Db, userId: string): Promise<void> {
-  await db.$executeRaw`UPDATE oauth_grants SET revoked_at = now() WHERE user_id = ${userId}::uuid AND revoked_at IS NULL`;
-  await db.$executeRaw`UPDATE oauth_codes SET used_at = now() WHERE user_id = ${userId}::uuid AND used_at IS NULL`;
+  await db.$executeRaw`UPDATE oauth_grants SET revoked_at = now() WHERE user_id = ${userId}::uuid AND revoked_at IS NULL AND expires_at > now()`;
+  await db.$executeRaw`UPDATE oauth_codes SET used_at = now() WHERE user_id = ${userId}::uuid AND used_at IS NULL AND expires_at > now()`;
 }

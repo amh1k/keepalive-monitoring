@@ -14,7 +14,7 @@ const PREFIX_LENGTH = 7;
 const TOKEN = /^ka_[A-Za-z0-9_-]{43}$/;
 
 /** The token of `Authorization: Bearer <token>`, of whatever kind. */
-const bearerToken = (req: Pick<Request, "get">): string | undefined =>
+export const bearerToken = (req: Pick<Request, "get">): string | undefined =>
   /^bearer +(\S+)$/i.exec(req.get("authorization") ?? "")?.[1];
 
 /** What the limit per token counts by: the token's hash, so no Redis key holds a token. */

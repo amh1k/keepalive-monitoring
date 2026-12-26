@@ -78,7 +78,8 @@ export function fetchDocument(url: URL, opts: { lookup: LookupFunction; ca?: str
   });
 }
 
-const safeFetch = (allow: BlockList | undefined): FetchDocument => (url) => fetchDocument(url, { lookup: createSafeLookup(allow) });
+/** How production loads a document: every address is checked when it connects. */
+export const safeFetch = (allow: BlockList | undefined): FetchDocument => (url) => fetchDocument(url, { lookup: createSafeLookup(allow) });
 
 /** The parts of the document that matter here. The logo isn't loaded or shown. */
 const documentSchema = z.object({

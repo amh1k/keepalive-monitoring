@@ -11,7 +11,8 @@ CREATE TABLE oauth_grants (
   created_at   timestamptz NOT NULL DEFAULT now(),
   last_used_at timestamptz,
   expires_at   timestamptz NOT NULL,                      -- pushed forward by every renewal
-  revoked_at   timestamptz
+  revoked_at   timestamptz,
+  UNIQUE (id, user_id)
 );
 CREATE INDEX oauth_grants_user_idx ON oauth_grants (user_id);
 
@@ -27,7 +28,8 @@ CREATE TABLE oauth_codes (
   created_at     timestamptz NOT NULL DEFAULT now(),
   expires_at     timestamptz NOT NULL,
   used_at        timestamptz,
-  grant_id       uuid        REFERENCES oauth_grants (id) ON DELETE CASCADE  -- made with it; a second use ends it
+  grant_id       uuid,                                    -- made with it; a second use ends it
+  FOREIGN KEY (grant_id, user_id) REFERENCES oauth_grants (id, user_id) ON DELETE CASCADE
 );
 CREATE INDEX oauth_codes_user_idx  ON oauth_codes (user_id);
 CREATE INDEX oauth_codes_grant_idx ON oauth_codes (grant_id);
@@ -45,10 +47,7 @@ CREATE INDEX oauth_tokens_expiry_idx ON oauth_tokens (expires_at);
 
 -- Rows go with their user or through housekeeping, so the API needs no DELETE.
 GRANT SELECT, INSERT, UPDATE ON oauth_grants, oauth_codes, oauth_tokens TO ka_api;
--- Without the hashes and the challenge.
-GRANT SELECT ON oauth_grants TO ka_readonly;
-GRANT SELECT (user_id, client_id, client_name, redirect_uri, scopes, created_at, expires_at, used_at, grant_id) ON oauth_codes TO ka_readonly;
-GRANT SELECT (grant_id, kind, created_at, expires_at, used_at) ON oauth_tokens TO ka_readonly;
+GRANT SELECT ON oauth_grants, oauth_codes, oauth_tokens TO ka_readonly;
 
 -- The job added in 20261211000900 calls this procedure by name, so it runs the new version.
 CREATE OR REPLACE PROCEDURE ka_housekeeping(job_id integer, config jsonb)
