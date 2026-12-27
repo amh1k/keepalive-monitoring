@@ -1696,7 +1696,7 @@ Session advisory locks (spec sections 6.5 and 6.6) use fixed keys so every repli
 
 | Key | Holder | Call |
 |---|---|---|
-| `7201001` | scheduler leader | `SELECT pg_try_advisory_lock(7201001)` on a dedicated connection, every 250 ms until it is granted |
+| `7201001` | scheduler leader | `SELECT pg_try_advisory_lock(7201001)` on a dedicated connection, every second until it is granted |
 | `7201002` | evaluator leader | `SELECT pg_try_advisory_lock(7201002)`, same pattern |
 
 The lock lives as long as that one connection. The leader runs `SELECT 1` on it every second and stops all work if that fails (step-down). The locks never touch tables, so they can't block normal queries.

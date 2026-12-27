@@ -194,7 +194,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 
 | Situation | What happens |
 |---|---|
-| Scheduler leader dies | Its Postgres connection closes, releasing its **advisory lock**; the standby, which asks for the lock every 250 ms with `pg_try_advisory_lock`, gets it, reloads monitors and continues. A leader that loses its lock connection stops working immediately (step-down). Re-sent rounds keep the same `roundId`, so they are de-duplicated |
+| Scheduler leader dies | Its Postgres connection closes, releasing its **advisory lock**; the standby, which asks for the lock every second with `pg_try_advisory_lock`, gets it, reloads monitors and continues. A leader that loses its lock connection stops working immediately (step-down). Re-sent rounds keep the same `roundId`, so they are de-duplicated |
 | Evaluator leader dies mid-batch | Unacknowledged entries stay in the stream's pending list; the standby takes the lock, re-claims **all** of them with a paginated `XAUTOCLAIM` (minimum idle time 0) and processes them. A leader that later finds entries delivered but not processed, for example after a lost connection, processes them before new ones. Inserts are idempotent, so nothing is counted twice |
 | Evaluator down for minutes (e.g. deploy) | Scheduling continues; results queue up in the stream and are processed in order when it returns |
 | Notifier dies mid-send | Its 60 s lease on the outbox row expires and the row is claimed again. An alert that had arrived just before the crash is then sent a second time, with the same idempotency key: a webhook receiver can drop it, Discord and Slack show it twice |

@@ -2,7 +2,7 @@
 // session advisory lock (docs/PRODUCT_SPEC.md section 6.5).
 //
 // Every replica opens its own connection and calls pg_try_advisory_lock(key). Postgres grants the lock
-// to one connection; the others ask again every quarter of CheckInterval. The lock belongs to the
+// to one connection; the others ask again every CheckInterval. The lock belongs to the
 // connection, so when the leader's process or connection dies, Postgres releases it and the next
 // replica to ask is the new leader.
 //
@@ -10,6 +10,9 @@
 // open. VACUUM then can't remove any row, in any table, that died after the standby began to wait, and
 // a standby waits for as long as the leader works: days. In a load test, monitor_state grew to 340 MB
 // for 4,000 rows this way.
+//
+// Asking costs little, but not nothing: at four times a second each standby used about 0.006 CPU, all day.
+// So it asks once per CheckInterval.
 //
 // Step-down: while leading, the elector checks its lock connection every CheckInterval. If a
 // check fails, the lock may already belong to another replica, so the leader's context is
@@ -23,7 +26,7 @@
 //     froze or lost its network keeps its connection open but silent, and without this Postgres
 //     would keep the lock until TCP keepalive gives up, about 2 hours. A healthy leader queries
 //     every I, so it never comes close.
-//   - A standby asks every I/4, so it takes over at most that much later than the lock is free. An
+//   - A standby asks every I, so it takes over at most that much later than the lock is free. An
 //     attempt may take up to 2I, then the standby connects again. A longer limit would accept a lock that
 //     Postgres granted long ago and may end (5I) before the first health check notices a cut network.
 //   - Safety: a leader cut off from Postgres steps down after at most I + 2I = 3I, before Postgres
@@ -134,7 +137,7 @@ func (e *Elector) campaign(ctx context.Context, lead func(ctx context.Context)) 
 
 // waitForLock asks for the lock until it has it. It never waits inside Postgres (see the package doc).
 func (e *Elector) waitForLock(ctx context.Context, conn *pgx.Conn) error {
-	ticker := time.NewTicker(max(e.opts.CheckInterval/4, time.Millisecond))
+	ticker := time.NewTicker(e.opts.CheckInterval)
 	defer ticker.Stop()
 	for {
 		// If an attempt times out, pgx closes the connection. That also gives back a lock whose answer was lost.
