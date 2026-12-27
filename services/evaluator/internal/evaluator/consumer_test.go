@@ -2,6 +2,9 @@ package evaluator
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +28,46 @@ func TestGroupStartsAtTheBeginning(t *testing.T) {
 	mon, _ := e.newMonitor(t, 2)
 	e.add(t, roundEntries(mon, sched(1), true)...) // before the group exists
 	lead(t, e.service(e.consumer("new")))
+	e.waitClosed(t, mon, sched(1))
+}
+
+// fullRedis answers XGROUP CREATE like a Redis at its memory limit.
+type fullRedis struct{ redis.Hook }
+
+func (fullRedis) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (fullRedis) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (fullRedis) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "xgroup" && strings.EqualFold(fmt.Sprint(cmd.Args()[1]), "create") {
+			err := errors.New("OOM command not allowed when used memory > 'maxmemory'")
+			cmd.SetErr(err)
+			return err
+		}
+		return next(ctx, cmd)
+	}
+}
+
+// An evaluator that starts while Redis is full must read the stream: only that makes room again.
+func TestStartsWhileRedisIsFull(t *testing.T) {
+	e := newEnv(t)
+	mon, _ := e.newMonitor(t, 2)
+	c := e.consumer("new")
+	full := redis.NewClient(e.rdb.Options())
+	t.Cleanup(func() { _ = full.Close() })
+	full.AddHook(fullRedis{})
+
+	onFull := *c
+	onFull.RDB = full
+	if err := onFull.EnsureGroup(context.Background()); err == nil {
+		t.Error("no error although the group doesn't exist and can't be created")
+	}
+	if err := c.EnsureGroup(context.Background()); err != nil { // the group from before Redis was full
+		t.Fatal(err)
+	}
+	e.add(t, roundEntries(mon, sched(1), true)...)
+	lead(t, e.service(&onFull))
 	e.waitClosed(t, mon, sched(1))
 }
 

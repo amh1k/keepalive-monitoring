@@ -60,10 +60,19 @@ var _ Stream = (*Consumer)(nil)
 
 func (c *Consumer) EnsureGroup(ctx context.Context) error {
 	err := c.RDB.XGroupCreateMkStream(ctx, c.Stream, c.Group, "0").Err()
-	if err != nil && !strings.HasPrefix(err.Error(), "BUSYGROUP") {
-		return fmt.Errorf("create group: %w", err)
+	if err == nil || strings.HasPrefix(err.Error(), "BUSYGROUP") {
+		return nil
 	}
-	return nil
+	// A Redis at its memory limit answers OOM even when the group exists. Reading and trimming the stream still
+	// work then, and trimming is what frees the memory, so an evaluator must be able to start.
+	if groups, infoErr := c.RDB.XInfoGroups(ctx, c.Stream).Result(); infoErr == nil {
+		for _, g := range groups {
+			if g.Name == c.Group {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("create group: %w", err)
 }
 
 func (c *Consumer) ClaimAll(ctx context.Context) ([]redis.XMessage, error) {

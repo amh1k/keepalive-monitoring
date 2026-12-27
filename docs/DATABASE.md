@@ -1719,7 +1719,7 @@ Estimated bytes per row, including the unique index and Timescale's default time
 | Free tier, ~500 monitors × 3 regions, 1/min | 2.2 M | ~1.4 GB | ~1.3 GB | **~3 GB** |
 | Load test, 10,000 monitors × 3 regions, 1/min | 43 M | ~28 GB | ~26 GB | ~60 GB (raise disk, or shorten raw retention for the test) |
 
-The Oracle free VM's block storage (200 GB) covers the free-tier case many times over. The compression ratio is an estimate; measure it on real data and record it in the ADR. `SELECT * FROM hypertable_compression_stats('check_results')` reports it directly.
+These are the estimates from before the first test. They leave out `latency_1m`, which becomes the largest table. The [load test](reports/2026-12-chaos-and-load.md#disk) measured about 250 bytes for a row of either table and calculated that about 1,500 monitors fill the server's 60 GB. Compression was 17 times on made-up data; real data will compress less. `SELECT * FROM hypertable_compression_stats('check_results')` reports it directly.
 
 Config tables stay tiny by comparison: a few thousand monitors and users, under 100 MB in total.
 
