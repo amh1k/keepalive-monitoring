@@ -34,13 +34,29 @@ func testOptions() leader.Options {
 	}
 }
 
-// lockHolders returns the backend pids that hold (granted) or wait for (not granted) the key.
-func lockHolders(t *testing.T, pool *pgxpool.Pool, key int64, granted bool) []int32 {
+// lockHolders returns the backend pids that hold the key.
+func lockHolders(t *testing.T, pool *pgxpool.Pool, key int64) []int32 {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `
+	return pids(t, pool, `
 		SELECT pid FROM pg_locks
-		WHERE locktype = 'advisory' AND classid = 0 AND objid::bigint = $1 AND objsubid = 1 AND granted = $2`,
-		key, granted)
+		WHERE locktype = 'advisory' AND classid = 0 AND objid::bigint = $1 AND objsubid = 1 AND granted`, key)
+}
+
+// named adds an application name to the connection string, so that a test finds one elector's session.
+func named(dbURL string, key int64, name string) (conn, app string) {
+	app = "ka-test-" + strconv.FormatInt(key, 10) + "-" + name
+	return dbURL + "&application_name=" + app, app
+}
+
+// sessions returns the backend pids of the elector with this application name.
+func sessions(t *testing.T, pool *pgxpool.Pool, app string) []int32 {
+	t.Helper()
+	return pids(t, pool, `SELECT pid FROM pg_stat_activity WHERE application_name = $1`, app)
+}
+
+func pids(t *testing.T, pool *pgxpool.Pool, sql string, arg any) []int32 {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), sql, arg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +178,7 @@ func TestFailoverWhenLeaderConnectionIsKilled(t *testing.T) {
 		t.Fatal("no replica became leader within 5 s")
 	}
 
-	holders := lockHolders(t, pool, key, true)
+	holders := lockHolders(t, pool, key)
 	if len(holders) != 1 {
 		t.Fatalf("lock holders = %v, want one", holders)
 	}
@@ -191,7 +207,7 @@ func TestLockReleasedOnCancel(t *testing.T) {
 	stop := runElector(t, e, func(ctx context.Context) { <-ctx.Done() })
 
 	eventually(t, 5*time.Second, "becomes leader", e.IsLeader)
-	if n := len(lockHolders(t, pool, key, true)); n != 1 {
+	if n := len(lockHolders(t, pool, key)); n != 1 {
 		t.Fatalf("granted locks while leading = %d, want 1", n)
 	}
 
@@ -203,13 +219,12 @@ func TestLockReleasedOnCancel(t *testing.T) {
 		t.Error("still IsLeader after Run returned")
 	}
 	eventually(t, time.Second-time.Since(start), "lock released", func() bool {
-		return len(lockHolders(t, pool, key, true)) == 0
+		return len(lockHolders(t, pool, key)) == 0
 	})
 }
 
-// Stopping a standby that is waiting for the lock removes it from Postgres's queue too, so it
-// can't grab the lock later as a zombie.
-func TestCancelWhileWaitingLeavesNoWaiter(t *testing.T) {
+// Stopping a standby closes its session, so it can't take the lock later.
+func TestStoppedStandbyLeavesNoSession(t *testing.T) {
 	url := dbtest.URL(t)
 	pool := dbtest.Pool(t)
 	key := testKey()
@@ -217,25 +232,22 @@ func TestCancelWhileWaitingLeavesNoWaiter(t *testing.T) {
 	runElector(t, a, func(ctx context.Context) { <-ctx.Done() })
 	eventually(t, 5*time.Second, "a becomes leader", a.IsLeader)
 
-	b := leader.New(url, key, testOptions())
-	stopB := runElector(t, b, func(ctx context.Context) { t.Error("b led while a held the lock"); <-ctx.Done() })
-	eventually(t, 5*time.Second, "b waits for the lock", func() bool { return len(lockHolders(t, pool, key, false)) == 1 })
+	conn, app := named(url, key, "b")
+	stopB := runElector(t, leader.New(conn, key, testOptions()), func(ctx context.Context) { t.Error("b led while a held the lock"); <-ctx.Done() })
+	eventually(t, 5*time.Second, "b stands by", func() bool { return len(sessions(t, pool, app)) == 1 })
 
 	if err := stopB(); !errors.Is(err, context.Canceled) {
 		t.Errorf("Run returned %v, want context.Canceled", err)
 	}
-	eventually(t, time.Second, "b's wait removed from Postgres", func() bool {
-		return len(lockHolders(t, pool, key, false)) == 0
-	})
-	if !a.IsLeader() || len(lockHolders(t, pool, key, true)) != 1 {
+	eventually(t, time.Second, "b's session closed", func() bool { return len(sessions(t, pool, app)) == 0 })
+	if !a.IsLeader() || len(lockHolders(t, pool, key)) != 1 {
 		t.Error("the leader was disturbed by the standby stopping")
 	}
 }
 
-// A standby that crashes while waiting (kill -9, OOM) runs no cleanup code. Postgres must still
-// drop its wait, or the dead waiter would be granted the lock later and hold it until Postgres
-// noticed. The waiter runs in a child process (this test binary) that is killed for real.
-func TestCrashedWaiterLeavesTheQueue(t *testing.T) {
+// A standby that crashes (kill -9, OOM) runs no cleanup code. Its session must end by itself. The standby runs in
+// a child process (this test binary) that is killed for real.
+func TestCrashedStandbyLeavesNoSession(t *testing.T) {
 	url := dbtest.URL(t)
 	pool := dbtest.Pool(t)
 	key := testKey()
@@ -244,13 +256,47 @@ func TestCrashedWaiterLeavesTheQueue(t *testing.T) {
 	eventually(t, 5*time.Second, "a becomes leader", a.IsLeader)
 
 	cmd := startChildElector(t, key)
-	eventually(t, 10*time.Second, "the child waits for the lock", func() bool { return len(lockHolders(t, pool, key, false)) == 1 })
+	_, app := named(url, key, "child")
+	eventually(t, 10*time.Second, "the child stands by", func() bool { return len(sessions(t, pool, app)) == 1 })
 
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, 3*time.Second, "the crashed waiter dropped from Postgres's queue", func() bool {
-		return len(lockHolders(t, pool, key, false)) == 0
+	eventually(t, 3*time.Second, "the crashed standby's session ended", func() bool { return len(sessions(t, pool, app)) == 0 })
+}
+
+// While a statement runs, its snapshot stops VACUUM from removing rows that died later, in every table. A standby
+// waits for days, so it must not wait inside a statement: with pg_advisory_lock the tables and indexes that change
+// each round grew until the next takeover.
+func TestStandbyDoesNotHoldBackVacuum(t *testing.T) {
+	url := dbtest.URL(t)
+	pool := dbtest.Pool(t)
+	key := testKey()
+	a := leader.New(url, key, testOptions())
+	runElector(t, a, func(ctx context.Context) { <-ctx.Done() })
+	eventually(t, 5*time.Second, "a becomes leader", a.IsLeader)
+
+	conn, app := named(url, key, "b")
+	runElector(t, leader.New(conn, key, testOptions()), func(ctx context.Context) { <-ctx.Done() })
+	eventually(t, 5*time.Second, "b stands by", func() bool { return len(sessions(t, pool, app)) == 1 })
+	time.Sleep(300 * time.Millisecond) // past its session settings and its first attempt
+
+	var now int64
+	for range 2 { // two transactions: a snapshot taken before the first is older than the second
+		if err := pool.QueryRow(context.Background(), `SELECT pg_current_xact_id()::text::bigint`).Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, 2*time.Second, "no snapshot of b is older than this transaction", func() bool {
+		var old int
+		err := pool.QueryRow(context.Background(), `
+			SELECT count(*) FROM pg_stat_activity
+			WHERE application_name = $1 AND backend_xmin IS NOT NULL AND age(backend_xmin) > age(($2::text)::xid)`,
+			app, strconv.FormatInt(now%(1<<32), 10)).Scan(&old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return old == 0
 	})
 }
 
@@ -263,43 +309,45 @@ func TestFrozenLeaderLosesTheLock(t *testing.T) {
 	pool := dbtest.Pool(t)
 	key := testKey()
 	cmd := startChildElector(t, key)
-	eventually(t, 10*time.Second, "the child becomes leader", func() bool { return len(lockHolders(t, pool, key, true)) == 1 })
-	frozen := lockHolders(t, pool, key, true)[0]
+	eventually(t, 10*time.Second, "the child becomes leader", func() bool { return len(lockHolders(t, pool, key)) == 1 })
+	frozen := lockHolders(t, pool, key)[0]
 
-	b := leader.New(url, key, testOptions())
+	conn, app := named(url, key, "b")
+	b := leader.New(conn, key, testOptions())
 	runElector(t, b, func(ctx context.Context) { <-ctx.Done() })
-	eventually(t, 5*time.Second, "b waits for the lock", func() bool { return len(lockHolders(t, pool, key, false)) == 1 })
+	eventually(t, 5*time.Second, "b stands by", func() bool { return len(sessions(t, pool, app)) == 1 })
 
 	if err := cmd.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, 3*time.Second, "the frozen leader's lock released and b leading", func() bool {
-		holders := lockHolders(t, pool, key, true)
+		holders := lockHolders(t, pool, key)
 		return b.IsLeader() && len(holders) == 1 && holders[0] != frozen
 	})
 }
 
-// A statement_timeout or lock_timeout set for the role, the database or in the connection string
-// would end the standby's wait for the lock every few seconds; the lock connection overrides them.
-func TestInheritedTimeoutsDontEndTheWait(t *testing.T) {
+// An idle_session_timeout set for the role, the database or in the connection string would end the standby's session
+// between two attempts, or the leader's between two checks; the lock connection overrides it.
+func TestInheritedIdleTimeoutDoesntEndTheSession(t *testing.T) {
 	dbURL := dbtest.URL(t)
 	pool := dbtest.Pool(t)
 	key := testKey()
-	a := leader.New(dbURL, key, testOptions())
+	// The options parameter needs "=" escaped and spaces as %20 (pgx doesn't read "+" as a space).
+	options := strings.ReplaceAll(url.QueryEscape("-c idle_session_timeout=40ms"), "+", "%20")
+	connA, appA := named(dbURL+"&options="+options, key, "a")
+	a := leader.New(connA, key, testOptions())
 	runElector(t, a, func(ctx context.Context) { <-ctx.Done() })
 	eventually(t, 5*time.Second, "a becomes leader", a.IsLeader)
+	connB, appB := named(dbURL+"&options="+options, key, "b")
+	runElector(t, leader.New(connB, key, testOptions()), func(ctx context.Context) { <-ctx.Done() })
+	eventually(t, 5*time.Second, "b stands by", func() bool { return len(sessions(t, pool, appB)) == 1 })
 
-	// The options parameter needs "=" escaped and spaces as %20 (pgx doesn't read "+" as a space).
-	options := strings.ReplaceAll(url.QueryEscape("-c statement_timeout=300ms -c lock_timeout=300ms"), "+", "%20")
-	withTimeouts := dbURL + "&options=" + options
-	b := leader.New(withTimeouts, key, testOptions())
-	runElector(t, b, func(ctx context.Context) { <-ctx.Done() })
-	eventually(t, 5*time.Second, "b waits for the lock", func() bool { return len(lockHolders(t, pool, key, false)) == 1 })
-	waiter := lockHolders(t, pool, key, false)[0]
-
-	time.Sleep(1500 * time.Millisecond)
-	if now := lockHolders(t, pool, key, false); len(now) != 1 || now[0] != waiter {
-		t.Errorf("b's wait was interrupted: waiters %v, want still [%d]", now, waiter)
+	for _, app := range []string{appA, appB} {
+		before := sessions(t, pool, app)
+		time.Sleep(1500 * time.Millisecond)
+		if now := sessions(t, pool, app); len(before) != 1 || len(now) != 1 || now[0] != before[0] {
+			t.Errorf("%s: sessions %v became %v, want the same one", app, before, now)
+		}
 	}
 }
 
@@ -330,7 +378,8 @@ func TestHelperElector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = leader.New(dbtest.URL(t), key, testOptions()).Run(context.Background(), func(ctx context.Context) { <-ctx.Done() })
+	conn, _ := named(dbtest.URL(t), key, "child")
+	_ = leader.New(conn, key, testOptions()).Run(context.Background(), func(ctx context.Context) { <-ctx.Done() })
 }
 
 // If Postgres is unreachable, Run keeps retrying instead of giving up, and still stops on cancel.
