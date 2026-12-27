@@ -3,10 +3,12 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resetTag } from "../../src/auth/reset.js";
+import { AppChange, reserveWrite } from "../../src/changes/app.js";
 import { openAccountMail } from "../../src/lib/accountmail.js";
 import { signLink } from "../../src/lib/links.js";
 import { AAD_CHANNEL_CONFIG, AAD_MONITOR_HEADERS, encrypt } from "../../src/lib/secrets.js";
 import { targetDayKey } from "../../src/lib/rediskeys.js";
+import { setPaused } from "../../src/monitors/service.js";
 import { type Answer, API, CODE_DOCUMENT, connectSteps } from "./connect-helpers.js";
 import { client, closeOwnerDb, makeApp, ownerDb, randomIp, type Session, signUp, TEST_LINK_SECRET, type TestApp } from "./helpers.js";
 import { describeDb } from "./setup.js";
@@ -186,8 +188,12 @@ describeDb("an app with write access", () => {
     const evaluator = await hold("INSERT INTO incidents (monitor_id, user_id, first_failure_at, opened_at) VALUES ($1, $2, now(), now())", [id, s.id]);
     const from = Date.now();
     await ok(w, "update_monitor", { monitorId: id, intervalS: 300 });
+    // An alert's row checks its user.
+    const alert = await hold("INSERT INTO outbox (idempotency_key, user_id, event_type, payload) VALUES ($1, $2, 'TEST', '{\"kind\": \"confirm_account\"}')", [randomUUID(), s.id]);
+    await ok(w, "update_monitor", { monitorId: id, timeoutMs: 9000 });
     expect(Date.now() - from).toBeLessThan(4000);
     await evaluator.release();
+    await alert.release();
     const stuck = await hold("SELECT 1 FROM monitors WHERE id = $1 FOR UPDATE", [id]);
     expect(await refused(w, "update_monitor", { monitorId: id, intervalS: 60 })).toMatch(/again/i);
     await stuck.release();
@@ -370,6 +376,19 @@ describeDb("an app with write access", () => {
       expect((await row(id)).paused_at).not.toBeNull();
     });
 
+    it("a change that was already counted is refused when the connection ends before it is written", async () => {
+      const s = await member();
+      await writer(s);
+      const id = await addMonitor(s);
+      const { rows: [g] } = await db("SELECT id FROM oauth_grants WHERE user_id = $1", [s.id]);
+      const by = { grantId: g.id, appName: "A", appHost: null, access: "write", monitorIds: null } as const;
+      await reserveWrite(t.deps, s.id, by);
+      expect((await remove(s)).status).toBe(204);
+      await expect(setPaused(t.deps, s.id, id, true, new AppChange(t.deps, s.id, by, "PAUSED"))).rejects.toMatchObject({ code: "CONNECTION_ENDED" });
+      expect((await row(id)).paused_at).toBeNull();
+      expect((await list(s)).changes).toEqual([]);
+    });
+
     it("a change that was let in before the end is refused when its turn comes after it", async () => {
       const s = await member();
       const w = await writer(s);
@@ -447,8 +466,13 @@ describeDb("an app with write access", () => {
       const id = await addMonitor(s);
       await ok(w, "update_monitor", { monitorId: id, intervalS: 300 });
       const [c] = (await list(s)).changes;
-      const both = await Promise.all([undo(s, c.id), undo(s, c.id)]);
+      const lock = await hold("SELECT 1 FROM monitors WHERE id = $1 FOR UPDATE", [id]);
+      const two = Promise.all([undo(s, c.id), undo(s, c.id)]);
+      await waiting(2);
+      await lock.release();
+      const both = await two;
       expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(both.find((r) => r.status === 409)!.body.error.code).toBe("ALREADY_UNDONE");
       await ok(w, "update_monitor", { monitorId: id, intervalS: 300 });
       const [d] = (await list(s)).changes;
       const user = await hold("UPDATE monitors SET interval_s = 120 WHERE id = $1", [id]);
@@ -456,6 +480,23 @@ describeDb("an app with write access", () => {
       await waiting();
       await user.release();
       expect((await late).body.error.code).toBe("CHANGED_SINCE");
+      expect((await row(id)).interval_s).toBe(120);
+    });
+
+    it("looks at the value too, not only at the mark", async () => {
+      const s = await member();
+      const w = await writer(s);
+      const id = await addMonitor(s);
+      await ok(w, "update_monitor", { monitorId: id, intervalS: 300 });
+      const [c] = (await list(s)).changes;
+      // Without its triggers, as after restoring a part of the data by hand.
+      const byHand = await ownerDb().connect();
+      await byHand.query("BEGIN; SET LOCAL session_replication_role = replica");
+      await byHand.query("UPDATE monitors SET interval_s = 120 WHERE id = $1", [id]);
+      await byHand.query("COMMIT");
+      byHand.release();
+      expect((await row(id)).set_by_app).toHaveProperty("interval_s", c.id);
+      expect((await undo(s, c.id)).body.error.code).toBe("CHANGED_SINCE");
       expect((await row(id)).interval_s).toBe(120);
     });
 
