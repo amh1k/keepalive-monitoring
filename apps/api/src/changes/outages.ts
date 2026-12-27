@@ -7,6 +7,13 @@ export const REASONS = [
 ] as const;
 export type Reason = (typeof REASONS)[number];
 
+/** What a mail can say. A new name hides nothing, but the user may not recognise the monitor in an alert. */
+export const MAILED = [...REASONS, "name"] as const;
+export type Mailed = (typeof MAILED)[number];
+
+/** These end the checks of what the user wanted checked, so their mail skips the limit per day (notifier/store.ts). */
+export const isUrgent = (what: readonly Mailed[]): boolean => what.includes("paused") || what.includes("target");
+
 /** Failing regions needed for DOWN. Without a number it is a majority, as in the scheduler. */
 const needed = (s: Settings): number => s.quorum ?? Math.floor(s.regions.length / 2) + 1;
 

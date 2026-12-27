@@ -1,5 +1,5 @@
 // Email through Resend (D64). The outbox key is Resend's Idempotency-Key, so a resend after a crash is dropped.
-import type { Reason } from "../../changes/outages.js";
+import type { Mailed } from "../../changes/outages.js";
 import type { MailedChange } from "../../lib/accountmail.js";
 import { emailDayKey, resetEmailDayKey, verifyEmailDayKey } from "../../lib/rediskeys.js";
 
@@ -55,12 +55,12 @@ const isComplete = (p: TestPayload): boolean => {
   return true;
 };
 
-const WHAT: Record<Reason, string> = {
+const WHAT: Record<Mailed, string> = {
   paused: "paused", target: "address changed", keyword: "keyword changed", expectStatus: "accepted status codes changed",
   regions: "regions changed", quorum: "failing regions needed changed", failureThreshold: "more failed rounds needed",
   intervalS: "checked less often", timeoutMs: "timeout changed", maxLatencyMs: "latency limit changed",
   recoveryThreshold: "good rounds needed changed", tlsWarnDays: "later certificate warning", schedule: "schedule changed",
-  graceS: "grace time changed",
+  graceS: "grace time changed", name: "renamed",
 };
 
 const changeLine = (c: MailedChange): string =>
@@ -111,7 +111,7 @@ function renderAccountMail(p: TestPayload): Message {
       };
     }
     case "app_changes": {
-      const intro = "Apps that you connected made changes that can hide an outage:";
+      const intro = "Apps that you connected changed your monitors. These changes can hide an outage, or make a monitor harder to recognise:";
       const lines = [...p.changes!.map(changeLine), ...(p.more ? [`and ${p.more} more`] : [])];
       const after = "You can see and undo them on this page: ";
       const remove = "To stop an app from making changes, remove it in Settings.";

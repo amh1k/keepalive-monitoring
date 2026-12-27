@@ -250,9 +250,9 @@ describe("email", () => {
     });
 
     it("the text is ours, with the user's name of the monitor and the app's host", () => {
-      const m = renderEmail(payload({ changes: [change(), change({ app: null, monitor: null, what: ["target"] })], more: 13 }) as never, null);
+      const m = renderEmail(payload({ changes: [change(), change({ app: null, monitor: null, what: ["target", "name"] })], more: 13 }) as never, null);
       expect(m.text).toContain("claude.ai: Shop <API>: paused, checked less often");
-      expect(m.text).toContain("an app with an unverified name: a monitor that an app named: address changed");
+      expect(m.text).toContain("an app with an unverified name: a monitor that an app named: address changed, renamed");
       expect(m.text).toContain("and 13 more");
       expect(m.text).toContain("https://kalive.test/app/settings#app-changes");
       expect(m.html).toContain("Shop &lt;API&gt;");

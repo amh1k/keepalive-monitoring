@@ -117,7 +117,7 @@ export function writeTools(tool: AddTool, deps: Deps, user: TokenUser, visible: 
   tool({
     name: "update_monitor", title: "Change a monitor",
     description: "Changes settings of a monitor. Give only the ones that should change. The user can undo it on the website, "
-      + "and is mailed when a change can hide an outage.",
+      + "and is mailed when a change can hide an outage or renames a monitor.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     input: updateInput,
     output: z.object({ monitor: p.monitorDetail, changed }),

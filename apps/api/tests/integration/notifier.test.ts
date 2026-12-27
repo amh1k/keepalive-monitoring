@@ -321,8 +321,8 @@ describeDb("notifier", () => {
     const sent = async (u: string, ago: string) => ownerDb().query(
       `INSERT INTO outbox (idempotency_key, user_id, event_type, payload, status, delivered_at)
        VALUES (gen_random_uuid()::text, $1, 'TEST', '{"kind": "app_changes"}', 'DELIVERED', now() - $2::interval)`, [u, ago]);
-    const row = (userId: string) => ({ userId }) as Parameters<OutboxStore["appChangesWaitMs"]>[0];
-    const minutes = async (u: string) => Math.round((await newStore().appChangesWaitMs(row(u))) / 60_000);
+    const row = (userId: string, what: string[]) => ({ userId, payload: { changes: [{ what: ["name"] }, { what }] } }) as Parameters<OutboxStore["appChangesWaitMs"]>[0];
+    const minutes = async (u: string, ...what: string[]) => Math.round((await newStore().appChangesWaitMs(row(u, what))) / 60_000);
     expect(await minutes(w.userId)).toBe(0);
     await sent(w.userId, "20 minutes");
     expect(await minutes(w.userId)).toBe(40);
@@ -331,6 +331,9 @@ describeDb("notifier", () => {
     expect(await minutes(w.userId)).toBe(40);
     await sent(w.userId, "5 hours");
     expect(await minutes(w.userId)).toBe(19 * 60);
+    expect(await minutes(w.userId, "intervalS")).toBe(19 * 60);
+    // A pause or another address waits for the hour only.
+    for (const what of ["paused", "target"]) expect(await minutes(w.userId, "intervalS", what)).toBe(40);
   });
 
   it("a nudge wakes the loop at once", async () => {

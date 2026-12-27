@@ -608,9 +608,56 @@ describeDb("an app with write access", () => {
       await ok(two, "pause_monitor", { monitorId: quiet });
       await ok(two, "pause_monitor", { monitorId: noisy });
       const [{ payload }] = await mails(s);
-      expect(payload.changes.map((c: { monitor: string; what: string[] }) => [c.monitor, c.what])).toEqual([["Shop", ["paused", "timeoutMs"]], ["Pay", ["paused"]]]);
+      expect(payload.changes.map((c: { monitor: string; what: string[] }) => [c.monitor, c.what])).toEqual([["Pay", ["paused"]], ["Shop", ["paused", "timeoutMs"]]]);
       expect(payload.more).toBeUndefined();
     }, 60_000);
+
+    it("a pause or another address brings a mail forward that was put off, another change doesn't", async () => {
+      for (const urgent of [{ tool: "pause_monitor", args: {} }, { tool: "update_monitor", args: { target: "https://8.8.8.8/" } }]) {
+        const s = await member();
+        const w = await writer(s);
+        const id = await addMonitor(s);
+        const wait = async () => Number((await db("SELECT extract(epoch FROM next_attempt_at - now()) AS s FROM outbox WHERE user_id = $1 AND payload->>'kind' = 'app_changes'", [s.id])).rows[0].s);
+        await ok(w, "update_monitor", { monitorId: id, timeoutMs: 5000 });
+        await db("UPDATE outbox SET next_attempt_at = now() + interval '19 hours' WHERE user_id = $1 AND payload->>'kind' = 'app_changes'", [s.id]);
+        await ok(w, "update_monitor", { monitorId: id, timeoutMs: 6000, name: "Other" });
+        expect(await wait()).toBeGreaterThan(18 * 3600);
+        await ok(w, urgent.tool, { monitorId: id, ...urgent.args });
+        expect(await wait()).toBeLessThanOrEqual(60);
+        // One that is due sooner isn't put off.
+        await db("UPDATE outbox SET next_attempt_at = now() + interval '5 seconds' WHERE user_id = $1 AND payload->>'kind' = 'app_changes'", [s.id]);
+        await ok(w, urgent.tool === "pause_monitor" ? "update_monitor" : "pause_monitor", { monitorId: id, ...(urgent.tool === "pause_monitor" && { target: "https://8.8.4.4/" }) });
+        expect(await wait()).toBeLessThanOrEqual(5);
+        expect(await mails(s)).toHaveLength(1);
+      }
+    }, 60_000);
+
+    it("a new name is mailed without quoting it, and isn't counted as hiding an outage", async () => {
+      const s = await member();
+      const w = await writer(s);
+      const id = await addMonitor(s);
+      await ok(w, "update_monitor", { monitorId: id, name: "Shop" });
+      expect(await mails(s)).toEqual([]);
+      await ok(w, "update_monitor", { monitorId: id, name: "Click here" });
+      const [{ payload }] = await mails(s);
+      expect(payload.changes).toMatchObject([{ monitor: "Shop", what: ["name"] }]);
+      expect(JSON.stringify(payload)).not.toContain("Click");
+      expect((await list(s)).unseenRisky).toBe(0);
+    });
+
+    it("a pause keeps its line when all twenty are taken", async () => {
+      const s = await member();
+      const w = await writer(s);
+      const id = await addMonitor(s);
+      await ok(w, "update_monitor", { monitorId: id, timeoutMs: 5000 });
+      await db(`UPDATE outbox SET payload = jsonb_set(payload, '{changes}', (SELECT jsonb_agg(payload->'changes'->0 || jsonb_build_object('monitorId', 'm' || i)) FROM generate_series(1, 20) i))
+        WHERE user_id = $1 AND payload->>'kind' = 'app_changes'`, [s.id]);
+      await ok(w, "pause_monitor", { monitorId: id });
+      const [{ payload }] = await mails(s);
+      expect(payload.changes).toHaveLength(20);
+      expect(payload.changes[0]).toMatchObject({ monitorId: id, what: ["paused"] });
+      expect(payload.more).toBe(1);
+    });
 
     it("a change waits for a notifier that takes the mail, and starts another one", async () => {
       const s = await member();
@@ -634,7 +681,7 @@ describeDb("an app with write access", () => {
       const [{ payload }] = await mails(s);
       expect(JSON.stringify(payload)).not.toMatch(/click|8\.8\.8\.8|Claude Code/i);
       expect(payload.changes.map((c: { monitor: string | null }) => c.monitor)).toEqual(["Shop"]);
-      expect(payload.changes[0].what).toEqual(["paused", "target"]);
+      expect(payload.changes[0].what).toEqual(["paused", "target", "name"]);
       await db("UPDATE outbox SET attempts = 1, status = 'PENDING' WHERE user_id = $1 AND payload->>'kind' = 'app_changes'", [s.id]);
       await ok(w, "resume_monitor", { monitorId: id });
       await ok(w, "pause_monitor", { monitorId: id });

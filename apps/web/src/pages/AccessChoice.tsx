@@ -66,7 +66,7 @@ export function AccessChoice({ offered, choice, missing }: Props) {
           It can also create monitors, change their settings, pause and resume them, and acknowledge incidents.
           {!offered.emailConfirmed && (
             <strong className={c.why}>
-              Confirm your email address first. We mail you when an app makes a change that can hide an outage.
+              Confirm your email address first. We mail you when an app makes a change that can hide an outage, or renames a monitor.
             </strong>
           )}
         </Option>

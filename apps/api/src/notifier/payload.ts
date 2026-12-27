@@ -2,7 +2,7 @@
 // API (test sends), read by the notifier. Shared fixtures: proto/testdata/
 // alert_payload_{down,recovered}.json and notice_payload_cert.json.
 import { z } from "zod";
-import { REASONS } from "../changes/outages.js";
+import { MAILED } from "../changes/outages.js";
 import { ACCOUNT_MAIL_KINDS, type AccountMailKind, MAILED_CHANGES, type MailedChange } from "../lib/accountmail.js";
 
 const iso = z.string().datetime({ offset: true });
@@ -50,7 +50,7 @@ export const testPayloadSchema: z.ZodType<TestPayload> = z.object({
   apiTokens: z.number().int().positive().optional(),
   readTokens: z.number().int().positive().optional(),
   changes: z.array(z.object({
-    at: iso, app: z.string().nullable(), monitorId: z.string(), monitor: z.string().nullable(), what: z.array(z.enum(REASONS)).min(1),
+    at: iso, app: z.string().nullable(), monitorId: z.string(), monitor: z.string().nullable(), what: z.array(z.enum(MAILED)).min(1),
   })).min(1).max(MAILED_CHANGES).optional(),
   more: z.number().int().positive().optional(),
 });

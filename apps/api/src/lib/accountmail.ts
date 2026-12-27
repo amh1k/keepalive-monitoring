@@ -1,7 +1,7 @@
 // Account mail (email confirmation, password reset): no channel, so the address travels in the outbox payload,
 // sealed with the channel key ring. A reset link takes over an account, so it is sealed too. Only the notifier
 // opens them.
-import type { Reason } from "../changes/outages.js";
+import type { Mailed } from "../changes/outages.js";
 import { AAD_ACCOUNT_EMAIL, AAD_ACCOUNT_LINK, decrypt, encrypt, type KeyRing } from "./secrets.js";
 
 export const ACCOUNT_MAIL_KINDS = ["confirm_account", "reset_password", "reset_provider_only", "password_changed", "app_changes"] as const;
@@ -28,11 +28,11 @@ export type AccountMailPayload = {
 /** A mail has this many lines. */
 export const MAILED_CHANGES = 20;
 /**
- * What a connected app changed about one monitor that can hide an outage, and when it did so last. Nothing in it was
+ * What a connected app changed about one monitor (changes/outages.ts), and when it did so last. Nothing in it was
  * written by the app: `app` is the host of its document, null when it only registered, and `monitor` is null when an app
  * wrote the name.
  */
-export type MailedChange = { at: string; app: string | null; monitorId: string; monitor: string | null; what: Reason[] };
+export type MailedChange = { at: string; app: string | null; monitorId: string; monitor: string | null; what: Mailed[] };
 
 /** What still opens an account after a password reset. */
 export type RemainingAccess = { linked: ("github" | "google")[]; apiTokens: number; readTokens?: number };

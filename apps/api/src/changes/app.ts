@@ -8,7 +8,7 @@ import { AAD_CHANGED_TARGET, encrypt } from "../lib/secrets.js";
 import { link, oneLine } from "../mcp/text.js";
 import type { MonitorRow } from "../monitors/views.js";
 import { mailChange } from "./mail.js";
-import { hidesOutages, type Reason } from "./outages.js";
+import { hidesOutages, type Mailed, type Reason } from "./outages.js";
 import {
   COLUMNS, isHeartbeatSetting, MONITOR_SETTINGS, type Patch, patched, sameValue, SCHEDULE, type Setting, SETTINGS, settingsOf,
 } from "./settings.js";
@@ -118,11 +118,12 @@ export class AppChange implements CreateWork, UpdateWork, AckWork {
 
     const reasons = hidesOutages(old, now);
     await this.store(tx, before.monitor.id, { changes, reasons, target: cut ? old.target : null });
-    if (reasons.length > 0) {
+    const what: Mailed[] = sameValue(old.name, now.name) ? reasons : [...reasons, "name"];
+    if (what.length > 0) {
       // The name before the change: the user knows it, and a new one is the app's text.
       const named = before.monitor.set_by_app.name === undefined;
       await mailChange(this.deps, tx, this.userId, {
-        at: new Date().toISOString(), app: this.by.appHost, monitorId: before.monitor.id, monitor: named ? oneLine(old.name, 100) : null, what: reasons,
+        at: new Date().toISOString(), app: this.by.appHost, monitorId: before.monitor.id, monitor: named ? oneLine(old.name, 100) : null, what,
       });
     }
     return marks;
