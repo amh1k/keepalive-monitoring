@@ -20,6 +20,17 @@ type retentionRule struct {
 	children string
 }
 
+// newGrant adds a connected app of user A with one token. expires and revoked are SQL; $2 in them is the age.
+func newGrant(t *testing.T, ctx context.Context, tx pgx.Tx, w world, expires, revoked, age string) string {
+	t.Helper()
+	id := insertID(t, ctx, tx, `INSERT INTO oauth_grants (user_id, client_id, client_name, scopes, expires_at, revoked_at)
+	                            VALUES ($1, 'https://app.example.com/a', 'App', '{read}', `+expires+`, `+revoked+`)
+	                            RETURNING id::text`, w.A.user, age)
+	mustExec(t, ctx, tx, `INSERT INTO oauth_tokens (token_hash, grant_id, kind, expires_at)
+	                      VALUES (sha256(gen_random_uuid()::text::bytea), $1, 'refresh', now() + INTERVAL '30 days')`, id)
+	return id
+}
+
 var retentionRules = []retentionRule{
 	{what: "guest account (and everything it owns)", table: "users", expired: "1 minute", kept: "-1 hour",
 		add: func(t *testing.T, ctx context.Context, tx pgx.Tx, w world, age string) string {
@@ -40,6 +51,16 @@ var retentionRules = []retentionRule{
 			                             VALUES ($1, gen_random_uuid(), sha256(gen_random_uuid()::text::bytea), now() - $2::interval)
 			                             RETURNING id::text`, w.A.user, age)
 		}},
+	{what: "connected app that wasn't used (and its tokens)", table: "oauth_grants", expired: "1 day 1 minute", kept: "23 hours",
+		add: func(t *testing.T, ctx context.Context, tx pgx.Tx, w world, age string) string {
+			return newGrant(t, ctx, tx, w, "now() - $2::interval", "NULL", age)
+		},
+		children: `SELECT count(*) FROM oauth_tokens WHERE grant_id = $1::uuid`},
+	{what: "connected app that was removed (and its tokens)", table: "oauth_grants", expired: "1 day 1 minute", kept: "23 hours",
+		add: func(t *testing.T, ctx context.Context, tx pgx.Tx, w world, age string) string {
+			return newGrant(t, ctx, tx, w, "now() + INTERVAL '29 days'", "now() - $2::interval", age)
+		},
+		children: `SELECT count(*) FROM oauth_tokens WHERE grant_id = $1::uuid`},
 	{what: "delivered alert", table: "outbox", expired: "7 days 1 minute", kept: "6 days",
 		add: func(t *testing.T, ctx context.Context, tx pgx.Tx, w world, age string) string {
 			return insertID(t, ctx, tx, `INSERT INTO outbox (idempotency_key, user_id, channel_id, event_type, payload, status, delivered_at)

@@ -1,4 +1,5 @@
 import { Prisma } from "../../generated/prisma/client.js";
+import { publicStatus } from "../alerts/status.js";
 import type { Deps } from "../app.js";
 import { HttpError } from "../lib/errors.js";
 import { verifyLink } from "../lib/links.js";
@@ -32,6 +33,9 @@ export async function listIncidents(
   return rows.map(incidentView);
 }
 
+type AlertRow = Parameters<typeof publicStatus>[0] & {
+  id: string; channel_id: string; channel_name: string; channel_type: string; event: IncidentAlert["event"]; attempts: number;
+};
 type EventRow = { id: bigint; at: Date; kind: string; actor_user_id: string | null; data: Record<string, unknown> };
 
 const timelineEvent = (e: EventRow): TimelineEvent => ({
@@ -47,7 +51,7 @@ export async function getIncident(deps: Deps, userId: string, id: string): Promi
     deps.prisma.$queryRaw<EventRow[]>`
       SELECT id, at, kind::text AS kind, actor_user_id, data FROM incident_events
       WHERE incident_id = ${id}::uuid ORDER BY at, id`,
-    deps.prisma.$queryRaw<Record<string, unknown>[]>`
+    deps.prisma.$queryRaw<AlertRow[]>`
       SELECT o.id, o.channel_id, c.name AS channel_name, c.type::text AS channel_type, o.event_type::text AS event,
              o.status::text AS status, o.attempts::int AS attempts, o.last_error, o.delivered_at
       FROM outbox o JOIN notification_channels c ON c.id = o.channel_id
@@ -62,11 +66,10 @@ export async function getIncident(deps: Deps, userId: string, id: string): Promi
   return {
     ...incidentView(row),
     timeline: events.map(timelineEvent),
-    alerts: alerts.map((a) => ({
+    alerts: alerts.map((a): IncidentAlert => ({
       id: a.id, channelId: a.channel_id, channelName: a.channel_name, channelType: a.channel_type, event: a.event,
-      status: a.status, attempts: a.attempts, lastError: a.last_error,
-      deliveredAt: (a.delivered_at as Date | null)?.toISOString() ?? null,
-    }) as IncidentAlert),
+      attempts: a.attempts, ...publicStatus(a),
+    })),
     suspectedDeploy: deploy
       ? { id: deploy.id, service: deploy.service, version: deploy.version, deployedAt: deploy.deployed_at.toISOString() }
       : null,

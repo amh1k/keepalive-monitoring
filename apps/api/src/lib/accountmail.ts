@@ -16,10 +16,12 @@ export type AccountMailPayload = {
   providers?: ("github" | "google")[];
   /** password_changed only: how many still work. Never 0. */
   apiTokens?: number;
+  /** password_changed only: how many of them can read the account's monitors. Never 0. */
+  readTokens?: number;
 };
 
 /** What still opens an account after a password reset. */
-export type RemainingAccess = { linked: ("github" | "google")[]; apiTokens: number };
+export type RemainingAccess = { linked: ("github" | "google")[]; apiTokens: number; readTokens?: number };
 
 export type AccountMail =
   | { kind: "confirm_account"; link: string }
@@ -38,9 +40,11 @@ export function accountMailPayload(ring: KeyRing, to: string, mail: AccountMail)
     case "reset_provider_only":
       return { ...base, providers: mail.providers };
     case "password_changed": {
-      const { linked, apiTokens } = mail.access;
+      const { linked, apiTokens, readTokens } = mail.access;
       if (!linked.length && !apiTokens) return base;
-      return { ...base, link: mail.settings, ...(linked.length && { providers: linked }), ...(apiTokens && { apiTokens }) };
+      return {
+        ...base, link: mail.settings, ...(linked.length && { providers: linked }), ...(apiTokens && { apiTokens }), ...(readTokens && { readTokens }),
+      };
     }
   }
 }

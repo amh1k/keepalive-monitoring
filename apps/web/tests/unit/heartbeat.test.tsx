@@ -6,6 +6,7 @@ import type { IncidentDetail, MonitorDetail, MonitorSummary, RoundRow } from "..
 import { cronProblem, cronTime } from "../../src/components/cron";
 import { features } from "../../src/features";
 import { situation } from "../../src/pages/Dashboard";
+import { setClipboard } from "../clipboard";
 import { FakeEventSource } from "../fakeEventSource";
 import { cronDetail, detail, IID, incident, incidentDetail, isoAt, latest, MID, MID2, newCron, regions, run, summary, T } from "../fixtures";
 import { renderApp } from "../render";
@@ -148,14 +149,28 @@ describe("creating a cron job", () => {
   it("copies the URL, and says what to do when it can't", async () => {
     const { box } = await create();
     const writeText = vi.fn(() => Promise.resolve());
-    vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText }, configurable: true } }));
+    setClipboard({ writeText });
     fireEvent.click(within(box).getByRole("button", { name: "Copy URL" }));
     await waitFor(() => expect(within(box).getByRole("status")).toHaveTextContent("Copied the URL."));
     expect(writeText).toHaveBeenCalledWith(PING_URL);
-    vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: undefined } }));
+    setClipboard(undefined);
     fireEvent.click(within(box).getByRole("button", { name: "Copy URL" }));
     await waitFor(() => expect(within(box).getByRole("status")).toHaveTextContent("Copying isn't available here. The URL is selected: copy it by hand."));
     expect(getSelection()?.toString()).toBe(PING_URL);
+  });
+
+  it("says it copied the URL, also when the button is pressed as soon as it appears", async () => {
+    setClipboard({ writeText: () => Promise.resolve() });
+    // Before the effects of the first render have run.
+    const seen = new MutationObserver(() => {
+      const button = [...document.querySelectorAll("button")].find((b) => b.textContent === "Copy URL");
+      if (!button) return;
+      seen.disconnect();
+      button.click();
+    });
+    seen.observe(document.body, { childList: true, subtree: true });
+    const { box } = await create();
+    await waitFor(() => expect(within(box).getByRole("status")).toHaveTextContent("Copied the URL."));
   });
 
   it("the form has only a cron job's fields, needs a name and keeps the focus", async () => {

@@ -1,4 +1,5 @@
 import type { Prisma } from "../../generated/prisma/client.js";
+import { publicStatus } from "../alerts/status.js";
 import type { Deps } from "../app.js";
 import { MonitorEvent_Op } from "../gen/keepalive/v1/events_pb.js";
 import { HttpError } from "../lib/errors.js";
@@ -252,8 +253,8 @@ export async function getDemo(deps: Deps, userId: string, ip?: string): Promise<
       SELECT id, status::text AS status, opened_at, resolved_at, summary FROM incidents
       WHERE monitor_id = ${chaosId}::uuid AND user_id = ${userId}::uuid AND (status <> 'RESOLVED' OR resolved_at > ${since}::timestamptz)
       ORDER BY opened_at DESC LIMIT 1`,
-    deps.prisma.$queryRaw<{ id: string; event: "DOWN" | "RECOVERED"; status: string; created_at: Date; delivered_at: Date | null; summary: string | null }[]>`
-      SELECT o.id, o.event_type::text AS event, o.status::text AS status, o.created_at, o.delivered_at,
+    deps.prisma.$queryRaw<(Parameters<typeof publicStatus>[0] & { id: string; event: "DOWN" | "RECOVERED"; created_at: Date; summary: string | null })[]>`
+      SELECT o.id, o.event_type::text AS event, o.status::text AS status, o.last_error, o.created_at, o.delivered_at,
              o.payload->>'summary' AS summary
       FROM outbox o JOIN notification_channels c ON c.id = o.channel_id
       WHERE o.user_id = ${userId}::uuid AND c.is_demo_feed AND o.event_type IN ('DOWN', 'RECOVERED')
@@ -295,10 +296,10 @@ export async function getDemo(deps: Deps, userId: string, ip?: string): Promise<
     incident: inc
       ? { id: inc.id, status: inc.status, openedAt: inc.opened_at.toISOString(), resolvedAt: inc.resolved_at?.toISOString() ?? null, summary: inc.summary }
       : null,
-    feed: feed.map((f) => ({
-      id: f.id, event: f.event, status: f.status, createdAt: f.created_at.toISOString(),
-      deliveredAt: f.delivered_at?.toISOString() ?? null, summary: f.summary ?? "",
-    })),
+    feed: feed.map((f) => {
+      const { status, skipReason, deliveredAt } = publicStatus(f);
+      return { id: f.id, event: f.event, status, skipReason, createdAt: f.created_at.toISOString(), deliveredAt, summary: f.summary ?? "" };
+    }),
     deploy: truth?.service && truth.version ? { service: truth.service, version: truth.version, deployedAt: since.toISOString() } : null,
     detection: {
       normalChecks: normal,

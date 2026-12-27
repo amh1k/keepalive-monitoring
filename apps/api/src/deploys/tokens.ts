@@ -1,28 +1,33 @@
-// API tokens (D93): "ka_" and 32 random bytes. Only the SHA-256 is stored, and the one thing a token opens is the
-// deploy webhook.
+// API tokens (D93): "ka_" and 32 random bytes. Only the SHA-256 is stored. A token has one scope and opens one thing:
+// the deploy webhook, or the MCP endpoint, which only reads.
 import type { Request, RequestHandler } from "express";
 import type { Deps } from "../app.js";
 import { HttpError } from "../lib/errors.js";
 import { randomToken, sha256 } from "../lib/tokens.js";
 
 export const TOKEN_LIMIT = 5;
-const SCOPE = "deploys:write";
+export const SCOPES = ["deploys:write", "read"] as const;
+export type Scope = (typeof SCOPES)[number];
 /** What the list shows of a token: "ka_" and four characters. */
 const PREFIX_LENGTH = 7;
 
 const TOKEN = /^ka_[A-Za-z0-9_-]{43}$/;
 
-/** The token of `Authorization: Bearer <token>`, or null when it can't be one of ours. */
-function bearerToken(req: Pick<Request, "get">): string | null {
-  const token = /^bearer +(\S+)$/i.exec(req.get("authorization") ?? "")?.[1];
-  return token !== undefined && TOKEN.test(token) ? token : null;
-}
+/** The token of `Authorization: Bearer <token>`, of whatever kind. */
+export const bearerToken = (req: Pick<Request, "get">): string | undefined =>
+  /^bearer +(\S+)$/i.exec(req.get("authorization") ?? "")?.[1];
 
 /** What the limit per token counts by: the token's hash, so no Redis key holds a token. */
-export const deployLimitKey = (req: Pick<Request, "get">): string => sha256(bearerToken(req) ?? "").toString("hex");
+export const tokenLimitKey = (req: Pick<Request, "get">): string => sha256(bearerToken(req) ?? "").toString("hex");
 
-/** The token's row, unless it is revoked or lacks the scope. Notes the use at most once a minute. */
-async function findToken(deps: Deps, token: string, scope: string): Promise<{ id: string; tokenId: string } | undefined> {
+export type TokenUser = { id: string; tokenId: string };
+
+/**
+ * The owner of an API token, unless it is revoked or lacks the scope. Notes the use at most once a minute.
+ * What can't be an API token costs no query.
+ */
+export async function findApiToken(deps: Deps, token: string, scope: Scope): Promise<TokenUser | undefined> {
+  if (!TOKEN.test(token)) return undefined;
   const [row] = await deps.prisma.$queryRaw<{ id: string; user_id: string }[]>`
     WITH t AS (
       SELECT id, user_id FROM api_tokens
@@ -35,14 +40,18 @@ async function findToken(deps: Deps, token: string, scope: string): Promise<{ id
   return row && { id: row.user_id, tokenId: row.id };
 }
 
+export const tokenInvalid = () => new HttpError(401, "TOKEN_INVALID", "The API token is missing, wrong or revoked");
+
 /**
- * Sets req.tokenUser from the Authorization header, and reads no cookie. Malformed, unknown and revoked tokens
- * all count on `limitUnknown` and get the same answer; a malformed one costs no query.
+ * Sets req.tokenUser from the Authorization header, and reads no cookie. `find` says whose the token is. Malformed,
+ * unknown and revoked tokens all count on `limitUnknown` and get the same answer, with `challenge`.
  */
-export function requireToken(deps: Deps, scope: typeof SCOPE, limitUnknown: RequestHandler): RequestHandler {
+export function requireToken(
+  find: (token: string) => Promise<TokenUser | undefined>, limitUnknown: RequestHandler, challenge = "Bearer",
+): RequestHandler {
   return async (req, res, next) => {
     const token = bearerToken(req);
-    const user = token === null ? undefined : await findToken(deps, token, scope);
+    const user = token === undefined ? undefined : await find(token);
     if (user) {
       req.tokenUser = user;
       next();
@@ -53,18 +62,20 @@ export function requireToken(deps: Deps, scope: typeof SCOPE, limitUnknown: Requ
         next(err);
         return;
       }
-      res.setHeader("WWW-Authenticate", "Bearer");
-      next(new HttpError(401, "TOKEN_INVALID", "The API token is missing, wrong or revoked"));
+      res.setHeader("WWW-Authenticate", challenge);
+      next(tokenInvalid());
     });
   };
 }
 
-export type TokenView = { id: string; name: string; tokenPrefix: string; createdAt: Date; lastUsedAt: Date | null };
+export type TokenView = { id: string; name: string; tokenPrefix: string; scopes: string[]; createdAt: Date; lastUsedAt: Date | null };
 
-const COLUMNS = { id: true, name: true, token_prefix: true, created_at: true, last_used_at: true } as const;
+const COLUMNS = { id: true, name: true, token_prefix: true, scopes: true, created_at: true, last_used_at: true } as const;
 
-const view = (r: { id: string; name: string; token_prefix: string; created_at: Date; last_used_at: Date | null }): TokenView => ({
-  id: r.id, name: r.name, tokenPrefix: r.token_prefix, createdAt: r.created_at, lastUsedAt: r.last_used_at,
+const view = (
+  r: { id: string; name: string; token_prefix: string; scopes: string[]; created_at: Date; last_used_at: Date | null },
+): TokenView => ({
+  id: r.id, name: r.name, tokenPrefix: r.token_prefix, scopes: r.scopes, createdAt: r.created_at, lastUsedAt: r.last_used_at,
 });
 
 /** The user's tokens that still work. */
@@ -76,7 +87,12 @@ export async function listTokens(deps: Deps, userId: string): Promise<TokenView[
 }
 
 /** The secret is in this answer only. The row decides who is a guest, not the access token. */
-export async function createToken(deps: Deps, userId: string, name: string): Promise<{ token: TokenView; secret: string }> {
+export async function createToken(
+  deps: Deps, userId: string, name: string, scope: Scope,
+): Promise<{ token: TokenView; secret: string }> {
+  if (scope === "read" && !deps.config.mcp) {
+    throw new HttpError(403, "SCOPE_NOT_AVAILABLE", "Tokens for AI assistants are not available");
+  }
   const secret = `ka_${randomToken()}`;
   const row = await deps.prisma.$transaction(async (tx) => {
     // Serialises creates per user, so parallel requests can't overshoot the limit.
@@ -89,7 +105,7 @@ export async function createToken(deps: Deps, userId: string, name: string): Pro
     }
     return tx.api_tokens.create({
       data: {
-        user_id: userId, name, token_prefix: secret.slice(0, PREFIX_LENGTH), token_hash: sha256(secret), scopes: [SCOPE],
+        user_id: userId, name, token_prefix: secret.slice(0, PREFIX_LENGTH), token_hash: sha256(secret), scopes: [scope],
       },
       select: COLUMNS,
     });

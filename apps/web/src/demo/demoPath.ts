@@ -1,5 +1,7 @@
+import { skipped } from "../api/skipped";
 import type { DemoFeedRow, DemoRound, DemoState } from "../api/types";
 import type { PathChannel, PathIncident, PathModel, PathRound } from "../components/AlertPath";
+import { sentence } from "../components/cron";
 import { joinCities } from "../components/regions";
 import { formatDuration, utcTime } from "../components/StatusCell";
 import { CITY } from "./scenarios";
@@ -39,6 +41,8 @@ function channel(row: DemoFeedRow | undefined, open: boolean): PathChannel {
   if (!open) return { ...base, status: "idle", label: "not needed" };
   if (!row) return { ...base, status: "waiting", label: "queued" };
   const c = { ...base, message: row.id, recovered: row.event === "RECOVERED" };
+  const skip = skipped(row);
+  if (skip) return { ...c, status: "idle", label: "not sent", note: skip.why ? `${sentence(skip.why)}.` : undefined };
   switch (row.status) {
     case "DELIVERED":
       return { ...c, status: "delivered", label: row.deliveredAt ? `delivered in ${formatDuration(ms(row.deliveredAt) - ms(row.createdAt))}` : "delivered" };

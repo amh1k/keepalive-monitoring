@@ -5,6 +5,7 @@ import { api, ApiError, refreshSession } from "../api/client";
 import { keys } from "../api/queries";
 import type { User } from "../api/types";
 import { LoadError, Loading } from "../components/LoadState";
+import { CONNECT_PATH, keepRequest, keptRequest } from "./connectRequest";
 
 const isUnauthenticated = (e: unknown) => e instanceof ApiError && e.status === 401;
 
@@ -60,7 +61,11 @@ export function RequireUser({ children }: { children: ReactNode }): ReactNode {
   const location = useLocation();
   if (me.isPending) return <Loading />;
   if (me.isError) return <LoadError what="Your account" onRetry={() => void me.refetch()} />;
+  // An app's request must get through sign-in and the choice about guest monitors.
+  const connect = location.pathname === CONNECT_PATH && (!me.data || me.data.isGuest || me.data.pendingMerge != null)
+    && (location.search ? keepRequest(location.search) : keptRequest() !== "");
   if (!me.data) {
+    if (connect) return <Navigate to={`/login?next=${CONNECT_PATH}`} replace />;
     const next = encodeURIComponent(location.pathname + location.search);
     return <Navigate to={`/login?next=${next}`} replace />;
   }

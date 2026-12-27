@@ -1,3 +1,4 @@
+import { skipped } from "../api/skipped";
 import type { IncidentAlert, IncidentDetail, RoundRow } from "../api/types";
 import { CAUSE, cronCause, sentence } from "./cron";
 import type { PathChannel, PathIncident, PathModel, PathRound } from "./AlertPath";
@@ -6,13 +7,6 @@ import { formatDuration, utcTime } from "./StatusCell";
 export const CHANNEL_TYPE: Record<string, string> = { DISCORD: "Discord", SLACK: "Slack", EMAIL: "Email", WEBHOOK: "Webhook" };
 
 const ORDINAL = ["", "First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth"];
-
-/** Why the notifier marked a message as done without sending it (apps/api/src/notifier/loop.ts). */
-const SKIPPED: Record<string, string> = {
-  "channel disabled": "The channel is switched off.",
-  "email not verified": "The address is not confirmed.",
-  "already recovered": "It had already recovered.",
-};
 
 const ms = (iso: string) => Date.parse(iso);
 
@@ -62,8 +56,8 @@ function goodRounds(rounds: RoundRow[], resolvedAt: string, cron: boolean): Path
 
 function channelOf(a: IncidentAlert): PathChannel {
   const base = { id: a.channelId, name: a.channelName, type: CHANNEL_TYPE[a.channelType] ?? a.channelType, message: a.id, recovered: a.event === "RECOVERED" };
-  const skipped = a.status === "DELIVERED" && a.lastError?.startsWith("skipped: ") ? a.lastError.slice(9) : null;
-  if (skipped) return { ...base, status: "idle", label: "not sent", note: SKIPPED[skipped] ?? skipped };
+  const skip = skipped(a);
+  if (skip) return { ...base, status: "idle", label: "not sent", note: skip.why ? `${sentence(skip.why)}.` : undefined };
   const error = a.lastError ?? undefined;
   switch (a.status) {
     case "DELIVERED": {

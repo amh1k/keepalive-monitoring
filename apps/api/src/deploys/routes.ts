@@ -4,9 +4,9 @@ import { requireUser } from "../auth/middleware.js";
 import { HttpError } from "../lib/errors.js";
 import { createTokenSchema, deploySchema, deploysQuery, idParam } from "./schemas.js";
 import { listDeploys, recordDeploy } from "./service.js";
-import { createToken, listTokens, requireToken, revokeToken } from "./tokens.js";
+import { createToken, findApiToken, listTokens, requireToken, revokeToken } from "./tokens.js";
 
-const noStore: RequestHandler = (_req, res, next) => {
+export const noStore: RequestHandler = (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   next();
 };
@@ -18,7 +18,7 @@ const noStore: RequestHandler = (_req, res, next) => {
 export function deployWebhook(deps: Deps, limit: { token: RequestHandler; unknown: RequestHandler }): RequestHandler[] {
   return [
     noStore,
-    requireToken(deps, "deploys:write", limit.unknown),
+    requireToken((token) => findApiToken(deps, token, "deploys:write"), limit.unknown),
     limit.token,
     express.json({ limit: "16kb" }),
     async (req, res) => {
@@ -48,8 +48,8 @@ export function tokensRouter(deps: Deps): Router {
     res.json({ tokens: await listTokens(deps, req.user!.id) });
   });
   r.post("/", async (req, res) => {
-    const { name } = createTokenSchema.parse(req.body ?? {});
-    res.status(201).json(await createToken(deps, req.user!.id, name));
+    const { name, scope } = createTokenSchema.parse(req.body ?? {});
+    res.status(201).json(await createToken(deps, req.user!.id, name, scope));
   });
   r.delete("/:id", async (req, res) => {
     const p = idParam.safeParse(req.params);

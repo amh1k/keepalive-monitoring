@@ -85,6 +85,20 @@ describe("config", () => {
     expect(d.fastLaneMonthlyCap).toBe(10);
   });
 
+  it("MCP is off unless KA_MCP is on", () => {
+    expect(loadConfig(valid).mcp).toBe(false);
+    for (const [value, mcp] of [["", false], ["true", false], ["on", true]] as const) {
+      expect(loadConfig({ ...valid, KA_MCP: value, KA_API_URL: "https://api.example.org" }).mcp, value).toBe(mcp);
+    }
+  });
+
+  it("MCP needs the API's address, written as a browser writes it", () => {
+    for (const url of ["", "api.example.org", "https://api.example.org/v2", "https://API.example.org", "https://api.example.org:443", "https://u@api.example.org"]) {
+      expect(() => loadConfig({ ...valid, KA_MCP: "on", KA_API_URL: url }), url).toThrow("KA_MCP=on needs KA_API_URL");
+    }
+    expect(loadConfig({ ...valid, KA_MCP: "on", KA_API_URL: "http://localhost:3000/" }).apiUrl).toBe("http://localhost:3000");
+  });
+
   it("config reads the M5 variables", () => {
     expect(loadConfig(valid)).toMatchObject({ statusUrl: null, portChecks: false });
     expect(loadConfig({ ...valid, KA_STATUS_URL: "", KA_PORT_CHECKS: "" })).toMatchObject({ statusUrl: null, portChecks: false });

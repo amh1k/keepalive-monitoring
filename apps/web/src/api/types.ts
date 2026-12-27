@@ -233,7 +233,8 @@ export type Incident = {
 
 export type TimelineEvent = { id: string; at: string; kind: string; actor: "system" | "user" | "link"; data: Record<string, unknown> };
 
-export type AlertStatus = "PENDING" | "SENDING" | "DELIVERED" | "FAILED";
+/** SKIPPED: ended without being sent. An older API says DELIVERED for it (see skipped.ts). */
+export type AlertStatus = "PENDING" | "SENDING" | "DELIVERED" | "FAILED" | "SKIPPED";
 
 export type IncidentAlert = {
   id: string;
@@ -242,6 +243,8 @@ export type IncidentAlert = {
   channelType: string;
   event: "DOWN" | "RECOVERED";
   status: AlertStatus;
+  /** Why it was not sent, with SKIPPED. An older API leaves it out. */
+  skipReason?: string | null;
   attempts: number;
   lastError: string | null;
   deliveredAt: string | null;
@@ -282,6 +285,8 @@ export type Alert = {
   channelId: string;
   event: "DOWN" | "RECOVERED" | "TEST" | "CERT_EXPIRY" | "REGRESSION";
   status: AlertStatus;
+  /** Why it was not sent, with SKIPPED. An older API leaves it out. */
+  skipReason?: string | null;
   attempts: number;
   lastError: string | null;
   createdAt: string;
@@ -312,6 +317,8 @@ export type DemoFeedRow = {
   id: string;
   event: "DOWN" | "RECOVERED";
   status: string;
+  /** Why it was not sent, with SKIPPED. An older API leaves it out. */
+  skipReason?: string | null;
   createdAt: string;
   deliveredAt: string | null;
   summary: string;
@@ -385,5 +392,20 @@ export type Regression = {
   deploy: { service: string; version: string; deployedAt: string } | null;
 };
 
+/** What a token is for: one thing each. */
+export type TokenScope = "deploys:write" | "read";
+
+/** An app that asks to read the account (POST /api/v2/connect). `host` is where it is; the name is its own claim. */
+export type ConnectQuestion = {
+  id: string;
+  app: { name: string; host: string };
+  returnTo: { host: string; thisComputer: boolean };
+  scopes: string[];
+};
+export type ConnectAnswer = { question: ConnectQuestion } | { refusal: { message: string; returnTo: { host: string; url: string } } };
+
+/** An app that was allowed. */
+export type Connection = { id: string; name: string; host: string; createdAt: string; lastUsedAt: string | null };
+
 /** A token as the list shows it. The token itself is only in the answer that creates it. */
-export type ApiToken = { id: string; name: string; tokenPrefix: string; createdAt: string; lastUsedAt: string | null };
+export type ApiToken = { id: string; name: string; tokenPrefix: string; scopes: string[]; createdAt: string; lastUsedAt: string | null };

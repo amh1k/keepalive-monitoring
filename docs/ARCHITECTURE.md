@@ -98,7 +98,7 @@ Four layers:
 | Service | Language | Responsibility | Instances |
 |---|---|---|---|
 | `web` | TypeScript (React) | Dashboard, landing page, status pages | Static, on Cloudflare Pages |
-| `api` | TypeScript (Express) | Accounts and auth, monitor CRUD, SSE live updates, heartbeat ingest, chaos-target control | 1 container |
+| `api` | TypeScript (Express) | Accounts and auth, monitor CRUD, SSE live updates, heartbeat ingest, chaos-target control, the read-only MCP server for AI assistants and the sign-in for it (`KA_MCP=on`) | 1 container |
 | `scheduler` | Go | Decides when checks are due (in-memory map + min-heap), batches them per region, calls the probes, appends results to the results stream | 2 containers: leader + standby |
 | `evaluator` | Go | Reads results, stores them, assembles rounds, quorum verdicts, incidents, anomaly and regression detection, correlation, writes alerts to the outbox | 2 containers: leader + standby |
 | `probe` | Go | Runs HTTP/TCP/TLS checks with per-phase timings and SSRF protection | AWS Lambda in 3 regions |
@@ -157,7 +157,7 @@ Four layers:
 | `ka:events:monitor` | Pub/sub | api → scheduler, evaluator |
 | `ka:events:outbox` | Pub/sub | evaluator → notifier |
 | `ka:events:heartbeat` | Pub/sub | api → scheduler |
-| `ka:rl:*`, `ka:sess:*`, `ka:chaos:*` | Keys with TTL | api, chaos-target |
+| `ka:rl:*`, `ka:sess:*`, `ka:connect:*`, `ka:chaos:*` | Keys with TTL | api, chaos-target |
 
 ---
 
@@ -235,13 +235,13 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 - **Cross-origin, everywhere (D24):** the web always calls the API cross-origin through `VITE_API_URL` (default `http://localhost:3000`), with `credentials: "include"`, in dev too. There is no Vite proxy. The dev server runs on `:5173`; browser tests serve the built app with `vite preview` on `:4173`, and the dev API's CORS allow list holds both origins. CORS and cookie bugs then show up on a laptop, not first in production.
 - **Network edge (M3 D38):** Cloudflare proxies `api.<domain>` to Caddy, which runs on the host network with a Cloudflare Origin CA certificate (SSL Full (strict)). ufw admits 80/443 only from Cloudflare's IP ranges, plus SSH by key; Oracle's image iptables rules are removed so ufw is the only firewall. Docker-published ports bypass ufw, so the API publishes only `127.0.0.1:3000`. Caddy takes the client IP from `CF-Connecting-IP` and forwards it as `X-Forwarded-For`; the API trusts one hop (`KA_TRUST_PROXY=1`).
 - **Demo target hostnames (M4 D57):** `target.<domain>` is Cloudflare-proxied to Caddy, which proxies it to the chaos target on `127.0.0.1:3100`. `expired.target.<domain>` is **DNS-only** to the VM, port `8443`, published by the chaos target on all interfaces with a self-signed certificate that expired in 2020. It is the one port besides Caddy that faces the internet, on purpose: Cloudflare would terminate TLS with a valid certificate. The provider's firewall has to admit TCP 8443 too. The notifier publishes nothing.
-- **Deploys (M3 D39):** after CI passes on a push to `v2`, the release is copied to `/opt/keepalive/releases/<sha>` and `infra/bootstrap/deploy.sh` runs over SSH: `up --wait db redis`, then `migrate` and `db-roles`, then `up -d --wait` for the rest. Rollback is `deploy.sh` with an older release. Probes are deployed per region with OpenTofu; the frontend is built by Cloudflare Pages.
+- **Deploys (M3 D39):** after CI passes on a push to `v2` that changes more than documentation (spec 12.5), the release is copied to `/opt/keepalive/releases/<sha>` and `infra/bootstrap/deploy.sh` runs over SSH: `up --wait db redis`, then `migrate` and `db-roles`, then `up -d --wait` for the rest. Rollback is `deploy.sh` with an older release. Probes are deployed per region with OpenTofu; the frontend is built by Cloudflare Pages.
 - **Probe infrastructure (`infra/aws`):**
   - `modules/probe`: one region's probe. A `provided.al2023` arm64 Lambda `keepalive-probe` (128 MB, 40 s, reserved concurrency 5, or `-1` for unreserved when the account quota is too low), its log group `/aws/lambda/keepalive-probe` kept 3 days, and a function URL with auth `NONE` (batches are HMAC-signed and checked in code).
   - `probes`: the root CI applies. Three provider aliases (`eu-central-1`, `us-east-1`, `ap-southeast-1`) each get the module; state is in S3. It outputs `ka_probes`, the `KA_PROBES` value for the VM.
   - `bootstrap`: applied once by hand with local state: the state bucket, GitHub OIDC, the deploy and execution roles, and the $1 budget (section 9).
   - `build-probe.sh` builds `dist/probe.zip` (an arm64 `bootstrap`); `test.sh` runs `tofu fmt`, `validate` and the mock-provider `tofu test`s.
-  - **Function URL permissions:** a URL with auth `NONE` needs two `aws_lambda_permission`s: `lambda:InvokeFunctionUrl` with `function_url_auth_type = "NONE"`, and `lambda:InvokeFunction` with `invoked_via_function_url = true`. Since October 2025 a public URL without the second returns 403; only the console and SAM add it automatically.
+  - **Function URL permissions:** a URL with auth `NONE` needs two `aws_lambda_permission`s: `lambda:InvokeFunctionUrl` with `function_url_auth_type = "NONE"`, and `lambda:InvokeFunction` with `invoked_via_function_url = true`. They are created one after the other, because AWS can answer parallel ones with a conflict. Since October 2025 a public URL without the second returns 403; only the console and SAM add it automatically.
 - **Files:** `infra/compose/docker-compose.prod.yml`, `infra/compose/Caddyfile`, `infra/observability/otelcol.yaml` (OTLP metrics, host metrics and container logs to Grafana Cloud), `infra/bootstrap/{bootstrap,deploy}.sh`; secrets only in `/opt/keepalive/.env` (template `infra/compose/prod.env.example`).
 - **Migrations:** run as a one-off container before the new API version starts.
 - **Memory on the server:** 2 GB in total, with reduced settings for Postgres and Redis (`infra/compose/prod.env.example`). How much the services use at which size is in the [report](reports/2026-12-chaos-and-load.md).
@@ -254,6 +254,9 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 |---|---|
 | Internet → core VM | Cloudflare in front; VM firewall allows only 80/443 and SSH by key; TLS everywhere on the public path |
 | Browser → web app and API | A strict Content-Security-Policy on both, and HSTS per host (product spec, section 12) |
+| AI assistant → `/mcp` | An access token from a sign-in in the browser, or an API token with the scope `read`, sent as a bearer token; no cookies; requests with a foreign `Origin` refused; limits per user and per address. It reaches only read functions, and answers leave out secrets (product spec, section 4.13) |
+| App that connects → `/app/connect`, `/oauth/token` | OAuth 2.1: PKCE, return addresses from the app's own document, a member's press on Allow, codes that work once, refresh tokens that are replaced at every use. Tokens are stored as hashes and open only `/mcp` (product spec, section 4.13) |
+| API → an app's document | Loaded only for a signed-in member, under a limit; private addresses blocked at connection time; https, no redirects, 10 KB, 5 seconds |
 | Services ↔ Postgres / Redis | Private Docker network on one host; no published ports; passwords set. TLS would be enabled if they ever move to other machines |
 | Scheduler → probes | HMAC-signed batches with timestamps (30 s replay window); Lambda concurrency capped so a leaked URL can't run up a bill |
 | Probes → monitored sites | SSRF protection enforced at connection time (private, loopback, link-local, metadata and reserved ranges blocked after DNS resolution); redirects not followed by default; per-host rate caps |

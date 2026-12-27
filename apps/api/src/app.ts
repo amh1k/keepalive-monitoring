@@ -14,8 +14,11 @@ import { authRouter } from "./auth/routes.js";
 import { verifyAccessToken } from "./auth/service.js";
 import { channelsRouter } from "./channels/routes.js";
 import type { Config } from "./config.js";
+import type { FetchDocument } from "./connect/clients.js";
+import { RESOURCE_METADATA_PATH, resourceMetadata, serverMetadata } from "./connect/metadata.js";
+import { connectionsRouter, connectRouter, tokenRouter } from "./connect/routes.js";
 import { deploysRouter, deployWebhook, tokensRouter } from "./deploys/routes.js";
-import { deployLimitKey } from "./deploys/tokens.js";
+import { tokenLimitKey } from "./deploys/tokens.js";
 import type { PrismaClient } from "./lib/db.js";
 import { errorHandler, HttpError, notFoundHandler } from "./lib/errors.js";
 import type { Logger } from "./lib/log.js";
@@ -26,6 +29,7 @@ import { demoRouter } from "./demo/routes.js";
 import { incidentsRouter } from "./incidents/routes.js";
 import { LiveHub } from "./live/hub.js";
 import { liveRouter } from "./live/routes.js";
+import { mcpEndpoint } from "./mcp/routes.js";
 import { monitorsRouter } from "./monitors/routes.js";
 import { pingLimitKey, pingRouter } from "./ping/routes.js";
 import { regionsRouter } from "./regions/routes.js";
@@ -36,6 +40,8 @@ export type Deps = {
   config: Config; prisma: PrismaClient; redis: Redis; subscriber: Redis; log: Logger;
   /** Tests only: a fake GitHub and Google (D72). Production always uses OAUTH_ENDPOINTS. */
   oauthEndpoints?: OAuthEndpoints;
+  /** Tests only: the documents of apps that connect. Production always loads them from their addresses. */
+  fetchDocument?: FetchDocument;
 };
 
 const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -160,9 +166,22 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
 
   // CI sends no Origin: before the check, and with its own body parser. Other methods go on to the web app's routes.
   app.post("/api/v2/deploys", deployWebhook(deps, {
-    token: limiter(deps, "deploy", 60 * MIN, 60, deployLimitKey),
+    token: limiter(deps, "deploy", 60 * MIN, 60, tokenLimitKey),
     unknown: limiter(deps, "deploy-unknown", 15 * MIN, 60),
   }));
+
+  // AI assistants, with a token of their own: no Origin, no cookies, and no CORS. The same goes for how they get one.
+  if (config.mcp) {
+    app.get(RESOURCE_METADATA_PATH, resourceMetadata(config));
+    app.get("/.well-known/oauth-protected-resource", resourceMetadata(config));
+    app.get("/.well-known/oauth-authorization-server", serverMetadata(config));
+    app.use("/oauth", tokenRouter(deps, limiter(deps, "oauth-failed", 15 * MIN, 300)));
+    app.all("/mcp", mcpEndpoint(deps, {
+      // By user: more tokens don't give more requests.
+      user: limiter(deps, "mcp", 15 * MIN, 300, (req) => req.tokenUser!.id),
+      unknown: limiter(deps, "mcp-unknown", 15 * MIN, 60),
+    }));
+  }
 
   app.use("/api", cors({ origin: config.webOrigins, credentials: true }));
   app.use("/api", (req, _res, next) => {
@@ -197,6 +216,10 @@ export function createApp(deps: Deps, opts: { heartbeatMs?: number } = {}): expr
   app.use("/api/v2/status-pages", statusRouter(deps));
   app.use("/api/v2/deploys", deploysRouter(deps));
   app.use("/api/v2/tokens", tokensRouter(deps));
+  if (config.mcp) {
+    app.use("/api/v2/connect", connectRouter(deps, limiter(deps, "connect", 15 * MIN, 30, (req) => req.user!.id)));
+    app.use("/api/v2/connections", connectionsRouter(deps));
+  }
   app.use("/api/v2/demo", demoRouter(deps));
   app.use("/api/v2/ack", ackRouter(deps, limiter(deps, "ack", 15 * MIN, 20)));
 

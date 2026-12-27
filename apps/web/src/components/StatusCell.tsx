@@ -32,6 +32,7 @@ const LOOK: Record<string, { tone: Tone; cell: string; word: string }> = {
   RESOLVED: { tone: "res", cell: ex.ok!, word: "Resolved" },
   DELIVERED: { tone: "res", cell: ex.ok!, word: "Delivered" },
   FAILED: { tone: "open", cell: ex.fail!, word: "Failed" },
+  SKIPPED: { tone: "mute", cell: ex.none!, word: "Not sent" },
   PENDING: { tone: "mute", cell: ex.wait!, word: "Pending" },
   SENDING: { tone: "mute", cell: ex.wait!, word: "Sending" },
   UNVERIFIED: { tone: "ackd", cell: ex.none!, word: "Check your inbox" },

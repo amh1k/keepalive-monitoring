@@ -1,3 +1,5 @@
+import type { PublicStatus } from "../alerts/status.js";
+
 export type IncidentView = {
   id: string; monitorId: string; monitorName: string; status: "OPEN" | "ACKNOWLEDGED" | "RESOLVED";
   firstFailureAt: string; openedAt: string; acknowledgedAt: string | null; resolvedAt: string | null;
@@ -5,9 +7,8 @@ export type IncidentView = {
   timeToDetectMs: number; durationMs: number | null; // opened − first failure; resolved − opened
 };
 export type TimelineEvent = { id: string; at: string; kind: string; actor: "system" | "user" | "link"; data: Record<string, unknown> };
-export type IncidentAlert = {
-  id: string; channelId: string; channelName: string; channelType: string;
-  event: "DOWN" | "RECOVERED"; status: string; attempts: number; lastError: string | null; deliveredAt: string | null;
+export type IncidentAlert = PublicStatus & {
+  id: string; channelId: string; channelName: string; channelType: string; event: "DOWN" | "RECOVERED"; attempts: number;
 };
 /** The deploy named in the summary; null when there was none or it has been deleted since. */
 export type SuspectedDeploy = { id: string; service: string; version: string; deployedAt: string };

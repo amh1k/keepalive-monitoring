@@ -85,7 +85,7 @@ http://:3000 {
       // Its first certificate takes a moment.
       await expect.poll(() => get("status.example.org", "/shop").catch(() => ""), { timeout: 60_000, interval: 500 })
         .toBe("GET status.example.org /s/shop 203.0.113.7");
-      for (const path of ["/", "/shop?x=1", "/api/v2/regions", "/healthz", "/hb/token", "/s/shop", "/_assets/page.css"]) {
+      for (const path of ["/", "/shop?x=1", "/api/v2/regions", "/healthz", "/hb/token", "/s/shop", "/_assets/page.css", "/mcp"]) {
         expect(await get("status.example.org", path)).toBe(`GET status.example.org /s${path} 203.0.113.7`);
       }
       // However dots and slashes are written, nothing gets out of /s.
@@ -93,6 +93,7 @@ http://:3000 {
         expect(await get("status.example.org", path)).toMatch(/^GET status\.example\.org \/s\/|^$/);
       }
       expect(await get("api.example.org", "/api/v2/regions")).toBe("GET api.example.org /api/v2/regions 203.0.113.7");
+      expect(await get("api.example.org", "/mcp")).toBe("GET api.example.org /mcp 203.0.113.7");
     } finally {
       await exec("docker", ["rm", "-f", name]).catch(() => {});
     }
@@ -228,10 +229,13 @@ http://:3000 {
         sent++;
         await status(host, `/hb/${token}`, headers, true);
       }
-      // An API that stops in the middle of its answer: Caddy warns, with the request again.
+      // An API that stops in the middle of its answer: Caddy warns, with the request again. It reads the request
+      // first and serves every connection: an answer sent before the request makes Caddy drop the connection.
       await exec("docker", [
-        "exec", "-d", name, "sh", "-c",
-        `printf 'HTTP/1.1 200 OK\\r\\nLocation: /hb/${token}\\r\\nContent-Length: 1000\\r\\n\\r\\nabc' | nc -l -p 3000 -w 2`,
+        "exec", "-d", name, "nc", "-lk", "-p", "3000", "-e", "sh", "-c",
+        // The blank line that ends the request is a lone \r here.
+        `while read -r line && [ \${#line} -gt 1 ]; do :; done
+        printf 'HTTP/1.1 200 OK\\r\\nLocation: /hb/${token}\\r\\nContent-Length: 1000\\r\\n\\r\\nabc'`,
       ]);
       const logs = async () => {
         const { stdout, stderr } = await exec("docker", ["logs", name], { maxBuffer: 16 * 1024 * 1024 });

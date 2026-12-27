@@ -23,7 +23,7 @@ export type Config = {
   webUrl: string;
   /** Guest demo sessions (D55). No targetUrl means no demo sessions. */
   demo: { targetUrl: string | null; expiredUrl: string | null; publicUrl: string; maxSessions: number; sessionsPerIp: number };
-  /** KA_API_URL: the API's public origin, for the sign-in apps' callback URLs. No trailing slash. */
+  /** KA_API_URL: the API's public origin, for the sign-in apps' callback URLs and the MCP server. No trailing slash. */
   apiUrl: string | null;
   /** Sign in with GitHub and Google (D69): a provider is on only when both of its values are set. */
   oauth: { github: OAuthClient | null; google: OAuthClient | null };
@@ -33,6 +33,8 @@ export type Config = {
   statusUrl: string | null;
   /** KA_PORT_CHECKS=on: TCP and TLS monitors may be created (D105). */
   portChecks: boolean;
+  /** KA_MCP=on: /mcp answers AI assistants, tokens that read may be created, and apps may ask to connect. */
+  mcp: boolean;
 };
 
 export type OAuthClient = { clientId: string; clientSecret: string };
@@ -140,6 +142,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const apiUrl = optionalUrl("KA_API_URL", null);
   const statusUrl = optionalUrl("KA_STATUS_URL", null);
   const portChecks = env.KA_PORT_CHECKS?.trim() === "on";
+  const mcp = env.KA_MCP?.trim() === "on";
   const client = (prefix: string): OAuthClient | null => {
     const clientId = env[`${prefix}_CLIENT_ID`]?.trim() ?? "";
     const clientSecret = env[`${prefix}_CLIENT_SECRET`]?.trim() ?? "";
@@ -153,11 +156,16 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const oauth = { github: client("KA_GITHUB"), google: client("KA_GOOGLE") };
   if ((oauth.github || oauth.google) && !apiUrl) problems.push("KA_API_URL is required when a sign-in provider is set");
 
+  // Apps compare it character by character with the address they asked, so it must be written as a browser writes it.
+  if (mcp && !(apiUrl && httpUrl(apiUrl) && new URL(apiUrl).origin === apiUrl)) {
+    problems.push("KA_MCP=on needs KA_API_URL, an origin such as https://api.example.org");
+  }
+
   if (problems.length) throw new Error(`Invalid configuration: ${problems.join("; ")}`);
   return {
     nodeEnv, port, databaseUrl, redisUrl, jwtSecret, encKeys, webOrigins,
     trustProxy, cookieSecure, ssrfAllow, maxMonitorsTotal,
     targetDenylist: parseDenylist(env.KA_TARGET_DENYLIST),
-    linkSecret, webUrl, demo, fastLaneMonthlyCap, apiUrl, oauth, statusUrl, portChecks,
+    linkSecret, webUrl, demo, fastLaneMonthlyCap, apiUrl, oauth, statusUrl, portChecks, mcp,
   };
 }

@@ -237,8 +237,13 @@ describe("incident path", () => {
     expect(at({ channelType: "EMAIL" })).toEqual(["delivered", "sent at 12:00:02", undefined]);
     expect(at({ status: "FAILED", attempts: 8, lastError: "HTTP 503", deliveredAt: null })).toEqual(["failed", "gave up after 8 tries", "HTTP 503"]);
     expect(at({ status: "FAILED", lastError: "HTTP 404", deliveredAt: null })).toEqual(["failed", "not delivered", "HTTP 404"]);
-    // The notifier marks a message it decided not to send as delivered, with the reason.
+    const skipped = { status: "SKIPPED" as const, deliveredAt: null };
+    expect(at({ ...skipped, skipReason: "channel disabled" })).toEqual(["idle", "not sent", "The channel is switched off."]);
+    expect(at({ ...skipped, skipReason: "demo feed off" })).toEqual(["idle", "not sent", "The demo's Discord channel is switched off."]);
+    expect(at(skipped)).toEqual(["idle", "not sent", undefined]);
+    // An older API calls it delivered and puts the reason in lastError.
     expect(at({ lastError: "skipped: channel disabled" })).toEqual(["idle", "not sent", "The channel is switched off."]);
+    expect(at({ lastError: "skipped: already delivered" })).toEqual(["delivered", "delivered at 12:00:02", undefined]);
   });
 });
 
@@ -273,6 +278,11 @@ describe("demo path", () => {
     expect(p.rounds.map((r) => r.time)).toEqual(["11:59:40", "11:59:50"]);
     expect(p.incident).toEqual({ status: "open", text: inc.summary });
     expect(p.channels[0]).toMatchObject({ name: "Demo feed", status: "delivered", label: "delivered in 1.2 s" });
+  });
+
+  it("a message that was not sent says so, with the reason", () => {
+    const p = demoPath({ ...open, feed: [{ ...down, status: "SKIPPED", skipReason: "demo feed off", deliveredAt: null }] });
+    expect(p.channels[0]).toMatchObject({ status: "idle", label: "not sent", note: "The demo's Discord channel is switched off." });
   });
 
   it("a message from an earlier incident is not this one's", () => {

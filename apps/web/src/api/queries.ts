@@ -12,10 +12,12 @@ import { api, ApiError } from "./client";
 import { holdPingUrl } from "./pingUrl";
 import type {
   ApiToken,
+  TokenScope,
   Provider,
   SignInMethods,
   Alert,
   Channel,
+  Connection,
   CreateChannelInput,
   Delivery,
   Incident,
@@ -55,6 +57,7 @@ export const keys = {
   deploys: (id: string) => ["monitors", id, "deploys"] as const,
   regressions: (id: string) => ["monitors", id, "regressions"] as const,
   tokens: ["tokens"] as const,
+  connections: ["connections"] as const,
   /** Every incident query starts with this, so one invalidation reaches lists, counts and pages. */
   incidentsAll: ["incidents"] as const,
   incidents: (f: IncidentFilter) => ["incidents", "list", f.status, f.monitorId ?? null] as const,
@@ -302,9 +305,9 @@ export function useSendTest(id: string): UseMutationResult<{ alertId: string }, 
   return useMutation({ mutationFn: () => api<{ alertId: string }>(`${ch(id)}/test`, { method: "POST" }) });
 }
 
-const settled = (a: Alert | undefined) => a?.status === "DELIVERED" || a?.status === "FAILED";
+const settled = (a: Alert | undefined) => a != null && a.status !== "PENDING" && a.status !== "SENDING";
 
-/** One alert, polled every second until it is DELIVERED or FAILED. */
+/** One alert, polled every second until it is DELIVERED, FAILED or SKIPPED. */
 export function useAlert(id: string | null): UseQueryResult<Alert> {
   return useQuery({
     queryKey: keys.alert(id ?? ""),
@@ -549,12 +552,15 @@ export function useTokens(): UseQueryResult<ApiToken[]> {
 }
 
 /** Hands the secret to `show`. It is not in the result: results stay in the mutation cache. */
-export function useCreateToken(show: (token: ApiToken, secret: string) => void): UseMutationResult<ApiToken, ApiError, string> {
+export function useCreateToken(
+  show: (token: ApiToken, secret: string) => void,
+): UseMutationResult<ApiToken, ApiError, { name: string; scope: TokenScope }> {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (name) => {
+    mutationFn: async ({ name, scope }) => {
       const { token, secret } = await api<{ token: ApiToken; secret: string }>("/api/v2/tokens", {
-        method: "POST", json: { name }, timeoutMs: TIMEOUT_MS,
+        // Without a scope it is for deploys, also for an API that doesn't know scopes yet.
+        method: "POST", json: { name, ...(scope !== "deploys:write" && { scope }) }, timeoutMs: TIMEOUT_MS,
       });
       show(token, secret);
       return token;
@@ -578,6 +584,32 @@ export function useRevokeToken(): UseMutationResult<void, ApiError, string> {
       qc.setQueryData<ApiToken[]>(keys.tokens, (old) => old?.filter((t) => t.id !== id));
     },
     onSettled: () => void qc.invalidateQueries({ queryKey: keys.tokens }),
+    ...AT_ONCE,
+  });
+}
+
+/* ---------- Connected apps ---------- */
+
+export function useConnections(): UseQueryResult<Connection[]> {
+  return useQuery({
+    queryKey: keys.connections,
+    queryFn: async () => (await api<{ connections: Connection[] }>("/api/v2/connections")).connections,
+  });
+}
+
+export function useRemoveConnection(): UseMutationResult<void, ApiError, string> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id) => {
+      try {
+        await api<void>(`/api/v2/connections/${encodeURIComponent(id)}`, { method: "DELETE", timeoutMs: TIMEOUT_MS });
+      } catch (e) {
+        // Removed in another tab, or by the app itself.
+        if (!(e instanceof ApiError && e.status === 404)) throw e;
+      }
+      qc.setQueryData<Connection[]>(keys.connections, (old) => old?.filter((c) => c.id !== id));
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.connections }),
     ...AT_ONCE,
   });
 }

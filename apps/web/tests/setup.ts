@@ -19,5 +19,6 @@ afterEach(() => {
   server.resetHandlers();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  Reflect.deleteProperty(navigator, "clipboard"); // setClipboard
 });
 afterAll(() => server.close());

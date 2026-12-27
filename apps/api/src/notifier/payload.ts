@@ -36,7 +36,7 @@ export const alertPayloadSchema: z.ZodType<AlertPayload> = z.object({
 
 export type TestPayload = {
   v: 1; event: "TEST"; kind: "test" | "verify_email" | AccountMailKind; channelName: string; link?: string;
-  providers?: ("github" | "google")[]; apiTokens?: number;
+  providers?: ("github" | "google")[]; apiTokens?: number; readTokens?: number;
 };
 
 export const testPayloadSchema: z.ZodType<TestPayload> = z.object({
@@ -47,6 +47,7 @@ export const testPayloadSchema: z.ZodType<TestPayload> = z.object({
   link: z.string().url().optional(),
   providers: z.array(z.enum(["github", "google"])).min(1).optional(),
   apiTokens: z.number().int().positive().optional(),
+  readTokens: z.number().int().positive().optional(),
 });
 
 type NoticeBase = {
