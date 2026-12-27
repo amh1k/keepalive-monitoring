@@ -244,7 +244,7 @@ describe("email", () => {
   });
 
   describe("changes by connected apps", () => {
-    const change = (over: object = {}) => ({ at: "2026-12-26T14:05:00.000Z", app: "claude.ai", monitor: "Shop <API>", what: ["paused", "intervalS"], ...over });
+    const change = (over: object = {}) => ({ at: "2026-12-26T14:05:00.000Z", app: "claude.ai", monitorId: "m1", monitor: "Shop <API>", what: ["paused", "intervalS"], ...over });
     const payload = (over: object = {}) => ({
       v: 1, event: "TEST", kind: "app_changes", channelName: "account", link: "https://kalive.test/app/settings#app-changes", changes: [change()], ...over,
     });

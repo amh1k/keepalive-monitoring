@@ -19,19 +19,20 @@ export type AccountMailPayload = {
   apiTokens?: number;
   /** password_changed only: how many of them can read the account's monitors. Never 0. */
   readTokens?: number;
-  /** app_changes only: the first ones, at most MAILED_CHANGES. */
+  /** app_changes only: one per app and monitor, at most MAILED_CHANGES. */
   changes?: MailedChange[];
-  /** app_changes only: how many more there were. Never 0. */
+  /** app_changes only: how many changes there was no place for. Never 0. */
   more?: number;
 };
 
-/** A mail names this many changes. */
+/** A mail has this many lines. */
 export const MAILED_CHANGES = 20;
 /**
- * A change by a connected app that can hide an outage. Nothing in it was written by the app: `app` is the host of its
- * document, null when it only registered, and `monitor` is null when an app wrote the name.
+ * What a connected app changed about one monitor that can hide an outage, and when it did so last. Nothing in it was
+ * written by the app: `app` is the host of its document, null when it only registered, and `monitor` is null when an app
+ * wrote the name.
  */
-export type MailedChange = { at: string; app: string | null; monitor: string | null; what: Reason[] };
+export type MailedChange = { at: string; app: string | null; monitorId: string; monitor: string | null; what: Reason[] };
 
 /** What still opens an account after a password reset. */
 export type RemainingAccess = { linked: ("github" | "google")[]; apiTokens: number; readTokens?: number };

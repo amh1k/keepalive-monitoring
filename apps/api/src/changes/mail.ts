@@ -4,12 +4,25 @@ import { randomUUID } from "node:crypto";
 import type { Deps } from "../app.js";
 import { accountMailPayload, type AccountMailPayload, MAILED_CHANGES, type MailedChange } from "../lib/accountmail.js";
 import { currentTraceparent } from "../lib/trace.js";
+import { REASONS } from "./outages.js";
 import type { Tx } from "./work.js";
 
 const FIRST_AFTER_S = 60;
 
 /** Where the user sees and undoes the changes. */
 export const changesUrl = (webUrl: string): string => `${webUrl}/app/settings#app-changes`;
+
+/**
+ * One line per app and monitor. Otherwise twenty changes that don't matter would use up the lines, and the one that
+ * does would only be counted.
+ */
+function withChange(lines: MailedChange[], c: MailedChange): MailedChange[] {
+  const at = lines.findIndex((l) => l.app === c.app && l.monitorId === c.monitorId);
+  if (at < 0) return [...lines, c];
+  const old = lines[at]!;
+  const what = REASONS.filter((r) => old.what.includes(r) || c.what.includes(r));
+  return lines.with(at, { ...c, monitor: old.monitor ?? c.monitor, what });
+}
 
 /** Adds a change to the user's waiting mail, or starts one. Call it last in the change's transaction, with the user's row locked. */
 export async function mailChange(deps: Deps, tx: Tx, userId: string, change: MailedChange): Promise<void> {
@@ -22,7 +35,7 @@ export async function mailChange(deps: Deps, tx: Tx, userId: string, change: Mai
     SELECT id::text AS id, payload FROM outbox
     WHERE user_id = ${userId}::uuid AND channel_id IS NULL AND payload->>'kind' = 'app_changes' AND status = 'PENDING' AND attempts = 0
     ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE`;
-  const all = [...(waiting?.payload.changes ?? []), change];
+  const all = withChange(waiting?.payload.changes ?? [], change);
   const payload = JSON.stringify(accountMailPayload(deps.config.encKeys, user.email, {
     kind: "app_changes", changes: all.slice(0, MAILED_CHANGES), more: (waiting?.payload.more ?? 0) + Math.max(0, all.length - MAILED_CHANGES),
     list: changesUrl(deps.config.webUrl),

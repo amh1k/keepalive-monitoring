@@ -50,7 +50,7 @@ export const testPayloadSchema: z.ZodType<TestPayload> = z.object({
   apiTokens: z.number().int().positive().optional(),
   readTokens: z.number().int().positive().optional(),
   changes: z.array(z.object({
-    at: iso, app: z.string().nullable(), monitor: z.string().nullable(), what: z.array(z.enum(REASONS)).min(1),
+    at: iso, app: z.string().nullable(), monitorId: z.string(), monitor: z.string().nullable(), what: z.array(z.enum(REASONS)).min(1),
   })).min(1).max(MAILED_CHANGES).optional(),
   more: z.number().int().positive().optional(),
 });

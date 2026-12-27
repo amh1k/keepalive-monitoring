@@ -560,7 +560,7 @@ describeDb("an app with write access", () => {
   describe("the mail", () => {
     const mails = async (s: Session) => (await db("SELECT payload, next_attempt_at > now() + interval '50 seconds' AS later FROM outbox WHERE user_id = $1 AND payload->>'kind' = 'app_changes' ORDER BY created_at", [s.id])).rows;
 
-    it("collects changes that can hide an outage, and says how many more there were", async () => {
+    it("collects changes that can hide an outage, and names each monitor however many there were", async () => {
       const s = await member();
       const w = await writer(s);
       const id = await addMonitor(s);
@@ -572,8 +572,7 @@ describeDb("an app with write access", () => {
       }
       const [mail, ...rest] = await mails(s);
       expect([rest, mail.later]).toEqual([[], true]);
-      expect(mail.payload).toMatchObject({ more: 5, changes: expect.arrayContaining([expect.objectContaining({ app: "claude.ai", monitor: "Shop", what: ["intervalS"] })]) });
-      expect(mail.payload.changes).toHaveLength(20);
+      expect(mail.payload.changes).toEqual([{ at: expect.any(String), app: "claude.ai", monitorId: id, monitor: "Shop", what: ["intervalS"] }]);
       expect(openAccountMail(t.deps.config.encKeys, mail.payload)!.to).toMatch(/^mcpwrite-/);
       expect((await list(s)).unseenRisky).toBe(25);
       // One that came after the page was loaded stays unseen, and another user's id marks nothing.
@@ -588,6 +587,18 @@ describeDb("an app with write access", () => {
       expect(await seen(s, (await list(other)).changes[0].id)).toBe(1);
       expect(await seen(s, changes[0].id)).toBe(0);
       expect((await list(s)).unseenRisky).toBe(0);
+    }, 60_000);
+
+    it("twenty changes that don't matter can't push the one that does out of the mail", async () => {
+      const s = await member();
+      const [noisy, quiet] = [await addMonitor(s), await addMonitor(s, { name: "Pay" })];
+      const [one, two] = [await writer(s), await writer(s)];
+      for (let i = 0; i < 20; i++) await ok(one, "update_monitor", { monitorId: noisy, timeoutMs: 5000 + i });
+      await ok(two, "pause_monitor", { monitorId: quiet });
+      await ok(two, "pause_monitor", { monitorId: noisy });
+      const [{ payload }] = await mails(s);
+      expect(payload.changes.map((c: { monitor: string; what: string[] }) => [c.monitor, c.what])).toEqual([["Shop", ["paused", "timeoutMs"]], ["Pay", ["paused"]]]);
+      expect(payload.more).toBeUndefined();
     }, 60_000);
 
     it("a change waits for a notifier that takes the mail, and starts another one", async () => {
@@ -611,11 +622,12 @@ describeDb("an app with write access", () => {
       await ok(w, "pause_monitor", { monitorId: id });
       const [{ payload }] = await mails(s);
       expect(JSON.stringify(payload)).not.toMatch(/click|8\.8\.8\.8|Claude Code/i);
-      expect(payload.changes.map((c: { monitor: string | null }) => c.monitor)).toEqual(["Shop", null]);
+      expect(payload.changes.map((c: { monitor: string | null }) => c.monitor)).toEqual(["Shop"]);
+      expect(payload.changes[0].what).toEqual(["paused", "target"]);
       await db("UPDATE outbox SET attempts = 1, status = 'PENDING' WHERE user_id = $1 AND payload->>'kind' = 'app_changes'", [s.id]);
       await ok(w, "resume_monitor", { monitorId: id });
       await ok(w, "pause_monitor", { monitorId: id });
-      expect((await mails(s)).map((m) => m.payload.changes.length)).toEqual([2, 1]);
+      expect((await mails(s)).map((m) => m.payload.changes.map((c: { monitor: string | null }) => c.monitor))).toEqual([["Shop"], [null]]);
     });
   });
 

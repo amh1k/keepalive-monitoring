@@ -122,7 +122,7 @@ export class AppChange implements CreateWork, UpdateWork, AckWork {
       // The name before the change: the user knows it, and a new one is the app's text.
       const named = before.monitor.set_by_app.name === undefined;
       await mailChange(this.deps, tx, this.userId, {
-        at: new Date().toISOString(), app: this.by.appHost, monitor: named ? oneLine(old.name, 100) : null, what: reasons,
+        at: new Date().toISOString(), app: this.by.appHost, monitorId: before.monitor.id, monitor: named ? oneLine(old.name, 100) : null, what: reasons,
       });
     }
     return marks;
