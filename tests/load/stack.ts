@@ -16,7 +16,6 @@ const ENV_FILE = join(GENERATED, "stack.env");
 const HOSTS_FILE = join(GENERATED, "hosts.json");
 const FILES = ["infra/compose/docker-compose.prod.yml", "tests/load/compose.override.yml", HOSTS_FILE];
 const PORTS = [3901, 5934, 6940, 4700, 4800];
-const SUBNETS = ["10.213.179.0/24", "10.213.180.0/24"];
 const FLEET_IP = "10.213.179.10";
 export const API = "http://127.0.0.1:3901";
 export const ORIGIN = "https://load.example.org"; // KA_WEB_ORIGIN

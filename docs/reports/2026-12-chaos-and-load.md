@@ -19,9 +19,10 @@ Everything here was measured on 26 and 27 December 2026 on one laptop, not on th
 
 - With 2 CPUs every limit held up to 4,000 monitors, the largest size tested. 1,000 monitors used 0.19 CPU and 674 MB.
 - With 0.4 CPU, the assumed minimum when the server has no CPU credits left, 300 monitors were fine as long as nobody used the dashboard, and 600 were slightly too slow.
-- With 0.4 CPU and 20 people on the dashboard, requests failed at every size. Signing in costs the most.
+- With 0.4 CPU and 20 people on the dashboard, requests failed at every size. Signing in costs the most. At 600 monitors both leaders stepped down and 150 of 3,401 rounds had too few results (Unknown).
+- With 300 monitors at 0.4 CPU and visitors, both runs with the changed standby broke the 5-second limit for deciding a round (8.5 and 8.9 seconds). Both runs of the old version kept it (3.2 and 4.5 seconds). [The cause is not proven](#with-04-cpu).
 - The disk is the next limit: about 1,500 monitors would fill 60 GB within a month or so (calculated).
-- The tests found two bugs. A waiting standby stopped Postgres from cleaning up, so tables grew by the hour. An evaluator that started while Redis was full never recovered. Both are fixed.
+- The tests found two bugs. A waiting standby stopped Postgres from cleaning up, so tables grew by the hour. An evaluator that started while Redis was full never recovered. Both are fixed in the code, not yet on the live server.
 - While Redis is full, the limit for wrong passwords is off. That is not fixed.
 
 ## Chaos tests
@@ -30,7 +31,7 @@ Everything here was measured on 26 and 27 December 2026 on one laptop, not on th
 
 - The services ran as containers from commit `bc2b97c` (v2 after pull request 22), with two schedulers, two evaluators, one notifier, one API, three probes, Postgres and Redis. The probes ran as local containers, not as Lambdas.
 - 20 monitors: half checked every 30 seconds, half every 60 seconds. They check a small local server that stands in for 20 sites.
-- In every run ten of the sites answer with an error for 180 seconds. 15 seconds into that outage the fault starts. This falls 10 seconds before the scheduler sends its next batch.
+- In every run ten of the sites answer with an error for 180 seconds. 15 seconds into that outage the fault starts, 10 seconds before the scheduler sends its next batch. The notifier is killed when an alert is on its way, so later.
 - Every case ran three times. The four restarts and kills ran three more times with the fault placed exactly when a batch is sent.
 - The clock starts at the fault. Tables show the middle run, and the worst run after a slash where it differs.
 - Harness: [`tests/chaos`](../../tests/chaos/run.ts). `npm run chaos:up`, then `npm run chaos:run -- all --repeat 3`.
@@ -149,12 +150,12 @@ No limit was broken, no round was missed and no request failed. 4,000 was the la
 
 ### With 0.4 CPU
 
-| Monitors | Run | Round decided within (99%) | Alert received within (95%) | Dashboard answer within (95%) | Failed requests | Signed in, of 20 |
+| Monitors | Run | Round decided within (99%) | Alert received within (95%) | Dashboard answer within (95%) | Failed requests | Signed in by the end, of 20 |
 |---|---|---|---|---|---|---|
-| 100 | old version, up for 2 hours | 2.3 s | 9.0 s | **6.5 s** | **20 of 1,322** | 19 |
-| 300 | old version, up for 2 hours | 3.2 s | 7.3 s | **3.4 s** | **1 of 1,335** | 18 |
+| 100 | old version, up for 2 hours | 2.3 s | 9.0 s | **6.5 s** | **20 of 1,322** | 20 |
+| 300 | old version, up for 2 hours | 3.2 s | 7.3 s | **3.4 s** | **1 of 1,335** | 20 |
 | 600 | old version, up for 2 hours | **82.8 s** | **72.1 s** | **15 s** (the visitor gives up) | **343 of 631** | 7 |
-| 300 | old version, fresh start | 4.5 s | 6.3 s | **7.8 s** | **30 of 1,327** | 12 |
+| 300 | old version, fresh start | 4.5 s | 6.3 s | **7.8 s** | **30 of 1,327** | 20 |
 | 300 | with the fix, fresh start, first run | **8.5 s** | 8.5 s | **15 s** | **282 of 595** | 5 |
 | 300 | with the fix, fresh start, second run | **8.9 s** | 12.5 s | **15 s** | **305 of 661** | 6 |
 
@@ -162,15 +163,15 @@ No limit was broken, no round was missed and no request failed. 4,000 was the la
 
 - Without visitors, 100 and 300 monitors kept every limit in every run. 600 broke the first one: 99% of rounds were decided within 5.4 seconds instead of 5.
 - **With 20 visitors the dashboard was too slow at every size**, already at 100 monitors. The number of monitors is not what decides this.
-- **Signing in is the weak point.** The API checks a password with bcrypt, which is slow on purpose: a quarter to half a second of a full laptop CPU for each attempt. 20 people signing in within 40 seconds, plus their pages, need more than 0.4 CPU has left. Sign-ins then take longer than 15 seconds, the visitors give up and try again, and the API still works on the old attempts. In the worst runs only 5 or 6 of 20 got in.
-- **The fix may make this overload worse. The cause is not proven.** From a fresh start, the old version ran once and recovered after two minutes. The version with the fix ran twice, and neither run recovered within six minutes. A waiting standby used about 0.006 CPU for its four questions a second, where it used none before. For both standbys that is 3% of 0.4 CPU. After these runs, [pull request 30](https://github.com/amh1k/keepalive-monitoring/pull/30) changed it to one question a second. That version is not measured yet. Without visitors every limit held in all of these runs.
-- At 600 with visitors both leaders failed their own health check, stepped down, and the standbys took over.
-- In all of these runs no round was missed and no alert was lost.
+- **Signing in is the weak point.** The API checks a password with bcrypt, which is slow on purpose: a quarter to half a second of a full laptop CPU for each attempt. 20 people signing in within 40 seconds, plus their pages, need more than 0.4 CPU has left. Sign-ins then take longer than 15 seconds, the visitors give up and try again, and the API still works on the old attempts. In the three worst runs only 5, 6 and 7 of 20 ever got in.
+- **The fix may make this overload worse. The cause is not proven.** With 300 monitors, the old version ran once after two hours and once from a fresh start. Both kept the limits for checks and alerts, and the fresh one recovered after two minutes. The version with the fix ran twice, each time from a fresh start. Both runs broke the 5-second limit, and neither recovered within six minutes. A waiting standby used about 0.006 CPU for its four questions a second, where it used none before. For both standbys that is 3% of 0.4 CPU. After these runs, [pull request 30](https://github.com/amh1k/keepalive-monitoring/pull/30) changed it to one question a second. That version is not measured yet. Without visitors every limit held in all of these runs.
+- **At 600 with visitors both leaders failed their own health check, stepped down, and the standbys took over.** 150 of the 3,401 rounds in that part ended as Unknown: one batch, due 11 seconds before the scheduler stepped down. 300 of its 450 results are missing, two of three per round on average. The scheduler most likely stepped down before it had sent the whole batch; that is inferred from the times, not proven. In the other runs no round was Unknown.
+- In all of these runs every round was closed and no alert was lost.
 - A series stops at the first size that breaks a limit for checks or alerts. So 1,000 monitors at 0.4 CPU was never run, and with the fix neither was 600.
 
 ### A bug that made the database slower by the hour
 
-Between the first and the last series something got slower that should not have. Closing the rounds of the same 100 monitors took 2 ms per call in the first run. An hour and three quarters later it took 287 ms.
+Something got slower with time that should not have. With 300 monitors, 0.4 CPU and no visitors, closing the rounds of a batch took 413 ms per call when the old version had been running for about two hours. The same version took 18 ms after a fresh start.
 
 The cause was the standby of the scheduler and of the evaluator. Both waited for the leader's lock inside a Postgres statement, `SELECT pg_advisory_lock(...)`. A running statement keeps its snapshot open. Postgres then can't remove any row that died after the wait began, in any table, for as long as the standby waits.
 
@@ -190,7 +191,7 @@ The fix is in [pull request 29](https://github.com/amh1k/keepalive-monitoring/pu
 | With the fix, freshly started, second run | 55 ms | 16 ms | 0.037 |
 
 - **The table doesn't compare before and after the fix.** The large difference is between the old version after hours and the old version after a fresh start. A fresh start makes the old version fast again, because the waiting statements end with it. It became slow only with time.
-- What is shown for the fix: the standbys keep no snapshot open, and vacuum works. After the two runs with the fix `monitor_state` had 816 and 493 dead rows. Finding the open rounds read 38 pages after the first. A run of several hours with the fix was not made.
+- What is shown for the fix: the standbys keep no snapshot open, and vacuum works. After the two runs with the fix `monitor_state` had 816 and 493 dead rows. Finding the open rounds read 38 pages after the first and 71 after the second, when the newest part of `rounds` held 4,119 dead rows. Vacuum makes the space usable again but doesn't give it back: the `monitor_state` file stayed at 317 MB. A run of several hours with the fix was not made.
 - A part of the 413 ms can have another cause. The series before it had written many more rounds on the same day.
 
 ### Why some dashboard pages were slow
@@ -202,7 +203,7 @@ Each query was then run alone, with everything else paused, for monitors with a 
 | Query | Pages read | From memory, 2 CPUs / 0.4 CPU | From disk, 2 CPUs / 0.4 CPU |
 |---|---|---|---|
 | Latency chart, 24 hours | about 1,600 (13 MB) | 8 / 8 ms | 565 / 732 ms |
-| Newest result per region | about 1,120 (9 MB) | 14 / 19 ms | 280 / 347 ms |
+| Newest result per region | about 1,120 (9 MB) | 14 / 19 ms | 280 / 346 ms |
 | The same result with `LIMIT 1` per region | 12 | 0.2 / 0.2 ms | 1.4 / 1.4 ms |
 
 What follows from this:
@@ -223,16 +224,18 @@ Suggestions, not done here:
 
 ### Disk
 
+Calculated from the number of checks and the measured size of a row, about 250 bytes with indexes in both tables. 1 MB is 1,000,000 bytes.
+
 | Monitors | Results a day | Rounds a day |
 |---|---|---|
-| 100 | 96 MB | 31 MB |
-| 300 | 291 MB | 95 MB |
-| 1,000 | 960 MB | 327 MB |
-| 4,000 | 3,873 MB | 1,389 MB |
+| 100 | 102 MB | 34 MB |
+| 300 | 305 MB | 102 MB |
+| 1,000 | 1,015 MB | 338 MB |
+| 4,000 | 4,061 MB | 1,354 MB |
 
 - After 3 days a day of data is compressed. For a day of the made-up history, results went from 320 to 19 MB and rounds from 104 to 6 MB, about 17 times smaller. Real data varies more and will compress less.
-- **`latency_1m` is the largest table in the long run.** It holds one row per monitor, region and minute, about 208 bytes each, for 30 days, and it is not compressed. The sizing in [DATABASE.md](../DATABASE.md) leaves it out. Compressed by monitor, 3.1 million rows of it went from 641 to 39 MB in a trial.
-- Calculated for 1,000 monitors after a month: about 5 GB of recent results and rounds, 2 GB compressed, and 23 to 30 GB of `latency_1m`. A disk of 60 GB, the size AWS lists for this server, would be full at roughly 1,500 monitors.
+- **`latency_1m` is the largest table in the long run.** It holds one row per monitor, region and minute, about 208 bytes each, for 30 days, and it is not compressed. The sizing in [DATABASE.md](../DATABASE.md) left it out. Compressed by monitor, 3.1 million rows of it went from 641 to 39 MB in a trial.
+- Calculated for 1,000 monitors after a month: about 5 GB of recent results and rounds, 2 GB compressed, and 23 GB of `latency_1m`. That table is deleted in pieces of 10 days, so it can reach 30 GB before the oldest piece goes. A disk of 60 GB, the size AWS lists for this server, would be full at roughly 1,500 monitors.
 
 ### When Redis is full
 
@@ -246,6 +249,7 @@ Both evaluators were stopped while the checks went on. Results then wait in Redi
   - **The limit for wrong passwords was off.** 25 of 25 guesses were answered. Normally the eleventh is refused.
 - **The evaluators did not recover.** They were started again and waited for 10 minutes. On start they create their reading group in Redis, a full Redis refuses that even if the group exists, and they tried again for ever. They were needed to make room. After Redis got more memory, they worked through the backlog.
 - This is fixed together with this report: the evaluator now continues when the group exists. A test covers it, and a real full Redis was checked by hand: it refuses to create the group but allows reading, confirming and trimming. The whole outage was not repeated with the fix.
+- One gap is left, found by reading the code and not tested: a result the evaluator can't read is moved to a second stream. A full Redis refuses that too, and the evaluator tries again until there is room.
 
 ### What the load runs don't include
 

@@ -327,7 +327,9 @@ export async function runOnce(scenario: Scenario, opts: RunOptions): Promise<{ f
     });
   }
   if (active.has("receiver")) await tryTo("reset the receiver", () => sink.clear());
-  await tryTo("pause the monitors", () => pauseMonitors());
+  // Without our containers, another database could be answering on our port.
+  if (Object.keys(ended).length) await tryTo("pause the monitors", () => pauseMonitors());
+  else problems.push("monitors not paused: the stack's containers were not found");
   await tryTo("stop sampling", async () => sampler?.stop());
   await tryTo("read the logs", async () => {
     if (!Object.keys(ended).length) await findContainers();

@@ -89,7 +89,7 @@ Four layers:
 | Infrastructure as code | **OpenTofu** | Probe Lambdas in each region |
 | Backups | **Cloudflare R2** | Nightly Postgres dumps |
 | Core host | **AWS Lightsail**, 2 GB of memory, Frankfurt | The core VM |
-| Testing | **Vitest**, `go test`, **Testcontainers**, **Playwright**, **k6** | Unit, integration, end-to-end, load |
+| Testing | **Vitest**, `go test`, **Testcontainers**, **Playwright**, own harnesses in `tests/chaos` and `tests/load` | Unit, integration, end-to-end, load |
 
 ---
 
@@ -118,7 +118,7 @@ Four layers:
 | Rounds | **Postgres / TimescaleDB** hypertable | 30 days |
 | Incidents, incident timelines | **Postgres** | One year after they are resolved |
 | Alerts waiting to be sent | **Postgres** `outbox` table | Until delivered (cleaned up after 7 days) |
-| Results on their way to the evaluator | **Redis Stream** `ka:results` | Until the evaluator has acknowledged them; only then trimmed. The scheduler, the stream's only producer, caps it at 800k entries (~400 MB) or 12 hours of backlog, whichever comes first; Redis runs with `noeviction`, so a backlog can never push out sessions or rate-limit counters |
+| Results on their way to the evaluator | **Redis Stream** `ka:results` | Until the evaluator has acknowledged them; only then trimmed. The scheduler, the stream's only producer, caps it at 800k entries or 12 hours of backlog. With 128 MB of Redis memory and 280 bytes per entry, memory runs out before 800k entries ([measured](reports/2026-12-chaos-and-load.md#when-redis-is-full)); Redis runs with `noeviction`, so a backlog can never push out sessions or rate-limit counters |
 | Next-run times | **scheduler memory** | Recalculated on restart |
 | Open rounds | **evaluator memory**, plus an open row in `rounds` written with the round's first vote | Rebuilt from Postgres on failover |
 | Latency models | **evaluator memory** (snapshotted to Postgres every minute) | Rebuilt on restart |
@@ -233,7 +233,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 - **Images:** multi-arch (amd64 + arm64) images built natively in GitHub Actions and pushed to GitHub Container Registry, tagged `sha-<12 hex>`; production pins the sha tag (M3 D39).
 - **Hostnames (D23):** the web app runs at `<domain>` and the API at `api.<domain>`. `v2.<domain>` redirects to `<domain>`. Subdomains stay one level deep, because Cloudflare's Universal SSL covers only one level (`api.v2.<domain>` would have no certificate). The API host is Cloudflare-proxied. The two hosts are same-site, so the `SameSite=Strict` session cookies flow with credentialed `fetch` and `EventSource`. `*.pages.dev` previews are cross-site, so their cookies never flow: they show the landing page only.
 - **Cross-origin, everywhere (D24):** the web always calls the API cross-origin through `VITE_API_URL` (default `http://localhost:3000`), with `credentials: "include"`, in dev too. There is no Vite proxy. The dev server runs on `:5173`; browser tests serve the built app with `vite preview` on `:4173`, and the dev API's CORS allow list holds both origins. CORS and cookie bugs then show up on a laptop, not first in production.
-- **Network edge (M3 D38):** Cloudflare proxies `api.<domain>` to Caddy, which runs on the host network with a Cloudflare Origin CA certificate (SSL Full (strict)). ufw admits 80/443 only from Cloudflare's IP ranges, plus SSH by key; Oracle's image iptables rules are removed so ufw is the only firewall. Docker-published ports bypass ufw, so the API publishes only `127.0.0.1:3000`. Caddy takes the client IP from `CF-Connecting-IP` and forwards it as `X-Forwarded-For`; the API trusts one hop (`KA_TRUST_PROXY=1`).
+- **Network edge (M3 D38):** Cloudflare proxies `api.<domain>` to Caddy, which runs on the host network with a Cloudflare Origin CA certificate (SSL Full (strict)). ufw admits 80/443 only from Cloudflare's IP ranges, plus SSH by key. Docker-published ports bypass ufw, so the API publishes only `127.0.0.1:3000`. Caddy takes the client IP from `CF-Connecting-IP` and forwards it as `X-Forwarded-For`; the API trusts one hop (`KA_TRUST_PROXY=1`).
 - **Demo target hostnames (M4 D57):** `target.<domain>` is Cloudflare-proxied to Caddy, which proxies it to the chaos target on `127.0.0.1:3100`. `expired.target.<domain>` is **DNS-only** to the VM, port `8443`, published by the chaos target on all interfaces with a self-signed certificate that expired in 2020. It is the one port besides Caddy that faces the internet, on purpose: Cloudflare would terminate TLS with a valid certificate. The provider's firewall has to admit TCP 8443 too. The notifier publishes nothing.
 - **Deploys (M3 D39):** after CI passes on a push to `v2` that changes more than documentation (spec 12.5), the release is copied to `/opt/keepalive/releases/<sha>` and `infra/bootstrap/deploy.sh` runs over SSH: `up --wait db redis`, then `migrate` and `db-roles`, then `up -d --wait` for the rest. Rollback is `deploy.sh` with an older release. Probes are deployed per region with OpenTofu; the frontend is built by Cloudflare Pages.
 - **Probe infrastructure (`infra/aws`):**
