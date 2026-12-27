@@ -116,7 +116,7 @@ describe("creating a cron job", () => {
     expect(within(box).getByTestId("ping-command")).toHaveTextContent(
       `0 3 * * * /opt/backup.sh && curl -fsS -m 10 --retry 5 -o /dev/null ${PING_URL}`,
     );
-    expect(box).toHaveFocus();
+    await waitFor(() => expect(box).toHaveFocus());
 
     // Nowhere but on the page.
     const kept = [
@@ -229,7 +229,7 @@ describe("editing a cron job", () => {
     expect(screen.queryByLabelText("URL")).toBeNull();
     await userEvent.selectOptions(screen.getByLabelText("How long to wait before alerting"), "1 hour");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", graceS: 3600 }));
+    await waitFor(() => expect(body()).toEqual({ graceS: 3600 }));
   });
 
   it("keeps a period that the list doesn't have", async () => {
@@ -237,8 +237,9 @@ describe("editing a cron job", () => {
     const body = await edit();
     expect(screen.getByLabelText("How often it runs")).toHaveDisplayValue("Every 90 minutes");
     expect(screen.getByLabelText("How long to wait before alerting")).toHaveDisplayValue("45 seconds");
+    await userEvent.type(screen.getByLabelText("Name"), " 2");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup" }));
+    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup 2" }));
   });
 
   it.each([
@@ -263,7 +264,7 @@ describe("editing a cron job", () => {
     await userEvent.clear(screen.getByLabelText("Cron expression"));
     await userEvent.type(screen.getByLabelText("Cron expression"), "0 4 * * *");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", cronExpr: "0 4 * * *", timezone: "US/Eastern" }));
+    await waitFor(() => expect(body()).toEqual({ cronExpr: "0 4 * * *", timezone: "US/Eastern" }));
   });
 
   it("a changed zone is sent with its expression", async () => {
@@ -271,7 +272,7 @@ describe("editing a cron job", () => {
     const body = await edit();
     await userEvent.selectOptions(screen.getByLabelText("Time zone"), "America/New_York");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", cronExpr: "0 3 * * *", timezone: "America/New_York" }));
+    await waitFor(() => expect(body()).toEqual({ cronExpr: "0 3 * * *", timezone: "America/New_York" }));
   });
 
   it("switches from a period to an expression", async () => {
@@ -281,7 +282,7 @@ describe("editing a cron job", () => {
     expect(screen.getByLabelText("Time zone")).toHaveValue("Europe/Berlin");
     await userEvent.type(screen.getByLabelText("Cron expression"), "0 3 * * *");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", cronExpr: "0 3 * * *", timezone: "Europe/Berlin" }));
+    await waitFor(() => expect(body()).toEqual({ cronExpr: "0 3 * * *", timezone: "Europe/Berlin" }));
   });
 
   it("switches from an expression to a period, whatever is left in the other field", async () => {
@@ -291,7 +292,7 @@ describe("editing a cron job", () => {
     await userEvent.selectOptions(screen.getByLabelText("Schedule"), "Every N minutes, hours or days");
     await userEvent.selectOptions(screen.getByLabelText("How often it runs"), "Every day");
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(body()).toEqual({ name: "Nightly backup", periodS: 86_400 }));
+    await waitFor(() => expect(body()).toEqual({ periodS: 86_400 }));
   });
 });
 

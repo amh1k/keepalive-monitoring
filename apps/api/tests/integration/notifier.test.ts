@@ -316,6 +316,26 @@ describeDb("notifier", () => {
     expect(log).toEqual(["start DOWN", "end DOWN", "start RECOVERED", "end RECOVERED"]);
   });
 
+  it("mails about apps' changes: one an hour, four in a day, and other users don't wait", async () => {
+    const [w, other] = [await makeWorld(), await makeWorld()];
+    const sent = async (u: string, ago: string) => ownerDb().query(
+      `INSERT INTO outbox (idempotency_key, user_id, event_type, payload, status, delivered_at)
+       VALUES (gen_random_uuid()::text, $1, 'TEST', '{"kind": "app_changes"}', 'DELIVERED', now() - $2::interval)`, [u, ago]);
+    const row = (userId: string, what: string[]) => ({ userId, payload: { changes: [{ what: ["name"] }, { what }] } }) as Parameters<OutboxStore["appChangesWaitMs"]>[0];
+    const minutes = async (u: string, ...what: string[]) => Math.round((await newStore().appChangesWaitMs(row(u, what))) / 60_000);
+    expect(await minutes(w.userId)).toBe(0);
+    await sent(w.userId, "20 minutes");
+    expect(await minutes(w.userId)).toBe(40);
+    expect(await minutes(other.userId)).toBe(0);
+    for (const ago of ["2 hours", "3 hours"]) await sent(w.userId, ago);
+    expect(await minutes(w.userId)).toBe(40);
+    await sent(w.userId, "5 hours");
+    expect(await minutes(w.userId)).toBe(19 * 60);
+    expect(await minutes(w.userId, "intervalS")).toBe(19 * 60);
+    // A pause or another address waits for the hour only.
+    for (const what of ["paused", "target"]) expect(await minutes(w.userId, "intervalS", what)).toBe(40);
+  });
+
   it("a nudge wakes the loop at once", async () => {
     const w = await makeWorld();
     const ch = await makeChannel(w);

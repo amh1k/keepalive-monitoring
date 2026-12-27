@@ -283,9 +283,9 @@ describe("the services of a monitor", () => {
     const input = await field();
     await userEvent.clear(input);
     await userEvent.type(input, "web, api");
+    await userEvent.type(screen.getByLabelText("Name"), " 2");
     await save();
-    await waitFor(() => expect(patches).toHaveLength(1));
-    expect(patches[0]).not.toHaveProperty("services");
+    await waitFor(() => expect(patches).toEqual([{ name: "Shop 2" }]));
     unmount();
     renderApp(`/app/monitors/${MID}/edit`);
     await userEvent.clear(await field());
@@ -300,7 +300,7 @@ describe("the services of a monitor", () => {
     renderApp(`/app/monitors/${MID}/edit`);
     await userEvent.type(await field(), ", api");
     await save();
-    await waitFor(() => expect(patches).toEqual([{ name: "Nightly backup", services: ["backup", "api"] }]));
+    await waitFor(() => expect(patches).toEqual([{ services: ["backup", "api"] }]));
   });
 
   it("a new monitor sends them", async () => {
@@ -349,6 +349,7 @@ describe("the services of a monitor", () => {
     renderApp(`/app/monitors/${MID}/edit`);
     await screen.findByDisplayValue("Shop");
     expect(screen.queryByLabelText("Services deployed to this site")).toBeNull();
+    await userEvent.type(screen.getByLabelText("Name"), " 2");
     await save();
     await waitFor(() => expect(patches).toHaveLength(1));
     expect(patches[0]).not.toHaveProperty("services");

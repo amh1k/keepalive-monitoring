@@ -11,6 +11,7 @@ import {
   resetAddressKey,
   resetEmailDayKey,
   sessionsRevokedKey,
+  connectKey,
   targetDayKey,
 } from "../../../src/lib/rediskeys.js";
 
@@ -35,5 +36,10 @@ describe("rediskeys", () => {
     expect(resetEmailDayKey(d)).toBe("ka:email:reset:20270102");
     expect(targetDayKey("u1", d)).toBe("ka:rl:target:u1:20270102");
     expect(freedSlugKey("acme")).toBe("ka:status:freed:acme");
+  });
+
+  it("a waiting request isn't where the version before write access looks", () => {
+    expect(connectKey("u1", "r1")).toBe("ka:connect:choice:u1:r1");
+    expect(connectKey("u1", "r1")).not.toMatch(/^ka:connect:ask:/);
   });
 });

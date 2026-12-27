@@ -2,6 +2,8 @@
 // the outbox, write the outbox, alert_deliveries and incident_events, and nothing else.
 import type pg from "pg";
 import { skipNote } from "../alerts/status.js";
+import { isUrgent } from "../changes/outages.js";
+import type { AccountMailPayload } from "../lib/accountmail.js";
 import type { ChannelType } from "../lib/channels.js";
 import { AAD_CHANNEL_CONFIG, AAD_CHANNEL_SECRET, decrypt, type KeyRing } from "../lib/secrets.js";
 import { CLAIM_LIMIT, LEASE_MS, MAX_ATTEMPTS, retryDelay, PER_CHANNEL_CLAIM } from "./backoff.js";
@@ -89,6 +91,24 @@ export class OutboxStore {
     return rows
       .sort((a, b) => a.due_at.getTime() - b.due_at.getTime() || a.created_at.getTime() - b.created_at.getTime())
       .map(toRow);
+  }
+
+  /**
+   * How long a mail about apps' changes must still wait: an hour after the user's last one, and at most 4 in 24
+   * hours. One about a pause or another address waits for the hour only. Asked just before sending, because a
+   * second row can appear while the first is being sent or was put off.
+   */
+  async appChangesWaitMs(row: OutboxRow): Promise<number> {
+    const changes = (row.payload as Partial<AccountMailPayload> | null)?.changes ?? [];
+    const { rows } = await this.pool.query<{ ms: number | null }>(
+      `SELECT (extract(epoch FROM greatest(max(delivered_at) + INTERVAL '1 hour',
+                 CASE WHEN NOT $2::boolean THEN (array_agg(delivered_at ORDER BY delivered_at DESC))[4] END + INTERVAL '24 hours') - now()) * 1000)::float8 AS ms
+       FROM outbox
+       WHERE status = 'DELIVERED' AND delivered_at > now() - INTERVAL '24 hours' AND user_id = $1 AND channel_id IS NULL
+         AND payload->>'kind' = 'app_changes'`,
+      [row.userId, changes.some((c) => isUrgent(c.what))],
+    );
+    return Math.max(0, Math.ceil(rows[0]?.ms ?? 0));
   }
 
   async alreadyDelivered(key: string): Promise<boolean> {

@@ -135,6 +135,8 @@ services:
       KA_STATUS_URL: ${KA_STATUS_URL:-}
       KA_PORT_CHECKS: ${KA_PORT_CHECKS:-} # D105
       KA_MCP: ${KA_MCP:-}
+      KA_MCP_WRITE: ${KA_MCP_WRITE:-}
+      KA_MCP_REGISTRATION: ${KA_MCP_REGISTRATION:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: *otel_endpoint
     ports: ["127.0.0.1:3000:3000"]
     healthcheck:

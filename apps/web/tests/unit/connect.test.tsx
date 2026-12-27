@@ -9,7 +9,7 @@ import { browser } from "../../src/auth/redirect";
 import { features } from "../../src/features";
 import { setClipboard } from "../clipboard";
 import { FakeEventSource } from "../fakeEventSource";
-import { isoAt, T } from "../fixtures";
+import { IID, isoAt, MID, MID2, T } from "../fixtures";
 import { renderApp } from "../render";
 import { apiError, guest, member, server, url } from "../server";
 
@@ -202,6 +202,182 @@ describe("the question", () => {
   });
 });
 
+describe("the choice", () => {
+  const SHOP = { id: MID, name: "Shop", type: "HTTP" as const, target: "https://shop.example.com/health" };
+  const DB = { id: MID2, name: "Orders db", type: "TCP" as const, target: "db.example.com:5432" };
+  const CRON = { id: IID, name: "Backup", type: "HEARTBEAT" as const, target: null };
+  type Choice = NonNullable<ConnectQuestion["choice"]>;
+  const offer = (over: Partial<Choice> = {}, q: Partial<ConnectQuestion> = {}) =>
+    stub({ question: question({ choice: { asksToWrite: false, emailConfirmed: true, monitors: [SHOP, DB, CRON], ...over }, ...q }) });
+  const radio = (name: string) => screen.findByRole("radio", { name });
+  const press = async (name: string) => {
+    const button = screen.getByRole("button", { name });
+    await waitFor(() => expect(button).toBeEnabled());
+    await userEvent.click(button);
+  };
+
+  it("starts at reading and all monitors, also when the app asked to write", async () => {
+    offer({ asksToWrite: true });
+    renderApp(PAGE);
+    expect(await radio("Read only")).toBeChecked();
+    expect(await radio("Read and write")).not.toBeChecked();
+    expect(await radio("All monitors")).toBeChecked();
+    expect(screen.getByRole("group", { name: "Access" })).toHaveTextContent("The app asked to make changes too.");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await press("Allow reading");
+    await screen.findByRole("heading", { name: "Allowed" });
+    expect(answers).toEqual([[ID, { allow: true, access: "read", monitors: "all" }]]);
+    expect(screen.getByRole("status")).toHaveTextContent("Claude Code can now read all your monitors, but not change anything. You can remove it in Settings.");
+  });
+
+  it("warns about writing before anything is selected", async () => {
+    offer();
+    renderApp(PAGE);
+    const risk = await screen.findByRole("note", { name: "Risk of write access" });
+    expect(risk).toHaveTextContent(/change or pause monitors.*text on a website that misleads it.*stop your alerts/);
+    expect(risk).toHaveTextContent(/listed in Settings, and most can be undone/);
+    expect(risk).toHaveTextContent(/never delete monitors.*alert channels, passwords, tokens, ping URLs or the headers and body/);
+    expect(screen.queryByText(/The app asked to make changes/)).toBeNull();
+  });
+
+  it("writing has to be selected, and the button says so", async () => {
+    offer();
+    renderApp(PAGE);
+    await userEvent.click(await radio("Read and write"));
+    await press("Allow reading and changes");
+    expect(await screen.findByRole("status")).toHaveTextContent("Claude Code can now read and change all your monitors.");
+    expect(answers).toEqual([[ID, { allow: true, access: "write", monitors: "all" }]]);
+  });
+
+  it("only the chosen monitors, with the keyboard alone", async () => {
+    offer();
+    renderApp(PAGE);
+    (await radio("Read only")).focus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(await radio("Read and write")).toBeChecked();
+    await userEvent.tab();
+    expect(await radio("All monitors")).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(await radio("Only the ones I choose")).toBeChecked();
+    expect(await radio("Only the ones I choose")).toHaveAccessibleDescription("The app can't create monitors, and new ones are not added to your choice.");
+    const list = screen.getByRole("group", { name: "Monitors the app may use" });
+    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "ShopHTTP status · https://shop.example.com/health", "Orders dbPort (TCP) · db.example.com:5432", "BackupCron job",
+    ]);
+
+    // None chosen: nothing is sent, and the focus goes to the list.
+    await press("Allow reading and changes");
+    expect(within(list).getByRole("alert")).toHaveTextContent("Choose at least one monitor.");
+    expect(within(list).getAllByRole("checkbox")[0]).toHaveFocus();
+    expect(answers).toEqual([]);
+    await userEvent.keyboard(" ");
+    expect(within(list).queryByRole("alert")).toBeNull();
+    await userEvent.tab();
+    await userEvent.keyboard(" ");
+    expect(within(list).getByRole("status")).toHaveTextContent("2 of 3 chosen");
+    await press("Allow reading and changes");
+    await screen.findByRole("heading", { name: "Allowed" });
+    expect(answers).toEqual([[ID, { allow: true, access: "write", monitors: [MID, MID2] }]]);
+    expect(screen.getByRole("status")).toHaveTextContent("can now read and change 2 chosen monitors.");
+  });
+
+  it("at most 50 can be chosen", async () => {
+    offer({ monitors: Array.from({ length: 51 }, (_, i) => ({ ...SHOP, id: `m${i}`, name: `Site ${i}` })) });
+    renderApp(PAGE);
+    await userEvent.click(await radio("Only the ones I choose"));
+    const boxes = screen.getAllByRole("checkbox");
+    boxes.slice(0, 50).forEach((b) => fireEvent.click(b));
+    expect(boxes[50]).toBeDisabled();
+    expect(screen.getByText("50 of 51 chosen, at most 50")).toBeInTheDocument();
+    fireEvent.click(boxes[0]!);
+    expect(boxes[50]).toBeEnabled();
+  });
+
+  it("without a confirmed address, writing can't be selected, and the page says why", async () => {
+    offer({ emailConfirmed: false, asksToWrite: true, monitors: [] });
+    renderApp(PAGE);
+    const write = await radio("Read and write");
+    expect(write).toBeDisabled();
+    expect(write).toHaveAccessibleDescription(/Confirm your email address first/);
+    // Nothing to choose from either.
+    expect(await radio("Only the ones I choose")).toBeDisabled();
+  });
+
+  it("a refused answer keeps the page and what was selected", async () => {
+    offer();
+    server.use(http.post(url("/api/v2/connect/:id"), () => apiError(400, "MONITOR_NOT_FOUND", "One of the monitors doesn't exist any more"), { once: true }));
+    renderApp(PAGE);
+    await userEvent.click(await radio("Only the ones I choose"));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Shop/ }));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Backup/ }));
+    await press("Allow reading");
+    expect(await screen.findByRole("alert")).toHaveTextContent("One of the monitors doesn't exist any more");
+    await userEvent.click(screen.getByRole("checkbox", { name: /Shop/ }));
+    await press("Allow reading");
+    await screen.findByRole("heading", { name: "Allowed" });
+    expect(answers).toEqual([[ID, { allow: true, access: "read", monitors: [IID] }]]);
+  });
+
+  it("the next request starts at reading again", async () => {
+    offer();
+    const { router } = renderApp(PAGE);
+    await userEvent.click(await radio("Read and write"));
+    offer({}, { id: "s".repeat(43) });
+    await act(() => router.navigate("/app/connect?client_id=other"));
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(await radio("Read only")).toBeChecked();
+    expect(await screen.findByRole("button", { name: "Allow reading" })).toBeInTheDocument();
+    expect(JSON.stringify([{ ...sessionStorage }, { ...localStorage }])).not.toMatch(/write/);
+  });
+
+  it("Deny sends no choice", async () => {
+    offer();
+    renderApp(PAGE);
+    await userEvent.click(await radio("Read and write"));
+    await userEvent.click(screen.getByRole("button", { name: "Deny" }));
+    await screen.findByRole("heading", { name: "Not allowed" });
+    expect(answers).toEqual([[ID, { allow: false }]]);
+  });
+
+  it("with the switch off, nothing about writing is shown or sent, even when the API offers it", async () => {
+    vi.spyOn(features, "mcpWrite", "get").mockReturnValue(false);
+    offer({ asksToWrite: true });
+    renderApp(PAGE);
+    const button = await allow();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByRole("main").textContent).not.toMatch(/writ|undone|pause/i);
+    await userEvent.click(button);
+    await screen.findByRole("heading", { name: "Allowed" });
+    expect(answers).toEqual([[ID, { allow: true }]]);
+  });
+});
+
+describe("an app that registered itself", () => {
+  const unproven = question({ app: { name: "Claude", host: null }, returnTo: { host: "attacker.example", thisComputer: false } });
+
+  it.each([true, false])("the return address comes first, and the name is only its claim (write switch %s)", async (on) => {
+    vi.spyOn(features, "mcpWrite", "get").mockReturnValue(on);
+    stub({ question: unproven });
+    renderApp(PAGE);
+    await allow();
+    const terms = screen.getAllByRole("term").map((t) => t.textContent);
+    expect(terms.slice(0, 2)).toEqual(["The answer goes to", "App"]);
+    expect(screen.getByTestId("return-to")).toHaveTextContent(/^attacker\.example$/);
+    expect(screen.getByText(/The app didn't prove who it is\. It calls itself/)).toHaveTextContent("It calls itself Claude.");
+    expect(screen.queryByTestId("app-host")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/null/);
+    await userEvent.click(await allow());
+    expect(await screen.findByRole("status")).toHaveTextContent('The app that calls itself "Claude" can now read your account.');
+  });
+
+  it("on this computer the warning names no host", async () => {
+    stub({ question: { ...unproven, returnTo: { host: "127.0.0.1:4000", thisComputer: true } } });
+    renderApp(PAGE);
+    await allow();
+    expect(screen.getByText("Continue only if you just started this yourself.")).toBeInTheDocument();
+  });
+});
+
 describe("the request survives sign-in", () => {
   it("someone who isn't signed in comes back to the same request", async () => {
     user = null;
@@ -386,7 +562,7 @@ describe("Settings", () => {
     expect(writeText).toHaveBeenCalledWith(text);
     // This way first, tokens after it.
     const order = screen.getAllByRole("region").map((r) => r.getAttribute("aria-labelledby")).filter(Boolean);
-    expect(order).toEqual(["assistant-h", "apps-h", "tokens-h"]);
+    expect(order).toEqual(["assistant-h", "apps-h", "app-changes", "tokens-h"]);
   });
 
   it("shows the steps of one assistant at a time", async () => {
@@ -418,6 +594,46 @@ describe("Settings", () => {
     expect(within(ex).queryByRole("button", { name: "Cursor" })).toBeNull();
     expect(ex.textContent).not.toMatch(/gemini|cursor|opencode/i);
     expect(within(ex).getByRole("button", { name: "VS Code" })).toBeInTheDocument();
+  });
+
+  it("says that the user chooses, or with the write switch off only that it reads", async () => {
+    apps = [app()];
+    const { unmount } = settings();
+    const region = () => screen.findByRole("region", { name: "Connect an assistant" });
+    expect(await region()).toHaveTextContent("you choose what it may do");
+    expect(await region()).toHaveTextContent("What you may do there, and with which monitors, is my choice on the sign-in page.");
+    expect(await screen.findByText("No app has changed anything.")).toBeInTheDocument();
+    unmount();
+    vi.spyOn(features, "mcpWrite", "get").mockReturnValue(false);
+    settings();
+    expect(await region()).toHaveTextContent("it can read, not change");
+    expect(await region()).toHaveTextContent("You will be able to read my monitors, not to change them.");
+    expect(await screen.findByTestId("app-c1")).toHaveTextContent("Reads all monitors");
+    expect(screen.queryByText("Changes by apps")).toBeNull();
+    // "Write it to .vscode/mcp.json" is about a file.
+    expect(screen.getByRole("main").textContent).not.toMatch(/read and write|write access|making changes|allow changes|undo\b/i);
+  });
+
+  it("says what each app may do and with which monitors", async () => {
+    const named = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `m${i}`, name: `Site ${i + 1}` }));
+    apps = [
+      app({ access: "write", monitors: null }),
+      app({ id: "c2", access: "read", monitors: named(2) }),
+      app({ id: "c3", access: "write", monitors: named(6) }),
+      app({ id: "c4", access: "read", monitors: [] }),
+      app({ id: "c5", name: "Gemini CLI", host: null, returnHost: "localhost" }),
+    ];
+    settings();
+    expect(await screen.findByTestId("app-c1")).toHaveTextContent("Reads and changes all monitors");
+    expect(screen.getByTestId("app-c2")).toHaveTextContent("Reads Site 1 and Site 2");
+    expect(screen.getByTestId("app-c3")).toHaveTextContent("Reads and changes Site 1, Site 2, Site 3 and 3 more");
+    expect(screen.getByTestId("app-c4")).toHaveTextContent("Reads no monitors: the chosen ones were deleted");
+    expect(screen.getByTestId("app-c5")).toHaveTextContent(/^localhostunverified app, calls itself "Gemini CLI"/);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await userEvent.click(within(screen.getByTestId("app-c1")).getByRole("button"));
+    await userEvent.click(within(screen.getByTestId("app-c2")).getByRole("button"));
+    expect(confirm.mock.calls[0]?.[0]).toMatch(/can't read or change your monitors any more.*What it changed stays\./);
+    expect(confirm.mock.calls[1]?.[0]).not.toMatch(/change/);
   });
 
   it("lists the connected apps by address and removes one", async () => {

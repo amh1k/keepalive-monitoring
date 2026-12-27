@@ -32,13 +32,13 @@ export function incidentsRouter(deps: Deps): Router {
     return p.data.id;
   };
   r.get("/", async (req, res) => {
-    res.json({ incidents: await svc.listIncidents(deps, req.user!.id, listQuery.parse(req.query)) });
+    res.json({ incidents: await svc.listIncidents(deps, req.user!.id, { ...listQuery.parse(req.query), monitors: "all" }) });
   });
   r.get("/:id", async (req, res) => {
-    res.json({ incident: await svc.getIncident(deps, req.user!.id, id(req.params)) });
+    res.json({ incident: await svc.getIncident(deps, req.user!.id, id(req.params), "all") });
   });
   r.post("/:id/ack", async (req, res) => {
-    res.json({ incident: await svc.acknowledge(deps, req.user!, id(req.params)) });
+    res.json({ incident: await svc.acknowledge(deps, req.user!, id(req.params), "all") });
   });
   r.post("/:id/updates", async (req, res) => {
     if (req.user!.isGuest) throw new HttpError(403, "GUEST_NOT_ALLOWED", "Create an account to post public updates");

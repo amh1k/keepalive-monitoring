@@ -94,6 +94,8 @@ services:
       KA_STATUS_URL: http://localhost:3000/s
       KA_PORT_CHECKS: "on"
       KA_MCP: "on"
+      KA_MCP_WRITE: "on"
+      KA_MCP_REGISTRATION: "on"
     networks: [default, targets]
     ports: ["3000:3000"]
     healthcheck:

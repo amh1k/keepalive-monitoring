@@ -2,7 +2,8 @@
 // API (test sends), read by the notifier. Shared fixtures: proto/testdata/
 // alert_payload_{down,recovered}.json and notice_payload_cert.json.
 import { z } from "zod";
-import { ACCOUNT_MAIL_KINDS, type AccountMailKind } from "../lib/accountmail.js";
+import { MAILED } from "../changes/outages.js";
+import { ACCOUNT_MAIL_KINDS, type AccountMailKind, MAILED_CHANGES, type MailedChange } from "../lib/accountmail.js";
 
 const iso = z.string().datetime({ offset: true });
 
@@ -36,7 +37,7 @@ export const alertPayloadSchema: z.ZodType<AlertPayload> = z.object({
 
 export type TestPayload = {
   v: 1; event: "TEST"; kind: "test" | "verify_email" | AccountMailKind; channelName: string; link?: string;
-  providers?: ("github" | "google")[]; apiTokens?: number; readTokens?: number;
+  providers?: ("github" | "google")[]; apiTokens?: number; readTokens?: number; changes?: MailedChange[]; more?: number;
 };
 
 export const testPayloadSchema: z.ZodType<TestPayload> = z.object({
@@ -48,6 +49,10 @@ export const testPayloadSchema: z.ZodType<TestPayload> = z.object({
   providers: z.array(z.enum(["github", "google"])).min(1).optional(),
   apiTokens: z.number().int().positive().optional(),
   readTokens: z.number().int().positive().optional(),
+  changes: z.array(z.object({
+    at: iso, app: z.string().nullable(), monitorId: z.string(), monitor: z.string().nullable(), what: z.array(z.enum(MAILED)).min(1),
+  })).min(1).max(MAILED_CHANGES).optional(),
+  more: z.number().int().positive().optional(),
 });
 
 type NoticeBase = {

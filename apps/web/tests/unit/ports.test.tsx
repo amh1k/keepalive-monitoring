@@ -249,11 +249,11 @@ describe("editing a port or certificate monitor", () => {
     expect(await screen.findByLabelText(ADDRESS)).toHaveValue("db.example.com:5432");
     expect(screen.getByLabelText("Type")).toBeDisabled();
     expect(screen.getByLabelText("Type")).toHaveDisplayValue("Port (TCP)");
+    await enter("db2.example.com:5432");
+    await userEvent.selectOptions(screen.getByLabelText("Interval"), "Every 5 min");
     await press("Save changes");
     await waitFor(() => expect(patches).toHaveLength(1));
-    expect(patches[0]).toEqual({
-      name: "Orders db", target: "db.example.com:5432", timeoutMs: 10_000, intervalS: 60, regions: ["fra", "iad", "sin"], quorum: null,
-    });
+    expect(patches[0]).toEqual({ target: "db2.example.com:5432", intervalS: 300 });
   });
 
   it("a TLS monitor keeps its warning days", async () => {
@@ -261,11 +261,10 @@ describe("editing a port or certificate monitor", () => {
     renderApp(`/app/monitors/${MID}/edit`);
     expect(await screen.findByLabelText(DAYS)).toHaveValue(30);
     expect(screen.getByLabelText("Type")).toHaveDisplayValue("Certificate (TLS)");
+    await userEvent.type(screen.getByLabelText("Name"), " server");
     await press("Save changes");
     await waitFor(() => expect(patches).toHaveLength(1));
-    expect(patches[0]).toEqual({
-      name: "Mail", target: "mail.example.com:993", timeoutMs: 10_000, intervalS: 60, regions: ["fra", "iad", "sin"], quorum: null, tlsWarnDays: 30,
-    });
+    expect(patches[0]).toEqual({ name: "Mail server" });
   });
 
   it("a new target that is refused because the type is off is explained at the target", async () => {

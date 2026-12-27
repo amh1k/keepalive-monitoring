@@ -106,6 +106,8 @@ erDiagram
     users ||--o{ api_tokens : "deploys with"
     users ||--o{ oauth_grants : "connected apps"
     oauth_grants ||--o{ oauth_tokens : "access and refresh"
+    monitors ||--o{ monitor_changes : "changed by apps"
+    users ||--o{ app_writes : "limit for apps"
     users ||--o{ oauth_codes : "pressed Allow"
     users ||--o{ monitors : owns
     users ||--o{ notification_channels : owns
@@ -179,6 +181,8 @@ erDiagram
         uuid user_id FK
         text client_id "address of the app's document"
         text client_name "what the app calls itself"
+        text access "read or write"
+        uuid[] monitor_ids "NULL = all"
         timestamptz expires_at "30 days after the last renewal"
         timestamptz revoked_at
     }
@@ -571,6 +575,7 @@ CREATE TABLE users (
   pending_email    text,                                  -- address waiting for its confirmation link (see below)
   is_guest         boolean     NOT NULL DEFAULT false,
   guest_expires_at timestamptz,                           -- pushed forward on activity (24 h)
+  app_changes_seen_at timestamptz,                        -- up to when the member saw the changes of connected apps
   created_at       timestamptz NOT NULL DEFAULT now(),
   updated_at       timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT users_guest_expiry    CHECK (is_guest = (guest_expires_at IS NOT NULL)),
@@ -631,12 +636,17 @@ CREATE TABLE oauth_grants (
   user_id      uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   client_id    text        NOT NULL CHECK (length(client_id) <= 500),            -- the https address of the app's document
   client_name  text        NOT NULL CHECK (length(client_name) BETWEEN 1 AND 60), -- what the app calls itself
-  scopes       text[]      NOT NULL,
+  scopes       text[]      NOT NULL,                      -- '{read}', or '{limited}' for anything less or more than reading all
+  access       text        NOT NULL DEFAULT 'read' CHECK (access IN ('read', 'write')),
+  monitor_ids  uuid[]      CHECK (cardinality(monitor_ids) BETWEEN 1 AND 50 AND array_position(monitor_ids, NULL) IS NULL), -- NULL: all, later ones too
+  app_host     text        CHECK (length(app_host) <= 300), -- a registered app: where its answer goes
   created_at   timestamptz NOT NULL DEFAULT now(),
   last_used_at timestamptz,
   expires_at   timestamptz NOT NULL,                      -- pushed forward by every renewal
   revoked_at   timestamptz,
-  UNIQUE (id, user_id)
+  UNIQUE (id, user_id),
+  CONSTRAINT oauth_grants_limits CHECK (
+    CASE WHEN access = 'read' AND monitor_ids IS NULL THEN scopes = '{read}' ELSE scopes = '{limited}' END)
 );
 CREATE INDEX oauth_grants_user_idx ON oauth_grants (user_id);
 
@@ -649,11 +659,16 @@ CREATE TABLE oauth_codes (
   redirect_uri   text        NOT NULL,
   code_challenge text        NOT NULL,                    -- PKCE, S256
   scopes         text[]      NOT NULL,
+  access         text        NOT NULL DEFAULT 'read' CHECK (access IN ('read', 'write')), -- these three as in oauth_grants
+  monitor_ids    uuid[]      CHECK (cardinality(monitor_ids) BETWEEN 1 AND 50 AND array_position(monitor_ids, NULL) IS NULL),
+  app_host       text        CHECK (length(app_host) <= 300),
   created_at     timestamptz NOT NULL DEFAULT now(),
   expires_at     timestamptz NOT NULL,
   used_at        timestamptz,
   grant_id       uuid,                                    -- made with it; a second use ends it
-  FOREIGN KEY (grant_id, user_id) REFERENCES oauth_grants (id, user_id) ON DELETE CASCADE
+  FOREIGN KEY (grant_id, user_id) REFERENCES oauth_grants (id, user_id) ON DELETE CASCADE,
+  CONSTRAINT oauth_codes_limits CHECK (
+    CASE WHEN access = 'read' AND monitor_ids IS NULL THEN scopes = '{read}' ELSE scopes = '{limited}' END)
 );
 CREATE INDEX oauth_codes_user_idx  ON oauth_codes (user_id);
 CREATE INDEX oauth_codes_grant_idx ON oauth_codes (grant_id);
@@ -668,6 +683,68 @@ CREATE TABLE oauth_tokens (
 );
 CREATE INDEX oauth_tokens_grant_idx  ON oauth_tokens (grant_id);
 CREATE INDEX oauth_tokens_expiry_idx ON oauth_tokens (expires_at);
+
+-- What apps changed. Written in the transaction of the change.
+CREATE TABLE monitor_changes (
+  id          uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  monitor_id  uuid        NOT NULL,
+  grant_id    uuid        NOT NULL,                       -- no foreign key: the list outlives the connection
+  app_name    text        NOT NULL,                       -- what the app calls itself
+  app_host    text,                                       -- of its document; NULL: it only registered
+  kind        text        NOT NULL CHECK (kind IN ('CREATED', 'UPDATED', 'PAUSED', 'RESUMED', 'ACKNOWLEDGED')),
+  incident_id uuid,
+  changes     jsonb       NOT NULL,                       -- {"intervalS": {"from": 60, "to": 300, "by": earlier change or null}}
+  sealed      bytea,                                      -- AES-256-GCM: the full old address, when the list shows it cut
+  sealed_key  smallint,
+  risky       boolean     NOT NULL,                       -- can hide an outage: mailed
+  at          timestamptz NOT NULL DEFAULT clock_timestamp(),
+  undone_at   timestamptz,
+  FOREIGN KEY (monitor_id, user_id) REFERENCES monitors (id, user_id) ON DELETE CASCADE,
+  CONSTRAINT monitor_changes_sealed CHECK ((sealed IS NULL) = (sealed_key IS NULL))
+);
+CREATE INDEX monitor_changes_user_idx    ON monitor_changes (user_id, at DESC, id DESC);
+CREATE INDEX monitor_changes_monitor_idx ON monitor_changes (monitor_id);
+CREATE INDEX monitor_changes_at_idx      ON monitor_changes (at);
+
+-- Every try of an app to change something, for the limit. Kept a day.
+CREATE TABLE app_writes (
+  id       bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id  uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  grant_id uuid        NOT NULL,
+  at       timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX app_writes_user_idx ON app_writes (user_id, at);
+CREATE INDEX app_writes_at_idx   ON app_writes (at);
+
+-- Counts one try. One call, so that parallel requests queue at the user's row and each statement below sees what the one
+-- before committed. result: ok, gone (no write access any more), grant_limit or user_limit, with the time a place is free
+-- (of the later one when both are full).
+CREATE FUNCTION reserve_app_write(p_user uuid, p_grant uuid, per_grant integer, per_user integer)
+RETURNS TABLE (result text, free_at timestamptz) LANGUAGE plpgsql SET lock_timeout = '5s' AS $$
+DECLARE
+  since timestamptz;
+BEGIN
+  PERFORM 1 FROM users WHERE id = p_user FOR NO KEY UPDATE;
+  PERFORM 1 FROM oauth_grants g
+    WHERE g.id = p_grant AND g.user_id = p_user AND g.access = 'write' AND g.revoked_at IS NULL AND g.expires_at > clock_timestamp();
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT 'gone'::text, NULL::timestamptz;
+    RETURN;
+  END IF;
+  since := clock_timestamp() - INTERVAL '1 hour';
+  RETURN QUERY
+    SELECT f.limited_by, f.at + INTERVAL '1 hour' FROM (
+      (SELECT 'grant_limit'::text AS limited_by, w.at FROM app_writes w
+       WHERE w.user_id = p_user AND w.grant_id = p_grant AND w.at > since ORDER BY w.at DESC OFFSET per_grant - 1 LIMIT 1)
+      UNION ALL
+      (SELECT 'user_limit'::text, w.at FROM app_writes w
+       WHERE w.user_id = p_user AND w.at > since ORDER BY w.at DESC OFFSET per_user - 1 LIMIT 1)
+    ) f ORDER BY f.at DESC LIMIT 1;
+  IF FOUND THEN RETURN; END IF;
+  INSERT INTO app_writes (user_id, grant_id) VALUES (p_user, p_grant);
+  RETURN QUERY SELECT 'ok'::text, NULL::timestamptz;
+END $$;
 ```
 
 **Notes**
@@ -746,6 +823,7 @@ CREATE TABLE monitors (
   paused_at          timestamptz,
   deleted_at         timestamptz,
   created_at         timestamptz  NOT NULL DEFAULT now(),
+  set_by_app         jsonb        NOT NULL DEFAULT '{}',  -- settings an app wrote last: {"<column>": "<monitor_changes.id>"}
   updated_at         timestamptz  NOT NULL DEFAULT now(),
   CONSTRAINT monitors_id_user_key   UNIQUE (id, user_id),            -- target of composite FKs
   CONSTRAINT monitors_id_type_key   UNIQUE (id, type),               -- lets heartbeats require type = HEARTBEAT
@@ -791,6 +869,7 @@ CREATE TABLE heartbeats (
   armed_at          timestamptz  NOT NULL DEFAULT now(),  -- misses count from the later of the last ping and this
   next_due_at       timestamptz,                          -- written by the scheduler, for display
   schedule_error    text         CHECK (length(schedule_error) <= 200),  -- written by the scheduler
+  set_by_app    jsonb        NOT NULL DEFAULT '{}',       -- as in monitors
   FOREIGN KEY (monitor_id, monitor_type) REFERENCES monitors (id, type) ON DELETE CASCADE,
   CONSTRAINT heartbeats_schedule CHECK ((period_s IS NULL) <> (cron_expr IS NULL))
 );
@@ -844,6 +923,25 @@ CREATE TABLE status_page_monitors (
   FOREIGN KEY (monitor_id, user_id)     REFERENCES monitors (id, user_id)     ON DELETE CASCADE
 );
 CREATE INDEX status_page_monitors_monitor_idx ON status_page_monitors (monitor_id);
+
+-- Whoever changes such a column otherwise removes its mark.
+CREATE FUNCTION drop_app_marks() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  k   text;
+  old_row jsonb := to_jsonb(OLD);
+  new_row jsonb := to_jsonb(NEW);
+BEGIN
+  FOR k IN SELECT jsonb_object_keys(OLD.set_by_app) LOOP
+    IF new_row -> k IS DISTINCT FROM old_row -> k AND NEW.set_by_app -> k IS NOT DISTINCT FROM OLD.set_by_app -> k THEN
+      NEW.set_by_app := NEW.set_by_app - k;
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER monitors_app_marks BEFORE UPDATE ON monitors
+  FOR EACH ROW WHEN (OLD.set_by_app <> '{}') EXECUTE FUNCTION drop_app_marks();
+CREATE TRIGGER heartbeats_app_marks BEFORE UPDATE ON heartbeats
+  FOR EACH ROW WHEN (OLD.set_by_app <> '{}') EXECUTE FUNCTION drop_app_marks();
 ```
 
 **Notes**
@@ -857,6 +955,8 @@ CREATE INDEX status_page_monitors_monitor_idx ON status_page_monitors (monitor_i
 - **Deploys (M5):** only the API writes `deploys`. The same version and commit as the service's newest deploy, within 10 minutes, is one row; an advisory lock per user and service makes parallel repeats wait. `url` is stored encoded, `http` or `https` only, without credentials. `monitor_deploy_links` holds at most 5 services per monitor (the API checks this). Changing them doesn't write `monitors`, so `config_version` stays.
 - **`api_tokens`:** `token_hash` is the SHA-256 of `ka_` plus 43 base64url characters. `scopes` holds one value, which the API checks: `deploys:write` for the deploy webhook or `read` for the MCP server. Rows from before `read` existed have `deploys:write`, so they can't read. At most 5 unrevoked per member, none for guests. `last_used_at` is written at most once a minute. Revoking sets `revoked_at`.
 - **`oauth_grants`, `oauth_codes`, `oauth_tokens`:** apps that signed in through the browser (spec section 4.13). One grant per Allow, so the same app can have several. A grant is live while `revoked_at` is null and `expires_at` is ahead; ending the row ends all of its tokens, which are looked up together with it. A renewal locks the grant's row, so two at once come one after the other. A code is used up by `UPDATE … WHERE used_at IS NULL`; its `grant_id` finds what to end when it comes back. Trading a code, allowing an app and a password reset each lock the user's row first, so a reset misses nothing. Allowing an app also needs an unrevoked row in `refresh_tokens` that is as old as the session's access token: after a reset there is none, whatever Redis says. At most 20 live grants per member.
+- **What a grant allows:** `access` and `monitor_ids`, copied from the code by `INSERT … SELECT`. The version before write access looks for `'read'` in `scopes`; a limited grant holds `'{limited}'`, so during a deploy that version finds no such connection instead of treating it as one that reads everything. The CHECK keeps the three together. A registered app's `client_id` is `urn:keepalive:app:<sha256>`.
+- **`monitor_changes`, `app_writes`:** what connected apps changed, and their tries. The lock order is user, grant, monitor, heartbeat, incident, outbox; the change holds the grant `FOR SHARE` to its end, so ending a grant waits for it. `changes` holds for each setting `from`, `to` and `by`, the app's change that wrote `from`, so that Undo can restore the mark too. An address longer than 300 characters or with a query string is shown cut, and kept whole in `sealed`. `reserve_app_write()` locks the user's row, so parallel requests can't pass the limit.
 
 ### 4.4 Evaluation and time series
 
@@ -1185,7 +1285,7 @@ CREATE TABLE outbox (
   id              uuid          PRIMARY KEY DEFAULT gen_random_uuid(),
   idempotency_key text          NOT NULL UNIQUE,
   user_id         uuid          NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  channel_id      uuid,                                   -- NULL only for account confirmation mail
+  channel_id      uuid,                                   -- NULL only for account mail
   incident_id     uuid,                                   -- NULL for regressions, tests ...
   event_type      notify_event  NOT NULL,
   payload         jsonb         NOT NULL,                 -- everything needed to render the message
@@ -1201,7 +1301,7 @@ CREATE TABLE outbox (
   FOREIGN KEY (incident_id, user_id) REFERENCES incidents (id, user_id)             ON DELETE CASCADE,
   CONSTRAINT outbox_delivered CHECK ((status = 'DELIVERED') = (delivered_at IS NOT NULL)),
   CONSTRAINT outbox_channel_or_account CHECK (channel_id IS NOT NULL OR coalesce(payload->>'kind', '') IN
-    ('confirm_account', 'reset_password', 'reset_provider_only', 'password_changed'))
+    ('confirm_account', 'reset_password', 'reset_provider_only', 'password_changed', 'app_changes'))
 );
 -- The notifier's only hot query. The partial index holds just the rows still in flight, so it stays
 -- tiny while DELIVERED rows accumulate.
@@ -1315,6 +1415,8 @@ Each service connects as its own login role, a member of one of these group role
 |---|---|---|---|---|
 | `users`, `user_identities`, `refresh_tokens`, `api_tokens` | read/write | – | – | – |
 | `oauth_grants`, `oauth_codes`, `oauth_tokens` | read, insert, update | – | – | – |
+| `monitor_changes` | read, insert, update `undone_at` | – | – | – |
+| `app_writes` | read, insert | – | – | – |
 | `monitors` | read/write | read | read | – |
 | `heartbeats` | read/write | read, update `published_ping_at`, `next_due_at`, `schedule_error`, `unjudged_at` | read, update `processed_ping_at` | – |
 | `regions` | read | read | read | – |
@@ -1358,13 +1460,16 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON users, user_identities, refresh_tokens, 
   monitor_deploy_links, chaos_sessions TO ka_api;
 -- Connected apps: rows go with their user or through housekeeping.
 GRANT SELECT, INSERT, UPDATE ON oauth_grants, oauth_codes, oauth_tokens TO ka_api;
+GRANT SELECT, INSERT, UPDATE (undone_at) ON monitor_changes TO ka_api;
+GRANT SELECT, INSERT ON app_writes TO ka_api;
+GRANT EXECUTE ON FUNCTION reserve_app_write(uuid, uuid, integer, integer) TO ka_api;
 GRANT SELECT ON regions, probes, monitor_state, rounds, check_results, latency_1m, latency_1h, uptime_1h,
   incident_groups, regressions, system_events, alert_deliveries, accuracy_measurements TO ka_api;
 GRANT SELECT, INSERT ON incident_events, chaos_truth, outbox TO ka_api;
 GRANT SELECT, UPDATE (status, acknowledged_at, acknowledged_by) ON incidents TO ka_api;
 -- Deleting a monitor deletes its incidents (2026-12-21); their events, outbox rows and deliveries cascade.
 GRANT DELETE ON incidents TO ka_api;
-GRANT UPDATE (status, attempts, next_attempt_at, last_error) ON outbox TO ka_api;
+GRANT UPDATE (status, attempts, next_attempt_at, last_error, payload) ON outbox TO ka_api; -- payload: one mail collects several changes
 
 -- scheduler
 GRANT SELECT ON monitors, heartbeats, regions TO ka_scheduler;
@@ -1633,6 +1738,8 @@ Resuming a paused monitor or changing its schedule sets `armed_at = now()` and b
 | Expired refresh tokens | 1 day after expiry | housekeeping job |
 | `oauth_codes`, `oauth_tokens` | 1 day after expiry | housekeeping job |
 | `oauth_grants` | 1 day after they expired or were removed, with their codes and tokens | housekeeping job |
+| `app_writes` | 1 day | housekeeping job |
+| `monitor_changes` | 90 days | housekeeping job |
 | `outbox` rows that were delivered | 7 days | housekeeping job |
 | `alert_deliveries` | 90 days | housekeeping job |
 | Resolved incidents and their timelines | 1 year | housekeeping job |
@@ -1654,6 +1761,8 @@ BEGIN
   DELETE FROM oauth_codes           WHERE expires_at < now() - INTERVAL '1 day';
   DELETE FROM oauth_tokens          WHERE expires_at < now() - INTERVAL '1 day';
   DELETE FROM oauth_grants          WHERE least(expires_at, revoked_at) < now() - INTERVAL '1 day';
+  DELETE FROM app_writes            WHERE at < now() - INTERVAL '1 day';
+  DELETE FROM monitor_changes       WHERE at < now() - INTERVAL '90 days';
   DELETE FROM outbox                WHERE status = 'DELIVERED' AND delivered_at < now() - INTERVAL '7 days';
   DELETE FROM alert_deliveries      WHERE at < now() - INTERVAL '90 days';
   DELETE FROM incidents             WHERE status = 'RESOLVED' AND resolved_at < now() - INTERVAL '1 year';

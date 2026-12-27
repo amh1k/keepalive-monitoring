@@ -1,5 +1,6 @@
 // Who an app is. It has no account here: its client_id is the https address of a JSON document that it publishes about
 // itself (Client ID Metadata Document). Everything in the document is the app's own claim. Only the address is a fact.
+// An app that registered instead (registration.ts) has only claims.
 import type { IncomingMessage } from "node:http";
 import https from "node:https";
 import net, { type BlockList, type LookupFunction } from "node:net";
@@ -10,9 +11,10 @@ import { connectAppKey } from "../lib/rediskeys.js";
 import { createSafeLookup, validateMonitorUrl } from "../lib/ssrf.js";
 import { sha256 } from "../lib/tokens.js";
 import { oneLine } from "../mcp/text.js";
+import { isRegistered, readClientId } from "./registration.js";
 
 const CLIENT_ID_MAX = 500;
-const NAME_MAX = 60;
+export const NAME_MAX = 60;
 const DOCUMENT_MAX_BYTES = 10 * 1024;
 const FETCH_TIMEOUT_MS = 5000;
 const CACHE_MIN_S = 5 * 60;
@@ -24,6 +26,8 @@ export type Fetched = { text: string; cacheControl: string | undefined };
 export type FetchDocument = (url: URL) => Promise<Fetched>;
 
 const notAnApp = () => new HttpError(400, "APP_ADDRESS_INVALID", "The app didn't say correctly who it is");
+const notRegistered = () =>
+  new HttpError(400, "APP_NOT_REGISTERED", "The app's registration isn't valid here. Remove Keepalive from your assistant and add it again");
 const unreadable = (host: string) =>
   new HttpError(400, "APP_UNREADABLE", `The app says it is described at ${host}, but no valid description could be read there`);
 
@@ -117,9 +121,14 @@ export function cacheSeconds(cacheControl: string | undefined): number {
 
 /**
  * The app behind a client_id. Call it only for a signed-in member and under a limit: it makes this server send a request
- * to an address of the caller's choice. A failure isn't kept, as the specification asks.
+ * to an address of the caller's choice. A failure isn't kept, as the specification asks. A registered app needs no request.
  */
 export async function getApp(deps: Deps, clientId: string): Promise<App> {
+  if (deps.config.mcpRegistration && isRegistered(clientId)) {
+    const app = readClientId(deps.config, clientId);
+    if (!app) throw notRegistered();
+    return app;
+  }
   const url = parseClientId(clientId);
   const key = connectAppKey(sha256(clientId).toString("hex"));
   const kept = await deps.redis.get(key);
@@ -153,6 +162,9 @@ function isPlainHttps(uri: string): boolean {
   }
 }
 
+/** An address that an app may ask for at all: https, or on the user's own computer. */
+export const isPossibleReturnAddress = (uri: string): boolean => (LOOPBACK.test(uri) ? URL.canParse(uri) : isPlainHttps(uri));
+
 export type ReturnAddress = { uri: string; host: string; thisComputer: boolean };
 
 /**
@@ -161,11 +173,11 @@ export type ReturnAddress = { uri: string; host: string; thisComputer: boolean }
  */
 export function findReturnAddress(app: App, uri: string): ReturnAddress | undefined {
   const withoutPort = (u: string) => u.replace(LOOPBACK, "$1$2");
+  if (!isPossibleReturnAddress(uri)) return undefined; // also a port above 65535
   if (LOOPBACK.test(uri)) {
-    if (!URL.canParse(uri)) return undefined; // a port above 65535
     const listed = app.redirectUris.some((r) => LOOPBACK.test(r) && withoutPort(r) === withoutPort(uri));
     return listed ? { uri, host: new URL(uri).host, thisComputer: true } : undefined;
   }
-  if (!isPlainHttps(uri) || !app.redirectUris.includes(uri)) return undefined;
+  if (!app.redirectUris.includes(uri)) return undefined;
   return { uri, host: new URL(uri).host, thisComputer: false };
 }

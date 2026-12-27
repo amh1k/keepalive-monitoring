@@ -163,6 +163,7 @@ describe("certificate on the monitor's pages", () => {
     renderApp(`/app/monitors/${MID}/edit`);
     await screen.findByLabelText("URL");
     expect(screen.queryByLabelText(LABEL)).toBeNull();
+    await userEvent.type(screen.getByLabelText("Name"), " 2");
     await press("Save changes");
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).not.toHaveProperty("tlsWarnDays");

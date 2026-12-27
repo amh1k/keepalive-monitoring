@@ -343,12 +343,13 @@ func (r *leaderRun) onEvent(payload string) {
 
 // upsertChanged stores a changed monitor. With the same interval it keeps its next run, so a slot
 // that is due but not yet dispatched still goes out; otherwise it moves to its first slot after now.
+// A change never puts the next check off: whoever keeps changing the interval could hold it back for good.
 func (r *leaderRun) upsertChanged(m Monitor, now time.Time) {
-	if it, ok := r.schedule.byID[m.ID]; ok && it.m.IntervalS == m.IntervalS {
-		r.schedule.Upsert(m, it.next)
-		return
+	next := nextSlot(now, m)
+	if it, ok := r.schedule.byID[m.ID]; ok && (it.m.IntervalS == m.IntervalS || it.next.Before(next)) {
+		next = it.next
 	}
-	r.schedule.Upsert(m, nextSlot(now, m))
+	r.schedule.Upsert(m, next)
 }
 
 // resync reloads every monitor and applies the difference by (id, config_version) (D9).

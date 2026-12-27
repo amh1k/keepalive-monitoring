@@ -58,6 +58,11 @@ export function isDbConnectionError(err: unknown): boolean {
   });
 }
 
+/** Postgres can't store the character NUL, as text (22021) or in JSON (22P05). It can be in any text of a request. */
+export const isNulCharacter = (err: unknown): boolean =>
+  someErrorInChain(err, (e) => ["22021", "22P05"].some((c) => e.code === c || e.originalCode === c));
+export const NUL_TEXT = "Text can't contain the character NUL";
+
 const errorBody = (code: string, message: string, details?: unknown) => ({
   error: details === undefined ? { code, message } : { code, message, details },
 });
@@ -83,8 +88,12 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
     res.status(400).json(errorBody("VALIDATION_FAILED", "The request is invalid", err.issues));
     return;
   }
-  // body-parser errors: malformed JSON, too large, bad charset.
-  const e = err as { type?: string; status?: number };
+  if (isNulCharacter(err)) {
+    res.status(400).json(errorBody("VALIDATION_FAILED", NUL_TEXT));
+    return;
+  }
+  // body-parser errors: malformed JSON, too large, bad charset, and zlib's own for a body that isn't really compressed.
+  const e = err as { type?: string; status?: number; code?: unknown };
   if (e?.type === "entity.parse.failed") {
     res.status(400).json(errorBody("VALIDATION_FAILED", "The request body is not valid JSON"));
     return;
@@ -93,7 +102,7 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
     res.status(413).json(errorBody("PAYLOAD_TOO_LARGE", "The request body is too large"));
     return;
   }
-  if (typeof e?.status === "number" && e.status >= 400 && e.status < 500 && typeof e.type === "string") {
+  if (typeof e?.status === "number" && e.status >= 400 && e.status < 500 && (typeof e.type === "string" || /^Z_/.test(String(e.code)))) {
     res.status(e.status).json(errorBody("BAD_REQUEST", "The request could not be read"));
     return;
   }

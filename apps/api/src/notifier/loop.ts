@@ -20,6 +20,9 @@ export type NotifierDeps = {
   accountMail?(row: OutboxRow): { to: string; link?: string } | null;
 };
 
+const isAppChanges = (row: OutboxRow) =>
+  row.channelId === null && (row.payload as { kind?: unknown } | null)?.kind === "app_changes";
+
 const isVerifyEmail = (row: OutboxRow) =>
   row.eventType === "TEST" && (row.payload as { kind?: unknown } | null)?.kind === "verify_email";
 
@@ -47,10 +50,10 @@ export class Notifier {
   async runOnce(): Promise<number> {
     const rows = await this.deps.store.claim(CLAIM_LIMIT);
     // One channel's rows go out one after another in claim order (a DOWN before its RECOVERED);
-    // different channels in parallel.
+    // different channels in parallel. The mails about apps' changes too, one user's after another.
     const byChannel = new Map<string, OutboxRow[]>();
     for (const r of rows) {
-      const key = r.channelId ?? `row:${r.id}`;
+      const key = r.channelId ?? (isAppChanges(r) ? `app:${r.userId}` : `row:${r.id}`);
       const list = byChannel.get(key);
       if (list) list.push(r);
       else byChannel.set(key, [r]);
@@ -104,6 +107,10 @@ export class Notifier {
   private async decideAccountMail(row: OutboxRow): Promise<{ outcome: Outcome | null; type: string; attempted: boolean }> {
     const mail = this.deps.accountMail?.(row) ?? null;
     if (!mail) return { outcome: { kind: "failed", error: "invalid account mail" }, type: "EMAIL", attempted: false };
+    if (isAppChanges(row)) {
+      const delayMs = await this.deps.store.appChangesWaitMs(row);
+      if (delayMs > 0) return { outcome: { kind: "deferred", delayMs }, type: "EMAIL", attempted: false };
+    }
     if (!(await this.deps.store.renew(row))) return { outcome: null, type: "EMAIL", attempted: false };
     const channel: ResolvedChannel = {
       id: "account", userId: row.userId, type: "EMAIL", name: "account", enabled: true, isDemoFeed: false,

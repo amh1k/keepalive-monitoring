@@ -27,6 +27,7 @@ var documentedPermissions = map[string]map[string][]string{
 	"ka_api": {
 		"users": readWrite, "user_identities": readWrite, "refresh_tokens": readWrite, "api_tokens": readWrite,
 		"oauth_grants": readInsUpd, "oauth_codes": readInsUpd, "oauth_tokens": readInsUpd,
+		"monitor_changes": {"SELECT", "INSERT", "UPDATE(undone_at)"}, "app_writes": readInsert,
 		"monitors": readWrite, "heartbeats": readWrite,
 		"regions": readOnly, "probes": readOnly,
 		"notification_channels": readWrite, "notification_policies": readWrite,
@@ -37,7 +38,7 @@ var documentedPermissions = map[string]map[string][]string{
 		"latency_1m": readOnly, "latency_1h": readOnly, "uptime_1h": readOnly,
 		"incidents":        {"SELECT", "UPDATE(status)", "UPDATE(acknowledged_at)", "UPDATE(acknowledged_by)", "DELETE"},
 		"incident_events":  readInsert,
-		"outbox":           {"SELECT", "INSERT", "UPDATE(status)", "UPDATE(attempts)", "UPDATE(next_attempt_at)", "UPDATE(last_error)"},
+		"outbox":           {"SELECT", "INSERT", "UPDATE(status)", "UPDATE(attempts)", "UPDATE(next_attempt_at)", "UPDATE(last_error)", "UPDATE(payload)"},
 		"alert_deliveries": readOnly, "system_events": readOnly,
 		"chaos_sessions": readWrite, "chaos_truth": readInsert,
 	},

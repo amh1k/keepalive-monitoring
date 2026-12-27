@@ -1,13 +1,18 @@
 // Email through Resend (D64). The outbox key is Resend's Idempotency-Key, so a resend after a crash is dropped.
+import type { Mailed } from "../../changes/outages.js";
+import type { MailedChange } from "../../lib/accountmail.js";
 import { emailDayKey, resetEmailDayKey, verifyEmailDayKey } from "../../lib/rediskeys.js";
 
 /** Confirmation emails may use at most this many of the day's emails; the rest stay for alerts (final review C2). */
 export const VERIFY_EMAIL_DAILY_CAP = 20;
 /** Password reset emails' own share, so sign-up spam can't stop resets (D78). password_changed isn't counted here. */
 export const RESET_EMAIL_DAILY_CAP = 20;
+/** Mails about what connected apps changed. Over a cap they wait for the next day: see overCap. */
+export const APP_CHANGES_EMAIL_DAILY_CAP = 30;
+const appChangesEmailDayKey = (d: Date) => emailDayKey(d).replace("ka:email:", "ka:email:app-changes:");
 import { monitorLink } from "../links.js";
-import type { AlertPayload, NoticePayload, TestPayload } from "../payload.js";
-import type { Sender } from "../types.js";
+import type { AlertPayload, NoticePayload, Payload, TestPayload } from "../payload.js";
+import type { Outcome, Sender } from "../types.js";
 import {
   hasHost, invalidPayload, isAlert, isNotice, type Links, linksFor, noticeText, parsePayload, post, regionsLine, type SendContext, utc,
 } from "./common.js";
@@ -46,8 +51,20 @@ function stillWorks(p: TestPayload): string[] {
 const isComplete = (p: TestPayload): boolean => {
   if (p.kind === "verify_email" || p.kind === "confirm_account" || p.kind === "reset_password") return !!p.link;
   if (p.kind === "reset_provider_only") return !!p.providers?.length;
+  if (p.kind === "app_changes") return !!p.link && !!p.changes?.length;
   return true;
 };
+
+const WHAT: Record<Mailed, string> = {
+  paused: "paused", target: "address changed", keyword: "keyword changed", expectStatus: "accepted status codes changed",
+  regions: "regions changed", quorum: "failing regions needed changed", failureThreshold: "more failed rounds needed",
+  intervalS: "checked less often", timeoutMs: "timeout changed", maxLatencyMs: "latency limit changed",
+  recoveryThreshold: "good rounds needed changed", tlsWarnDays: "later certificate warning", schedule: "schedule changed",
+  graceS: "grace time changed", name: "renamed",
+};
+
+const changeLine = (c: MailedChange): string =>
+  `${utc(c.at)}, ${c.app ?? "an app with an unverified name"}: ${c.monitor ?? "a monitor that an app named"}: ${c.what.map((r) => WHAT[r]).join(", ")}`;
 
 /** Fixed texts: nothing the person typed, or anyone could mail any address their own words from our domain (final review C2). */
 function renderAccountMail(p: TestPayload): Message {
@@ -91,6 +108,17 @@ function renderAccountMail(p: TestPayload): Message {
         subject,
         text: `${before.text}\n\n${remove}Settings: ${link}\n\n${after.text}`,
         html: `${before.html}<p>${escapeHtml(remove)}${a(link, "Settings")}.</p>${after.html}`,
+      };
+    }
+    case "app_changes": {
+      const intro = "Apps that you connected changed your monitors. These changes can hide an outage, or make a monitor harder to recognise:";
+      const lines = [...p.changes!.map(changeLine), ...(p.more ? [`and ${p.more} more`] : [])];
+      const after = "You can see and undo them on this page: ";
+      const remove = "To stop an app from making changes, remove it in Settings.";
+      return {
+        subject: "Connected apps changed your Keepalive monitors",
+        text: `${intro}\n\n${lines.map((l) => `- ${l}`).join("\n")}\n\n${after}${link}\n\n${remove}`,
+        html: `<p>${intro}</p><ul>${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul><p>${after}${a(link, "Changes by apps")}</p><p>${remove}</p>`,
       };
     }
     case "test":
@@ -144,9 +172,19 @@ function shareOf(kind: TestPayload["kind"]) {
     case "reset_password":
     case "reset_provider_only":
       return { key: resetEmailDayKey, cap: RESET_EMAIL_DAILY_CAP, error: "EMAIL_RESET_DAILY_CAP" };
+    case "app_changes":
+      return { key: appChangesEmailDayKey, cap: APP_CHANGES_EMAIL_DAILY_CAP, error: "EMAIL_APP_CHANGES_DAILY_CAP" };
     default:
       return null;
   }
+}
+
+const DAY_MS = 24 * 3600 * 1000;
+
+/** A mail over a cap has failed. One about apps' changes is put off to the next UTC day, and collects more until then. */
+function overCap(p: Payload, error: string, now: Date): Outcome {
+  if (p.event !== "TEST" || p.kind !== "app_changes") return { kind: "failed", error };
+  return { kind: "deferred", delayMs: DAY_MS - (now.getTime() % DAY_MS) + 60_000 };
 }
 
 export type Counter = { incr(key: string): Promise<number>; expire(key: string, seconds: number): Promise<unknown> };
@@ -170,11 +208,11 @@ export function emailSender(
           const sk = share.key(ctx.now());
           const used = await redis.incr(sk);
           if (used === 1) await redis.expire(sk, DAY_KEY_TTL_S);
-          if (used > share.cap) return { kind: "failed", error: share.error };
+          if (used > share.cap) return overCap(p, share.error, ctx.now());
         }
         const n = await redis.incr(key);
         if (n === 1) await redis.expire(key, DAY_KEY_TTL_S);
-        if (n > cfg.emailDailyCap) return { kind: "failed", error: "EMAIL_DAILY_CAP" };
+        if (n > cfg.emailDailyCap) return overCap(p, "EMAIL_DAILY_CAP", ctx.now());
       } catch {
         // Redis down: send anyway. Resend's own quota still bounds the day.
       }

@@ -54,9 +54,171 @@
   color: var(--muted);
 }
 
+/* These two are not the quiet second line of a fact. */
+.facts dd .plain {
+  color: inherit;
+}
+
+/* Without a proven host, the address is the one thing that is known. */
+.facts dd .first {
+  color: inherit;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
 .warn {
   padding: 12px 14px;
   border: 1px solid var(--accent);
+}
+
+/* What the app may do. Every option is a row with a square cell, as the form's checkboxes are. */
+.choice {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.choice legend {
+  padding: 0 0 8px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.panel .note {
+  margin-bottom: 10px;
+  font-size: 15px;
+}
+
+.option {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 2px 12px;
+  position: relative;
+  padding: 12px 14px;
+  border: 1px solid var(--line-2);
+}
+
+.option + .option {
+  border-top: 0;
+}
+
+.option label {
+  font-weight: 500;
+  cursor: pointer;
+}
+
+/* The whole row can be pressed. */
+.option label::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.on {
+  background: var(--night);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.off label {
+  cursor: not-allowed;
+  color: var(--muted);
+}
+
+.about {
+  grid-column: 2;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.why {
+  display: block;
+  margin-top: 6px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.option input,
+.monitors input {
+  appearance: none;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 3px 0 0;
+  border: 1px solid var(--edge);
+  background: transparent;
+  cursor: pointer;
+}
+
+.option input:checked,
+.monitors input:checked {
+  background: var(--day);
+  box-shadow: inset 0 0 0 3px var(--panel);
+}
+
+.option input:disabled,
+.monitors input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.risk {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+}
+
+.panel .risk b {
+  font: 600 15px/1.4 var(--sans);
+  color: var(--accent);
+}
+
+.panel .risk p {
+  font-size: 14px;
+}
+
+.panel .count {
+  padding: 12px 0 6px;
+  font: 13px var(--mono);
+  color: var(--muted);
+}
+
+/* Twenty monitors must not push the buttons off the page. */
+.monitors {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 300px;
+  overflow-y: auto;
+  border: 1px solid var(--line-2);
+}
+
+.monitors li + li {
+  border-top: 1px solid var(--line);
+}
+
+.monitors label {
+  display: flex;
+  gap: 12px;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+
+.panel .monitors b {
+  display: block;
+  font: 500 15px/1.4 var(--sans);
+}
+
+.monitors label span span {
+  display: block;
+  font: 12px/1.5 var(--mono);
+  color: var(--muted);
 }
 
 .actions {

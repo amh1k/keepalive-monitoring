@@ -1,8 +1,11 @@
 import {
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
+  type InfiniteData,
   type QueryClient,
+  type UseInfiniteQueryResult,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -12,6 +15,8 @@ import { api, ApiError } from "./client";
 import { holdPingUrl } from "./pingUrl";
 import type {
   ApiToken,
+  AppChange,
+  AppChanges,
   TokenScope,
   Provider,
   SignInMethods,
@@ -58,6 +63,10 @@ export const keys = {
   regressions: (id: string) => ["monitors", id, "regressions"] as const,
   tokens: ["tokens"] as const,
   connections: ["connections"] as const,
+  /** Both of the next two start with this. */
+  appChanges: ["appChanges"] as const,
+  appChangeList: ["appChanges", "list"] as const,
+  unseenChanges: ["appChanges", "unseen"] as const,
   /** Every incident query starts with this, so one invalidation reaches lists, counts and pages. */
   incidentsAll: ["incidents"] as const,
   incidents: (f: IncidentFilter) => ["incidents", "list", f.status, f.monitorId ?? null] as const,
@@ -188,6 +197,8 @@ export function useUpdateMonitor(id: string): UseMutationResult<MonitorDetail, A
     mutationFn: async (patch) => (await api<{ monitor: MonitorDetail }>(base(id), { method: "PATCH", json: patch })).monitor,
     onSuccess: async (m) => {
       qc.setQueryData(keys.monitor(id), withAsOf(m));
+      // What an app set may be the user's now, and can't be undone.
+      void qc.invalidateQueries({ queryKey: keys.appChanges });
       // Its services may have changed.
       void qc.invalidateQueries({ queryKey: keys.deploys(id) });
       await qc.invalidateQueries({ queryKey: keys.monitors, exact: true });
@@ -202,7 +213,10 @@ function usePauseToggle(id: string, action: "pause" | "resume"): UseMutationResu
       const { monitor } = await api<{ monitor: MonitorDetail }>(`${base(id)}/${action}`, { method: "POST" });
       qc.setQueryData(keys.monitor(id), withAsOf(monitor));
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.monitors, exact: true }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: keys.appChanges });
+      return qc.invalidateQueries({ queryKey: keys.monitors, exact: true });
+    },
   });
 }
 
@@ -610,6 +624,65 @@ export function useRemoveConnection(): UseMutationResult<void, ApiError, string>
       qc.setQueryData<Connection[]>(keys.connections, (old) => old?.filter((c) => c.id !== id));
     },
     onSettled: () => void qc.invalidateQueries({ queryKey: keys.connections }),
+    ...AT_ONCE,
+  });
+}
+
+/* ---------- What connected apps changed ---------- */
+
+const appChanges = (before = "") => api<AppChanges>(`/api/v2/app-changes${before && `?before=${encodeURIComponent(before)}`}`);
+
+/** Newest first, a page at a time. */
+export function useAppChanges(): UseInfiniteQueryResult<InfiniteData<AppChanges>, ApiError> {
+  return useInfiniteQuery({
+    queryKey: keys.appChangeList,
+    queryFn: ({ pageParam }) => appChanges(pageParam),
+    initialPageParam: "",
+    getNextPageParam: (last) => (last.more ? last.changes.at(-1)?.id : undefined),
+  });
+}
+
+/** How many changes that can hide an outage the user hasn't seen. Stops asking after an error: an older API has no such list. */
+export function useUnseenChanges(enabled: boolean): number {
+  const { data } = useQuery({
+    queryKey: keys.unseenChanges,
+    queryFn: async () => (await appChanges()).unseenRisky,
+    enabled,
+    ...SAFETY_NET,
+    retry: false,
+    refetchInterval: (q) => (q.state.status === "error" ? false : SAFETY_NET.refetchInterval),
+  });
+  return data ?? 0;
+}
+
+export function useChangesSeen(): UseMutationResult<{ unseenRisky: number }, ApiError, string> {
+  const qc = useQueryClient();
+  return useMutation({
+    /** The id of the newest change that was on the page. */
+    mutationFn: (newest) => api<{ unseenRisky: number }>("/api/v2/app-changes/seen", { method: "POST", json: { newest }, timeoutMs: TIMEOUT_MS }),
+    onSuccess: ({ unseenRisky }) => {
+      qc.setQueryData(keys.unseenChanges, unseenRisky);
+      qc.setQueryData<InfiniteData<AppChanges>>(keys.appChangeList, (old) =>
+        old && { ...old, pages: old.pages.map((p) => ({ ...p, unseenRisky })) });
+    },
+    ...AT_ONCE,
+  });
+}
+
+export function useUndoChange(id: string): UseMutationResult<AppChange, ApiError, void> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () =>
+      (await api<{ change: AppChange }>(`/api/v2/app-changes/${encodeURIComponent(id)}/undo`, { method: "POST", timeoutMs: TIMEOUT_MS })).change,
+    onSuccess: (change) => {
+      qc.setQueryData<InfiniteData<AppChanges>>(keys.appChangeList, (old) =>
+        old && { ...old, pages: old.pages.map((p) => ({ ...p, changes: p.changes.map((c) => (c.id === id ? change : c)) })) });
+    },
+    onSettled: () => {
+      // An earlier change may be possible to undo now. After an error the list says why this one isn't.
+      void qc.invalidateQueries({ queryKey: keys.appChangeList });
+      void qc.invalidateQueries({ queryKey: keys.monitors });
+    },
     ...AT_ONCE,
   });
 }

@@ -89,16 +89,20 @@ type ScheduleChange = {
 /**
  * Stores a schedule and re-arms in one statement; does nothing when the values are the stored ones. A period
  * replaces an expression and the other way round. The scheduler's answer to the old schedule is cleared, so
- * the next one it writes belongs to this schedule.
+ * the next one it writes belongs to this schedule. `marks`: the new set_by_app, for a change by a connected app.
  */
-export async function changeSchedule(tx: Prisma.TransactionClient, monitorId: string, s: ScheduleChange): Promise<void> {
+export async function changeSchedule(
+  tx: Prisma.TransactionClient, monitorId: string, s: ScheduleChange, marks?: Record<string, string>,
+): Promise<void> {
   const period = s.periodS ?? null;
   const expr = s.cronExpr ?? null;
   const zone = s.timezone ?? null;
   const grace = s.graceS ?? null;
+  const setByApp = marks ? JSON.stringify(marks) : null;
   await tx.$executeRaw`
     UPDATE heartbeats h SET
       period_s = n.period_s, cron_expr = n.cron_expr, timezone = n.timezone, grace_s = n.grace_s,
+      set_by_app = coalesce(${setByApp}::jsonb, h.set_by_app),
       next_due_at = NULL, schedule_error = NULL,
       armed_at = now(), published_ping_at = h.last_ping_at, processed_ping_at = h.last_ping_at
     FROM (

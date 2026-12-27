@@ -1,14 +1,15 @@
 // Account mail (email confirmation, password reset): no channel, so the address travels in the outbox payload,
 // sealed with the channel key ring. A reset link takes over an account, so it is sealed too. Only the notifier
 // opens them.
+import type { Mailed } from "../changes/outages.js";
 import { AAD_ACCOUNT_EMAIL, AAD_ACCOUNT_LINK, decrypt, encrypt, type KeyRing } from "./secrets.js";
 
-export const ACCOUNT_MAIL_KINDS = ["confirm_account", "reset_password", "reset_provider_only", "password_changed"] as const;
+export const ACCOUNT_MAIL_KINDS = ["confirm_account", "reset_password", "reset_provider_only", "password_changed", "app_changes"] as const;
 export type AccountMailKind = (typeof ACCOUNT_MAIL_KINDS)[number];
 
 export type AccountMailPayload = {
   v: 1; event: "TEST"; kind: AccountMailKind; channelName: "account"; toEnc: string; keyId: number;
-  /** confirm_account; password_changed: the Settings page, when something is listed. */
+  /** confirm_account; password_changed: the Settings page, when something is listed; app_changes: the list of changes. */
   link?: string;
   /** reset_password only, sealed with the same key as toEnc. */
   linkEnc?: string;
@@ -18,7 +19,20 @@ export type AccountMailPayload = {
   apiTokens?: number;
   /** password_changed only: how many of them can read the account's monitors. Never 0. */
   readTokens?: number;
+  /** app_changes only: one per app and monitor, at most MAILED_CHANGES. */
+  changes?: MailedChange[];
+  /** app_changes only: how many changes there was no place for. Never 0. */
+  more?: number;
 };
+
+/** A mail has this many lines. */
+export const MAILED_CHANGES = 20;
+/**
+ * What a connected app changed about one monitor (changes/outages.ts), and when it did so last. Nothing in it was
+ * written by the app: `app` is the host of its document, null when it only registered, and `monitor` is null when an app
+ * wrote the name.
+ */
+export type MailedChange = { at: string; app: string | null; monitorId: string; monitor: string | null; what: Mailed[] };
 
 /** What still opens an account after a password reset. */
 export type RemainingAccess = { linked: ("github" | "google")[]; apiTokens: number; readTokens?: number };
@@ -27,7 +41,8 @@ export type AccountMail =
   | { kind: "confirm_account"; link: string }
   | { kind: "reset_password"; link: string }
   | { kind: "reset_provider_only"; providers: ("github" | "google")[] }
-  | { kind: "password_changed"; access: RemainingAccess; settings: string };
+  | { kind: "password_changed"; access: RemainingAccess; settings: string }
+  | { kind: "app_changes"; changes: MailedChange[]; more: number; list: string };
 
 export function accountMailPayload(ring: KeyRing, to: string, mail: AccountMail): AccountMailPayload {
   const { keyId, data } = encrypt(ring, Buffer.from(to, "utf8"), AAD_ACCOUNT_EMAIL);
@@ -39,6 +54,8 @@ export function accountMailPayload(ring: KeyRing, to: string, mail: AccountMail)
       return { ...base, linkEnc: encrypt(ring, Buffer.from(mail.link, "utf8"), AAD_ACCOUNT_LINK).data.toString("base64") };
     case "reset_provider_only":
       return { ...base, providers: mail.providers };
+    case "app_changes":
+      return { ...base, link: mail.list, changes: mail.changes, ...(mail.more && { more: mail.more }) };
     case "password_changed": {
       const { linked, apiTokens, readTokens } = mail.access;
       if (!linked.length && !apiTokens) return base;

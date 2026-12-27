@@ -139,6 +139,11 @@ func TestLinksToAnotherUsersDataAreRefused(t *testing.T) {
 				return exec(ctx, tx, `INSERT INTO status_page_monitors (status_page_id, monitor_id, user_id, display_name, position)
 				                      VALUES ($1, $2, $3, 'API', 0)`, to.statusPage, me.monitor, me.user)
 			}},
+		{"app's change of a monitor", "monitor_changes_monitor_id_user_id_fkey",
+			func(ctx context.Context, tx pgx.Tx, me, to account) error {
+				return exec(ctx, tx, `INSERT INTO monitor_changes (monitor_id, user_id, grant_id, app_name, kind, changes, risky)
+				                      VALUES ($1, $2, gen_random_uuid(), 'App', 'PAUSED', '{}', true)`, to.monitor, me.user)
+			}},
 		{"regression on a monitor", "regressions_monitor_id_user_id_fkey",
 			func(ctx context.Context, tx pgx.Tx, me, to account) error {
 				return exec(ctx, tx, `INSERT INTO regressions (monitor_id, user_id, region, changepoint_at, before_ms, after_ms)
