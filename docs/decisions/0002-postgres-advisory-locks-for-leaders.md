@@ -9,7 +9,7 @@ The scheduler and the evaluator each run twice, so that one can take over from t
 
 ## Decision
 
-Each replica opens its own Postgres connection and calls `pg_advisory_lock`. One gets the lock and leads. The other waits inside Postgres. When the leader's connection ends, Postgres releases the lock and the waiting replica continues.
+Each replica opens its own Postgres connection and calls `pg_try_advisory_lock`. One gets the lock and leads. The other asks again every 250 milliseconds. When the leader's connection ends, Postgres releases the lock and the next question gets it.
 
 The leader checks its connection every second and stops work if the check fails.
 
@@ -17,7 +17,7 @@ The leader checks its connection every second and stops work if the check fails.
 
 **Good**
 
-- No extra service is needed, and the standby doesn't poll.
+- No extra service is needed.
 - There is no lease to renew. A crashed leader's lock is released when its connection closes.
 
 **Bad**
@@ -26,6 +26,10 @@ The leader checks its connection every second and stops work if the check fails.
 - Two leaders can still overlap briefly. Writes must be safe to repeat, which unique keys and conditional updates provide.
 - Without Postgres there is no leader, so no checks are sent. The rounds have a gap (D20).
 - Both replicas run on one server. This protects against a crashed process, not a lost server.
+
+## Changed in December 2026
+
+The standby first waited inside Postgres with `pg_advisory_lock`, which needs no repeated question. The load test showed the price. A waiting statement keeps its snapshot open, so vacuum can't remove any row that died after the wait began, in any table. A standby waits until the next deploy or takeover. `monitor_state` grew to 343 MB for 4,000 monitors, and queries became slower by the hour. Asking every 250 milliseconds makes a takeover up to a quarter of a second slower. The numbers are in the [report](../reports/2026-12-chaos-and-load.md#the-first-limit-was-a-bug).
 
 ## Sources
 

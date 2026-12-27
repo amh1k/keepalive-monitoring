@@ -6,8 +6,7 @@ import (
 )
 
 // The lock connection's Postgres settings are whole milliseconds, derived from CheckInterval. A
-// shorter interval would round down to 0, which turns idle_session_timeout and
-// client_connection_check_interval off.
+// shorter interval would round down to 0, which turns idle_session_timeout off.
 func TestCheckIntervalIsAtLeastOneMillisecond(t *testing.T) {
 	for _, tc := range []struct{ in, want time.Duration }{
 		{0, time.Second}, // default
