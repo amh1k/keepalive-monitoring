@@ -18,9 +18,9 @@ Everything here was measured on 26 and 27 December 2026 on one laptop, not on th
 **How many monitors it carries** (100 to 4,000 monitors, production's memory settings, on a laptop):
 
 - With 2 CPUs every limit held up to 4,000 monitors, the largest size tested. 1,000 monitors used 0.19 CPU and 674 MB.
-- With 0.4 CPU, the assumed minimum when the server has no CPU credits left, 300 monitors were fine as long as nobody used the dashboard, and 600 were slightly too slow.
+- With 0.4 CPU, the assumed minimum when the server has no CPU credits left, 300 monitors were fine as long as nobody used the dashboard, apart from one slow batch in one of ten runs. 600 were slightly too slow.
 - With 0.4 CPU and 20 people on the dashboard, requests failed at every size. Signing in costs the most. At 600 monitors both leaders stepped down and 150 of 3,401 rounds had too few results (Unknown).
-- With 300 monitors at 0.4 CPU and visitors, both runs with the changed standby broke the 5-second limit for deciding a round (8.5 and 8.9 seconds). Both runs of the old version kept it (3.2 and 4.5 seconds). [The cause is not proven](#with-04-cpu).
+- With 300 monitors at 0.4 CPU and visitors, runs of the same version differ more than the versions do: between 0 and 351 failed requests. So the tests don't show whether the changed standby makes this overload better or worse ([details](#three-versions-of-the-standby)).
 - The disk is the next limit: about 1,500 monitors would fill 60 GB within a month or so (calculated).
 - The tests found two bugs. A waiting standby stopped Postgres from cleaning up, so tables grew by the hour. An evaluator that started while Redis was full never recovered. Both are fixed in the code, not yet on the live server.
 - While Redis is full, the limit for wrong passwords is off. That is not fixed.
@@ -114,7 +114,7 @@ Ten incidents are expected in each run. In all 42 runs all ten opened and were r
 
 Postgres itself answered again 0.8 to 2.4 seconds after its restart began, Redis 1.3 to 3.7 seconds. The harness asks who leads every 150 milliseconds, so those times are exact to about that.
 
-These runs used the version in which the standby waits for the lock inside Postgres. [Pull request 29](https://github.com/amh1k/keepalive-monitoring/pull/29) changed that to a question every 250 milliseconds. One run of each kind with the change: a new scheduler leader after 0.30 seconds and a new evaluator leader after 0.22 seconds. Nothing was missed, lost or counted twice. 15 checks were sent twice after the scheduler was killed. [Pull request 30](https://github.com/amh1k/keepalive-monitoring/pull/30) then made it one question a second, so a takeover can now take up to about a second longer. That version is not measured yet.
+These runs used the version in which the standby waits for the lock inside Postgres. [Pull request 29](https://github.com/amh1k/keepalive-monitoring/pull/29) changed that to a question every 250 milliseconds. One run of each kind with the change: a new scheduler leader after 0.30 seconds and a new evaluator leader after 0.22 seconds. Nothing was missed, lost or counted twice. 15 checks were sent twice after the scheduler was killed. [Pull request 30](https://github.com/amh1k/keepalive-monitoring/pull/30) then made it one question a second, so a takeover can now take up to about a second longer. The time to a new leader was not measured with that version.
 
 ### What the runs don't include
 
@@ -132,7 +132,7 @@ These runs used the version in which the standby waits for the lock inside Postg
 - The database held two days of made-up history for 300 monitors before the first run (2.6 million results).
 - Each size ran for 6 minutes without visitors and 6 minutes with 20 simulated visitors who open the dashboard's pages. The tables show the part with visitors.
 - Limits: the spec's targets for delay (21 seconds), decision (5 seconds) and alert (30 seconds), and our own for the dashboard: 95% of answers within 1 second, no failed request.
-- The images were built from commit `bc2b97c`, as in the chaos tests. The runs "with the fix" use the Go services from commit `aa82ff8`.
+- The images were built from commit `bc2b97c`, as in the chaos tests. For the changed standby the Go services were built from commit `aa82ff8` (pull request 29) and `3df350d` (pull request 30). They differ from each other and from the old version only in the code for the leader lock.
 - Harness: [`tests/load`](../../tests/load/run.ts). `npm run load:up`, `load:seed`, `load:run`.
 
 ### With 2 CPUs
@@ -155,19 +155,38 @@ No limit was broken, no round was missed and no request failed. 4,000 was the la
 | 100 | old version, up for 2 hours | 2.3 s | 9.0 s | **6.5 s** | **20 of 1,322** | 20 |
 | 300 | old version, up for 2 hours | 3.2 s | 7.3 s | **3.4 s** | **1 of 1,335** | 20 |
 | 600 | old version, up for 2 hours | **82.8 s** | **72.1 s** | **15 s** (the visitor gives up) | **343 of 631** | 7 |
-| 300 | old version, fresh start | 4.5 s | 6.3 s | **7.8 s** | **30 of 1,327** | 20 |
-| 300 | with the fix, fresh start, first run | **8.5 s** | 8.5 s | **15 s** | **282 of 595** | 5 |
-| 300 | with the fix, fresh start, second run | **8.9 s** | 12.5 s | **15 s** | **305 of 661** | 6 |
 
-"The fix" is the one described in the next section.
+These three runs used the old version of the standby. 300 monitors ran nine more times, see [below](#three-versions-of-the-standby).
 
-- Without visitors, 100 and 300 monitors kept every limit in every run. 600 broke the first one: 99% of rounds were decided within 5.4 seconds instead of 5.
+- Without visitors, 100 and 300 monitors kept every limit, with one exception: in one of the ten runs with 300, a single batch of 50 rounds was decided after 5.1 seconds. The cause is not known. 600 broke the first one: 99% of rounds were decided within 5.4 seconds instead of 5.
 - **With 20 visitors the dashboard was too slow at every size**, already at 100 monitors. The number of monitors is not what decides this.
-- **Signing in is the weak point.** The API checks a password with bcrypt, which is slow on purpose: a quarter to half a second of a full laptop CPU for each attempt. 20 people signing in within 40 seconds, plus their pages, need more than 0.4 CPU has left. Sign-ins then take longer than 15 seconds, the visitors give up and try again, and the API still works on the old attempts. In the three worst runs only 5, 6 and 7 of 20 ever got in.
-- **The fix may make this overload worse. The cause is not proven.** With 300 monitors, the old version ran once after two hours and once from a fresh start. Both kept the limits for checks and alerts, and the fresh one recovered after two minutes. The version with the fix ran twice, each time from a fresh start. Both runs broke the 5-second limit, and neither recovered within six minutes. A waiting standby used about 0.006 CPU for its four questions a second, where it used none before. For both standbys that is 3% of 0.4 CPU. After these runs, [pull request 30](https://github.com/amh1k/keepalive-monitoring/pull/30) changed it to one question a second. That version is not measured yet. Without visitors every limit held in all of these runs.
+- **Signing in is the weak point.** The API checks a password with bcrypt, which is slow on purpose: a quarter to half a second of a full laptop CPU for each attempt. 20 people signing in within 40 seconds, plus their pages, need more than 0.4 CPU has left. Sign-ins then take longer than 15 seconds, the visitors give up and try again, and the API still works on the old attempts. In the bad runs between 0 and 8 of 20 ever got in.
 - **At 600 with visitors both leaders failed their own health check, stepped down, and the standbys took over.** 150 of the 3,401 rounds in that part ended as Unknown: one batch, due 11 seconds before the scheduler stepped down. 300 of its 450 results are missing, two of three per round on average. The scheduler most likely stepped down before it had sent the whole batch; that is inferred from the times, not proven. In the other runs no round was Unknown.
 - In all of these runs every round was closed and no alert was lost.
-- A series stops at the first size that breaks a limit for checks or alerts. So 1,000 monitors at 0.4 CPU was never run, and with the fix neither was 600.
+- A series stops at the first size that breaks a limit for checks or alerts. So 1,000 monitors at 0.4 CPU was never run, and with the changed standby neither was 600.
+
+### Three versions of the standby
+
+The standby was changed twice, because of the bug in the next section. The first runs looked as if the change made the overload worse, so all three versions were compared: 300 monitors, 0.4 CPU, 20 visitors, each run from a fresh start.
+
+| Version | Run (27 December, UTC) | Round decided within (99%) | Dashboard answer within (95%) | Failed requests | Signed in by the end, of 20 |
+|---|---|---|---|---|---|
+| Old: waits inside Postgres | 06:13 | 4.5 s | **7.8 s** | **30 of 1,327** | 20 |
+| | 10:38, compared | **10.2 s** | **7.7 s** | **46 of 1,297** | 20 |
+| | 13:50, compared | **16.2 s** | **15 s** | **351 of 377** | 0 |
+| [Pull request 29](https://github.com/amh1k/keepalive-monitoring/pull/29): asks four times a second | 05:53 | **8.5 s** | **15 s** | **282 of 595** | 5 |
+| | 06:44 | **8.9 s** | **15 s** | **305 of 661** | 6 |
+| | 10:55, compared | **7.0 s** | **15 s** | **221 of 745** | 8 |
+| | 13:33, compared | 0.9 s | **1.4 s** | 0 of 1,349 | 20 |
+| [Pull request 30](https://github.com/amh1k/keepalive-monitoring/pull/30): asks once a second | 12:58, compared | **15.6 s** | **15 s** | **310 of 527** | 3 |
+| | 13:16, compared | 3.5 s | **7.6 s** | **19 of 1,354** | 20 |
+
+- **No version is shown to be better or worse.** In the six runs of the comparison, every version had one run in which everybody signed in and one in which most didn't. Two runs of the same version differ more than the versions do.
+- **A run goes one of two ways.** Either all 20 visitors get in and failures stop within two minutes, or sign-ins keep failing for the whole six minutes. In the bad runs the API used 0.24 to 0.28 CPU, in the good ones 0.08 to 0.14. The likely reason is the password checks: attempts that have been given up still cost CPU, and that slows down the next ones.
+- **The first runs did look worse for the changed standby**, and an earlier version of this report said that only those broke the 5-second limit. That is no longer true: the old version broke it in both later runs. Over all runs from a fresh start, sign-in got stuck in 1 of 3 runs of the old version, 3 of 4 with pull request 29 and 1 of 2 with pull request 30. That is too few to tell a difference from chance.
+- **This doesn't prove that the versions are equal.** Two runs each can't rule out that one of them gets stuck more often. That would take many more runs.
+- Without visitors, a waiting standby used no measurable CPU in the old version, 0.004 to 0.007 with pull request 29 and 0.001 to 0.002 with pull request 30.
+- The six runs were not made in one sitting. The order was old, 29, 30, 30, 29, old. The laptop shut down at 11:13 during the third run. That run was aborted before it measured anything, and it was repeated. A first restart at 12:53 failed: the check of the CPU limit saw only 0.24 of 0.4 CPU in use and refused to go on, probably because the test container started slowly after the boot. The last four runs began at 12:58. They ran on a freshly started machine, the first two didn't.
 
 ### A bug that made the database slower by the hour
 
@@ -181,7 +200,7 @@ The cause was the standby of the scheduler and of the evaluator. Both waited for
 
 Production had the same fault. On 27 December at 05:12 UTC both standbys had been waiting for 12 hours and 54 minutes. `monitor_state` held 23 live and 1,873 dead rows in 12 MB, after about 13,800 autovacuum runs. With 6 monitors nobody noticed.
 
-The fix is in [pull request 29](https://github.com/amh1k/keepalive-monitoring/pull/29): the standby asks for the lock and holds nothing between two questions. In the measured version it asked every 250 ms. Since [pull request 30](https://github.com/amh1k/keepalive-monitoring/pull/30) it asks once a second.
+The fix is in [pull request 29](https://github.com/amh1k/keepalive-monitoring/pull/29): the standby asks for the lock and holds nothing between two questions. In the version measured here it asked every 250 ms. Since [pull request 30](https://github.com/amh1k/keepalive-monitoring/pull/30) it asks once a second.
 
 | 300 monitors, 0.4 CPU, without visitors | Closing the rounds of a batch | Saving the monitors' state | CPUs used by Postgres |
 |---|---|---|---|
@@ -192,6 +211,7 @@ The fix is in [pull request 29](https://github.com/amh1k/keepalive-monitoring/pu
 
 - **The table doesn't compare before and after the fix.** The large difference is between the old version after hours and the old version after a fresh start. A fresh start makes the old version fast again, because the waiting statements end with it. It became slow only with time.
 - What is shown for the fix: the standbys keep no snapshot open, and vacuum works. After the two runs with the fix `monitor_state` had 816 and 493 dead rows. Finding the open rounds read 38 pages after the first and 71 after the second, when the newest part of `rounds` held 4,119 dead rows. Vacuum makes the space usable again but doesn't give it back: the `monitor_state` file stayed at 317 MB. A run of several hours with the fix was not made.
+- In the six later runs from a fresh start, closing the rounds took 32 and 37 ms with the old version, 10 and 23 ms with pull request 29, and 8 and 45 ms with pull request 30.
 - A part of the 413 ms can have another cause. The series before it had written many more rounds on the same day.
 
 ### Why some dashboard pages were slow
@@ -214,7 +234,7 @@ What follows from this:
 - **No index is missing.** Both queries use one. Compression had not started, because the data was younger than 3 days. The made-up history is stored by time like real results, so the way it was loaded doesn't explain it.
 - **The vacuum bug is not the explanation.** Freshly started, with and without the fix, these queries were slow under load too.
 
-What a user sees: with CPU credits left, nothing, up to 4,000 monitors in this test. Without credits and with 20 people on the dashboard, a monitor's page took 3 seconds in the middle and 15 at worst with 100 monitors, and in the worst runs about half of all requests ended without an answer. Checks and alerts went on, later than they should.
+What a user sees: with CPU credits left, nothing, up to 4,000 monitors in this test. Without credits and with 20 people on the dashboard, a monitor's page took 3 seconds in the middle and 15 at worst with 100 monitors, and in the worst run with 300 monitors 351 of 377 requests ended without an answer. Checks and alerts went on, later than they should.
 
 Suggestions, not done here:
 
@@ -253,11 +273,11 @@ Both evaluators were stopped while the checks went on. Results then wait in Redi
 
 ### What the load runs don't include
 
-- Another agent edited files and ran single tests on the same laptop. The machine used 0.6 to 2 of its 8 cores on average during the runs, the test itself included.
+- Another agent edited files and ran single tests on the same laptop. The machine used 0.5 to 2 of its 8 cores on average during the runs, the test itself included.
 - Caddy, the metrics collector and the demo target didn't run. The notifier ran in development mode, because production mode refuses a local receiver.
 - Statement times were recorded in Postgres, which costs a little CPU.
-- Every case ran once, except 300 monitors with the fix, which ran twice. Small differences between two rows mean nothing, and the runs with visitors at 0.4 CPU vary a lot.
-- Before the last two runs at 0.4 CPU (the old version from a fresh start, and the second with the fix), `latency_1m` had been compressed for a trial, unpacked and put back in the order of time. The chart's query then read 1,455 pages instead of 1,500 to 1,630.
+- Every case ran once, except 300 monitors at 0.4 CPU, which ran ten times in three versions. Small differences between two rows mean nothing, and the runs with visitors at 0.4 CPU vary a lot.
+- Before all but the first run from a fresh start (05:53), `latency_1m` had been compressed for a trial, unpacked and put back in the order of time. The chart's query then read 1,455 pages instead of 1,500 to 1,630.
 - The raw result files are not in the repository.
 
 ## What was not tested
