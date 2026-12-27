@@ -24,7 +24,7 @@ Check results go from the scheduler to the evaluator, and alerts go from the eva
 
 - Redis syncs its log to disk once a second. A crash can lose about one second of results. A lost result is a missing vote, not a failure.
 - The backlog is limited by memory. The scheduler stops appending at 800,000 entries or 12 hours, buffers 10,000 results, then drops the oldest.
-- The entry limit was sized for 768 MB of Redis memory. The settings for a 2 GB server allow 128 MB, so memory would probably run out first (estimated from the spec's 500 bytes per entry). Redis then refuses writes, including those of the rate limits.
+- The entry limit was sized for 768 MB of Redis memory. The settings for a 2 GB server allow 128 MB, so memory runs out first. Measured: 280 bytes per entry, so 128 MB last about 2.8 hours with 1,000 monitors while no evaluator works. Redis then refuses writes. Results are lost, live updates don't open, and the limit for wrong passwords stops working ([report](../reports/2026-12-chaos-and-load.md#when-redis-is-full)).
 - One stream has one active evaluator. More throughput would need several streams, which isn't built.
 
 ## Sources

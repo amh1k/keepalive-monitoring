@@ -28,7 +28,8 @@ Results and rounds are stored in the same Postgres 16 database as users, monitor
 - Results that arrive very late need a separate job to update the summaries.
 - A restore needs extra TimescaleDB steps.
 - Prisma can't describe these features, so the schema is plain SQL.
-- The planned compression of about 10 times is an estimate and hasn't been measured.
+- Compression made one day of made-up results about 17 times smaller. Real results vary more and haven't been measured.
+- The summary per minute, `latency_1m`, isn't compressed and is kept for 30 days. It becomes the largest table ([report](../reports/2026-12-chaos-and-load.md#disk)).
 
 ## Sources
 

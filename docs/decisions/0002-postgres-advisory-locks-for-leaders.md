@@ -29,7 +29,7 @@ The leader checks its connection every second and stops work if the check fails.
 
 ## Changed in December 2026
 
-The standby first waited inside Postgres with `pg_advisory_lock`, which needs no repeated question. The load test showed the price. A waiting statement keeps its snapshot open, so vacuum can't remove any row that died after the wait began, in any table. A standby waits until the next deploy or takeover. `monitor_state` grew to 343 MB for 4,000 monitors, and queries became slower by the hour. Asking every 250 milliseconds makes a takeover up to a quarter of a second slower. The numbers are in the [report](../reports/2026-12-chaos-and-load.md#the-first-limit-was-a-bug).
+The standby first waited inside Postgres with `pg_advisory_lock`, which needs no repeated question. The load test showed the price. A waiting statement keeps its snapshot open, so vacuum can't remove any row that died after the wait began, in any table. A standby waits until the next deploy or takeover. `monitor_state` grew to 343 MB for 4,000 monitors, and closing rounds became slower by the hour. Asking every 250 milliseconds makes a takeover up to a quarter of a second slower. The numbers are in the [report](../reports/2026-12-chaos-and-load.md#a-bug-that-made-the-database-slower-by-the-hour).
 
 ## Sources
 

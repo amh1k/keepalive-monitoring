@@ -21,7 +21,7 @@ The core runs on one AWS Lightsail server with 2 GB of memory in Frankfurt, with
 
 - The server costs about $12 a month. The spec planned about $1 for everything.
 - The server is a single point of failure. The standby replicas are on the same machine.
-- Memory is tight. Postgres and Redis need reduced settings. In a local test with 300 monitors, the containers used about 850 MB at most. CPU was the limit in that test, not memory.
+- Memory is tight. Postgres and Redis need reduced settings. In the load test the services needed at most 772 MB with 4,000 monitors and 2 CPUs. With 0.4 CPU, the assumed minimum without CPU credits, CPU was the limit and not memory ([report](../reports/2026-12-chaos-and-load.md#with-04-cpu)).
 - The core and the probes now both depend on AWS.
 
 ## Sources

@@ -22,6 +22,7 @@ A taken row is reserved for 60 seconds. If the notifier crashes, the row becomes
 **Bad**
 
 - An alert can arrive twice. This happens when the notifier crashes after sending but before recording it, or when a receiver accepts the message but answers too late. Email and webhook messages carry the key, so the receiver can drop a repeat. Discord and Slack messages don't.
+- Measured: when the notifier was killed while sending, 1 or 2 of 20 alerts arrived twice, about 60 seconds apart. No alert was lost in 42 runs ([report](../reports/2026-12-chaos-and-load.md#alerts)).
 - An alert can still fail. After 8 attempts, or a permanent error such as a deleted webhook, the row is marked `FAILED`. The user can retry it.
 - The notifier asks Postgres for work every second. A Redis message wakes it earlier.
 
