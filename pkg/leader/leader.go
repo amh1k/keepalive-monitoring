@@ -1,10 +1,15 @@
 // Package leader runs a function on exactly one replica of a service at a time, using a Postgres
 // session advisory lock (docs/PRODUCT_SPEC.md section 6.5).
 //
-// Every replica opens its own connection and calls pg_advisory_lock(key). Postgres grants the lock
-// to one connection; the others' calls simply wait inside Postgres (no polling). The lock belongs
-// to the connection, so when the leader's process or connection dies, Postgres releases it and the
-// next waiter's call returns: that replica is the new leader.
+// Every replica opens its own connection and calls pg_try_advisory_lock(key). Postgres grants the lock
+// to one connection; the others ask again every quarter of CheckInterval. The lock belongs to the
+// connection, so when the leader's process or connection dies, Postgres releases it and the next
+// replica to ask is the new leader.
+//
+// The blocking pg_advisory_lock(key) would need no polling, but a waiting statement keeps its snapshot
+// open. VACUUM then can't remove any row, in any table, that died after the standby began to wait, and
+// a standby waits for as long as the leader works: days. In a load test, monitor_state grew to 340 MB
+// for 4,000 rows this way.
 //
 // Step-down: while leading, the elector checks its lock connection every CheckInterval. If a
 // check fails, the lock may already belong to another replica, so the leader's context is
@@ -18,6 +23,9 @@
 //     froze or lost its network keeps its connection open but silent, and without this Postgres
 //     would keep the lock until TCP keepalive gives up, about 2 hours. A healthy leader queries
 //     every I, so it never comes close.
+//   - A standby asks every I/4, so it takes over at most that much later than the lock is free. An
+//     attempt may take up to 2I, then the standby connects again. A longer limit would accept a lock that
+//     Postgres granted long ago and may end (5I) before the first health check notices a cut network.
 //   - Safety: a leader cut off from Postgres steps down after at most I + 2I = 3I, before Postgres
 //     releases its lock at 5I, so the next leader doesn't start while the old one still works.
 package leader
@@ -104,8 +112,7 @@ func (e *Elector) campaign(ctx context.Context, lead func(ctx context.Context)) 
 		_ = conn.Close(closeCtx)
 	}()
 
-	// Blocks inside Postgres until the lock is free.
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", e.key); err != nil {
+	if err := e.waitForLock(ctx, conn); err != nil {
 		return err
 	}
 
@@ -123,6 +130,27 @@ func (e *Elector) campaign(ctx context.Context, lead func(ctx context.Context)) 
 	wg.Wait() // the watcher uses conn; it must stop before the deferred Close
 	e.opts.Logger.Info("stopped leading", "reason", context.Cause(leadCtx))
 	return nil
+}
+
+// waitForLock asks for the lock until it has it. It never waits inside Postgres (see the package doc).
+func (e *Elector) waitForLock(ctx context.Context, conn *pgx.Conn) error {
+	ticker := time.NewTicker(max(e.opts.CheckInterval/4, time.Millisecond))
+	defer ticker.Stop()
+	for {
+		// If an attempt times out, pgx closes the connection. That also gives back a lock whose answer was lost.
+		tryCtx, cancel := context.WithTimeout(ctx, 2*e.opts.CheckInterval)
+		var got bool
+		err := conn.QueryRow(tryCtx, "SELECT pg_try_advisory_lock($1)", e.key).Scan(&got)
+		cancel()
+		if err != nil || got {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 // watch checks the lock connection every CheckInterval and steps down on the first failure.
@@ -161,18 +189,10 @@ func (e *Elector) connect(ctx context.Context) (*pgx.Conn, error) {
 	}
 	// Session settings for the lock connection. SET overrides anything inherited from the role,
 	// the database or the connection string.
-	//   - statement_timeout, lock_timeout: off. Either would end the wait for the lock (advisory
-	//     lock waits count as lock waits), so a standby would keep dropping out of the queue.
-	//   - idle_session_timeout: see the package doc.
-	//   - client_connection_check_interval: a replica that stops normally leaves the queue at once:
-	//     cancelling ctx makes pgx close the connection, and pgx's close sends Postgres a cancel
-	//     request (from a background goroutine, pgconn asyncClose). A replica that crashes while
-	//     waiting, or exits before that request is sent, runs no code, and Postgres doesn't notice
-	//     a closed connection during a lock wait. With this it checks every interval and drops the
-	//     dead waiter, which would otherwise be granted the lock later.
+	//   - statement_timeout: off. The timeouts of this package decide when a connection is given up.
+	//   - idle_session_timeout: see the package doc. It also ends the session of a standby whose machine is gone.
 	interval := e.opts.CheckInterval.Milliseconds()
-	settings := fmt.Sprintf(`SET statement_timeout = 0; SET lock_timeout = 0;
-		SET idle_session_timeout = %d; SET client_connection_check_interval = %d`, 5*interval, interval)
+	settings := fmt.Sprintf(`SET statement_timeout = 0; SET idle_session_timeout = %d`, 5*interval)
 	if _, err := conn.Exec(ctx, settings); err != nil {
 		_ = conn.Close(context.Background())
 		return nil, err
