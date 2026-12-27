@@ -139,6 +139,17 @@ describeDb("an app with write access", () => {
       expect((await list(s)).changes).toEqual([]);
     });
 
+    it("a NUL character and a broken body are the caller's mistake", async () => {
+      const s = await member();
+      const w = await writer(s);
+      const id = await addMonitor(s, { type: "KEYWORD", keyword: "ok", keyword_mode: "CONTAINS" });
+      expect(await refused(w, "list_monitors", { find: "a\0" })).toContain("NUL");
+      expect(await refused(w, "update_monitor", { monitorId: id, keyword: "a\0" })).toContain("NUL");
+      expect((await web(s, "patch", `/monitors/${id}`, { name: "a\0" })).status).toBe(400);
+      const broken = await request(t.app).post("/mcp").set("Authorization", `Bearer ${w}`).set("Content-Type", "application/json").set("Content-Encoding", "gzip").send("x");
+      expect(broken.status).toBe(400);
+    });
+
     it("the address or keyword of a monitor that sends secrets can't be changed, also when they are added meanwhile", async () => {
       const s = await member();
       const w = await writer(s);

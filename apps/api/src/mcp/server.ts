@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { type z, ZodError } from "zod";
 import type { Deps } from "../app.js";
 import type { TokenUser } from "../deploys/tokens.js";
-import { HttpError, isDbConnectionError } from "../lib/errors.js";
+import { HttpError, isDbConnectionError, isNulCharacter, NUL_TEXT } from "../lib/errors.js";
 import type { Logger } from "../lib/log.js";
 import type { Visible } from "../monitors/visible.js";
 import { fullTools, plainTools } from "./read.js";
@@ -49,6 +49,7 @@ export function mcpServer(deps: Deps, user: TokenUser, log: Logger): McpServer {
     let message = "Something went wrong";
     if (err instanceof HttpError) message = err.message;
     else if (err instanceof ZodError) message = issues(err);
+    else if (isNulCharacter(err)) message = NUL_TEXT;
     else {
       if (isDbConnectionError(err)) message = "The database is unavailable, try again shortly";
       log.error("MCP tool failed", { err: err instanceof Error ? { name: err.name, message: err.message, stack: err.stack } : String(err) });
