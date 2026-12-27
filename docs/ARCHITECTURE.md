@@ -2,7 +2,7 @@
 
 > Companion to [`PRODUCT_SPEC.md`](PRODUCT_SPEC.md). This file covers **only the architecture**: the components, the technologies, how they connect and how data flows. Product features, the roadmap and hosting costs live in the spec.
 >
-> **Status:** the original design (2026-12-08). It is built and live; the core VM runs on AWS Lightsail instead of Oracle Cloud, and the Lambdas are managed with OpenTofu.
+> **Status:** the original design (2026-12-08), corrected where the build differs. It is built and live. How it behaves when parts fail and how much it carries is measured in the [chaos and load report](reports/2026-12-chaos-and-load.md).
 
 ## Contents
 1. [System overview](#1-system-overview)
@@ -28,7 +28,7 @@
                     └───────────────┬──────────────────────────────┬──────────────────────────────┘
                                     │ HTTPS /api, /sse, /hb        │
 ╔═══════════════════════════════════▼══════════════════════════════▼══════════════════════════════╗
-║  CORE VM  (Oracle Always Free, Docker Compose, one container per service)                      ║
+║  CORE VM  (AWS Lightsail, 2 GB, Docker Compose, one container per service)                     ║
 ║                                                                                                ║
 ║  Caddy (TLS, reverse proxy)                                                                    ║
 ║    │                                                                                           ║
@@ -86,10 +86,10 @@ Four layers:
 | Observability | **OpenTelemetry**, **Grafana Cloud** (metrics, logs, traces) | Tracing, metrics, logs, dashboards |
 | Edge | **Cloudflare** (DNS, CDN, cache rules) | TLS edge, caching, stale-if-error status pages |
 | CI/CD | **GitHub Actions**, **GitHub Container Registry** | Tests, multi-arch image builds, deploys |
-| Infrastructure as code | **AWS SAM** or **OpenTofu** | Probe Lambdas in each region |
+| Infrastructure as code | **OpenTofu** | Probe Lambdas in each region |
 | Backups | **Cloudflare R2** | Nightly Postgres dumps |
-| Core host | **Oracle Cloud Always Free** (Ampere A1, arm64) | The core VM |
-| Testing | **Vitest**, `go test`, **Testcontainers**, **Playwright**, **k6** | Unit, integration, end-to-end, load |
+| Core host | **AWS Lightsail**, 2 GB of memory, Frankfurt | The core VM |
+| Testing | **Vitest**, `go test`, **Testcontainers**, **Playwright**, own harnesses in `tests/chaos` and `tests/load` | Unit, integration, end-to-end, load |
 
 ---
 
@@ -115,9 +115,10 @@ Four layers:
 |---|---|---|
 | Users, monitors, channels, status pages, deploys | **Postgres** | Permanent |
 | Check results | **Postgres / TimescaleDB** hypertable | 30 days raw, 1 year as hourly aggregates |
-| Rounds, incidents, incident timelines | **Postgres** | Permanent |
+| Rounds | **Postgres / TimescaleDB** hypertable | 30 days |
+| Incidents, incident timelines | **Postgres** | One year after they are resolved |
 | Alerts waiting to be sent | **Postgres** `outbox` table | Until delivered (cleaned up after 7 days) |
-| Results on their way to the evaluator | **Redis Stream** `ka:results` | Until the evaluator has acknowledged them; only then trimmed. The scheduler, the stream's only producer, caps it at 800k entries (~400 MB) or 12 hours of backlog, whichever comes first; Redis runs with `noeviction`, so a backlog can never push out sessions or rate-limit counters |
+| Results on their way to the evaluator | **Redis Stream** `ka:results` | Until the evaluator has acknowledged them; only then trimmed. The scheduler, the stream's only producer, caps it at 800k entries or 12 hours of backlog. With 128 MB of Redis memory and 280 bytes per entry, memory runs out before 800k entries ([measured](reports/2026-12-chaos-and-load.md#when-redis-is-full)); Redis runs with `noeviction`, so a backlog can never push out sessions or rate-limit counters |
 | Next-run times | **scheduler memory** | Recalculated on restart |
 | Open rounds | **evaluator memory**, plus an open row in `rounds` written with the round's first vote | Rebuilt from Postgres on failover |
 | Latency models | **evaluator memory** (snapshotted to Postgres every minute) | Rebuilt on restart |
@@ -194,9 +195,9 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 | Situation | What happens |
 |---|---|
 | Scheduler leader dies | Its Postgres connection closes, releasing its **advisory lock**; the standby, which asks for the lock every second with `pg_try_advisory_lock`, gets it, reloads monitors and continues. A leader that loses its lock connection stops working immediately (step-down). Re-sent rounds keep the same `roundId`, so they are de-duplicated |
-| Evaluator leader dies mid-batch | Unacknowledged entries stay in the stream's pending list; the standby takes the lock, re-claims **all** of them with a paginated `XAUTOCLAIM` (minimum idle time 0) and processes them. A periodic sweep retries anything left pending. Inserts are idempotent, so nothing is counted twice |
+| Evaluator leader dies mid-batch | Unacknowledged entries stay in the stream's pending list; the standby takes the lock, re-claims **all** of them with a paginated `XAUTOCLAIM` (minimum idle time 0) and processes them. A leader that later finds entries delivered but not processed, for example after a lost connection, processes them before new ones. Inserts are idempotent, so nothing is counted twice |
 | Evaluator down for minutes (e.g. deploy) | Scheduling continues; results queue up in the stream and are processed in order when it returns |
-| Notifier dies mid-send | Its lease on the outbox row expires and another notifier reclaims it; an idempotency key prevents duplicates (a send that succeeded just before the crash may repeat once) |
+| Notifier dies mid-send | Its 60 s lease on the outbox row expires and the row is claimed again. An alert that had arrived just before the crash is then sent a second time, with the same idempotency key: a webhook receiver can drop it, Discord and Slack show it twice |
 | A probe region fails | The dispatcher retries once, then marks that region as "no vote" for the round; quorum is decided by the other regions |
 | Redis restarts | The stream is restored from the AOF (at most ~1 s of entries lost; a lost entry is a missing vote, never a failure, and the round is decided from the remaining regions); the scheduler buffers results meanwhile and flushes them before its next watermark marker, so they still count in their rounds; live updates resume when browsers reconnect; alerts are unaffected because they are in Postgres |
 | Postgres restarts | Services reconnect; un-acked stream entries and pending outbox rows are processed when it's back |
@@ -214,7 +215,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 └───────────────────────────────┬────────────────────────────────────┘
                                 │ HTTPS (only 80/443 open on the VM)
 ┌───────────────────────────────▼────────────────────────────────────┐
-│ Oracle Always Free VM: 2 OCPU / 12 GB, arm64, Docker Compose        │
+│ AWS Lightsail server: 2 GB, Frankfurt, Docker Compose               │
 │                                                                    │
 │  caddy · api · scheduler ×2 · evaluator ×2 · notifier · chaos-target│
 │  postgres+timescaledb · redis · otel-collector                     │
@@ -232,8 +233,8 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 - **Images:** multi-arch (amd64 + arm64) images built natively in GitHub Actions and pushed to GitHub Container Registry, tagged `sha-<12 hex>`; production pins the sha tag (M3 D39).
 - **Hostnames (D23):** the web app runs at `<domain>` and the API at `api.<domain>`. `v2.<domain>` redirects to `<domain>`. Subdomains stay one level deep, because Cloudflare's Universal SSL covers only one level (`api.v2.<domain>` would have no certificate). The API host is Cloudflare-proxied. The two hosts are same-site, so the `SameSite=Strict` session cookies flow with credentialed `fetch` and `EventSource`. `*.pages.dev` previews are cross-site, so their cookies never flow: they show the landing page only.
 - **Cross-origin, everywhere (D24):** the web always calls the API cross-origin through `VITE_API_URL` (default `http://localhost:3000`), with `credentials: "include"`, in dev too. There is no Vite proxy. The dev server runs on `:5173`; browser tests serve the built app with `vite preview` on `:4173`, and the dev API's CORS allow list holds both origins. CORS and cookie bugs then show up on a laptop, not first in production.
-- **Network edge (M3 D38):** Cloudflare proxies `api.<domain>` to Caddy, which runs on the host network with a Cloudflare Origin CA certificate (SSL Full (strict)). ufw admits 80/443 only from Cloudflare's IP ranges, plus SSH by key; Oracle's image iptables rules are removed so ufw is the only firewall. Docker-published ports bypass ufw, so the API publishes only `127.0.0.1:3000`. Caddy takes the client IP from `CF-Connecting-IP` and forwards it as `X-Forwarded-For`; the API trusts one hop (`KA_TRUST_PROXY=1`).
-- **Demo target hostnames (M4 D57):** `target.<domain>` is Cloudflare-proxied to Caddy, which proxies it to the chaos target on `127.0.0.1:3100`. `expired.target.<domain>` is **DNS-only** to the VM, port `8443`, published by the chaos target on all interfaces with a self-signed certificate that expired in 2020. It is the one port besides Caddy that faces the internet, on purpose: Cloudflare would terminate TLS with a valid certificate. The Oracle security list admits TCP 8443. The notifier publishes nothing.
+- **Network edge (M3 D38):** Cloudflare proxies `api.<domain>` to Caddy, which runs on the host network with a Cloudflare Origin CA certificate (SSL Full (strict)). ufw admits 80/443 only from Cloudflare's IP ranges, plus SSH by key. Docker-published ports bypass ufw, so the API publishes only `127.0.0.1:3000`. Caddy takes the client IP from `CF-Connecting-IP` and forwards it as `X-Forwarded-For`; the API trusts one hop (`KA_TRUST_PROXY=1`).
+- **Demo target hostnames (M4 D57):** `target.<domain>` is Cloudflare-proxied to Caddy, which proxies it to the chaos target on `127.0.0.1:3100`. `expired.target.<domain>` is **DNS-only** to the VM, port `8443`, published by the chaos target on all interfaces with a self-signed certificate that expired in 2020. It is the one port besides Caddy that faces the internet, on purpose: Cloudflare would terminate TLS with a valid certificate. The provider's firewall has to admit TCP 8443 too. The notifier publishes nothing.
 - **Deploys (M3 D39):** after CI passes on a push to `v2` that changes more than documentation (spec 12.5), the release is copied to `/opt/keepalive/releases/<sha>` and `infra/bootstrap/deploy.sh` runs over SSH: `up --wait db redis`, then `migrate` and `db-roles`, then `up -d --wait` for the rest. Rollback is `deploy.sh` with an older release. Probes are deployed per region with OpenTofu; the frontend is built by Cloudflare Pages.
 - **Probe infrastructure (`infra/aws`):**
   - `modules/probe`: one region's probe. A `provided.al2023` arm64 Lambda `keepalive-probe` (128 MB, 40 s, reserved concurrency 5, or `-1` for unreserved when the account quota is too low), its log group `/aws/lambda/keepalive-probe` kept 3 days, and a function URL with auth `NONE` (batches are HMAC-signed and checked in code).
@@ -243,7 +244,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
   - **Function URL permissions:** a URL with auth `NONE` needs two `aws_lambda_permission`s: `lambda:InvokeFunctionUrl` with `function_url_auth_type = "NONE"`, and `lambda:InvokeFunction` with `invoked_via_function_url = true`. They are created one after the other, because AWS can answer parallel ones with a conflict. Since October 2025 a public URL without the second returns 403; only the console and SAM add it automatically.
 - **Files:** `infra/compose/docker-compose.prod.yml`, `infra/compose/Caddyfile`, `infra/observability/otelcol.yaml` (OTLP metrics, host metrics and container logs to Grafana Cloud), `infra/bootstrap/{bootstrap,deploy}.sh`; secrets only in `/opt/keepalive/.env` (template `infra/compose/prod.env.example`).
 - **Migrations:** run as a one-off container before the new API version starts.
-- **Memory budget on the VM:** about 5–6 GB in use out of 12 GB (Postgres takes the largest share).
+- **Memory on the server:** 2 GB in total, with reduced settings for Postgres and Redis (`infra/compose/prod.env.example`). How much the services use at which size is in the [report](reports/2026-12-chaos-and-load.md).
 
 ---
 
@@ -283,7 +284,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 |---|---|
 | One evaluator can't keep up | Partition results into `ka:results:{0..N-1}` by `hash(monitorId) % N`, one active evaluator per partition |
 | Batching delay too long / budget available | Always-on probes (containers) in other regions; connect them with NATS leaf nodes or an HTTPS pull API |
-| Oracle free tier becomes unreliable | Move the core VM to a small paid VPS; containers move unchanged |
+| The Lightsail server is too small or too expensive | Move the core VM to another server; containers move unchanged |
 | Need real high availability | Second core VM: Postgres streaming replica, Redis replica with Sentinel, leaders and standbys on different machines |
 | Need replayable event history | Kafka-compatible log (Redpanda), with a bigger machine |
 
@@ -291,7 +292,7 @@ scheduler (leader)      probe (fra)        Redis                 evaluator (lead
 
 ## 12. Key design decisions
 
-Each decision gets an Architecture Decision Record in `docs/adr/`.
+The most important decisions have a record with the reasons and the costs in [`docs/decisions/`](decisions/README.md).
 
 | # | Decision | Short reason |
 |---|---|---|
@@ -304,6 +305,6 @@ Each decision gets an Architecture Decision Record in `docs/adr/`.
 | 7 | TimescaleDB instead of ClickHouse | One database to run; SQL joins with configuration tables |
 | 8 | Go for the data plane, TypeScript for the control plane | Precision and efficiency where it matters; reuse where it doesn't |
 | 9 | No Kubernetes | Docker Compose on one VM fits the scale and the budget |
-| 10 | Oracle Always Free + Lambda probes + Cloudflare | About $1/month in total |
+| 10 | One small paid server (AWS Lightsail) + Lambda probes + Cloudflare | About $12/month; the first plan was a free Oracle server ([record 9](decisions/0009-one-small-server-on-aws-lightsail.md)) |
 | 11 | Batched Lambda probes instead of always-on probes | Free-tier cost vs up to 20 s of schedule delay |
 | 12 | Separate scheduler and evaluator services joined by a Redis Stream | Independent crashes, deploys and limits; ack-after-commit keeps results safe |

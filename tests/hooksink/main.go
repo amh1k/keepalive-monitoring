@@ -3,8 +3,12 @@
 // which Discord (with wait=true) and Resend both accept. Test endpoints:
 //
 //	GET    /_requests?path=/discord   recorded requests, oldest first (all paths without ?path)
-//	DELETE /_requests                 forget everything, failure toggles included
+//	DELETE /_requests                 forget everything, failure and delay toggles included
 //	POST   /_fail?path=/discord&on=1  make that path answer 500 until on=0
+//	POST   /_delay?path=/hook&ms=5000 make that path answer that much later, until ms=0
+//
+// A request is recorded when it arrives, before any delay. One whose sender gave up before the
+// answer gets "abandoned": true.
 //
 // A path starting with /fail/ always answers 500.
 package main
@@ -30,16 +34,19 @@ type Request struct {
 	Body    string              `json:"body"`
 	At      time.Time           `json:"at"`
 	Status  int                 `json:"status"`
+	// Abandoned: the sender was gone before the delayed answer.
+	Abandoned bool `json:"abandoned,omitempty"`
 }
 
 type sink struct {
 	mu      sync.Mutex
-	reqs    []Request
+	reqs    []*Request
 	failing map[string]bool
+	delays  map[string]time.Duration
 	next    int
 }
 
-func newSink() *sink { return &sink{failing: map[string]bool{}} }
+func newSink() *sink { return &sink{failing: map[string]bool{}, delays: map[string]time.Duration{}} }
 
 func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -48,12 +55,22 @@ func (s *sink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.list(w, r.URL.Query().Get("path"))
 	case r.URL.Path == "/_requests" && r.Method == http.MethodDelete:
 		s.mu.Lock()
-		s.reqs, s.failing = nil, map[string]bool{}
+		s.reqs, s.failing, s.delays = nil, map[string]bool{}, map[string]time.Duration{}
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	case r.URL.Path == "/_fail" && r.Method == http.MethodPost:
 		s.mu.Lock()
 		s.failing[r.URL.Query().Get("path")] = r.URL.Query().Get("on") == "1"
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	case r.URL.Path == "/_delay" && r.Method == http.MethodPost:
+		ms, err := strconv.Atoi(r.URL.Query().Get("ms"))
+		if err != nil || ms < 0 {
+			http.Error(w, `{"error":"ms must be a number of 0 or more"}`, http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		s.delays[r.URL.Query().Get("path")] = time.Duration(ms) * time.Millisecond
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	case r.URL.Path == "/healthz":
@@ -74,11 +91,25 @@ func (s *sink) record(w http.ResponseWriter, r *http.Request) {
 	}
 	s.next++
 	id := s.next
-	s.reqs = append(s.reqs, Request{
+	rec := &Request{
 		Path: r.URL.Path, Query: r.URL.RawQuery, Method: r.Method, Headers: r.Header.Clone(),
 		Body: string(body), At: time.Now().UTC(), Status: status,
-	})
+	}
+	s.reqs = append(s.reqs, rec)
+	delay := s.delays[r.URL.Path]
 	s.mu.Unlock()
+	if delay > 0 {
+		t := time.NewTimer(delay)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-r.Context().Done():
+			s.mu.Lock()
+			rec.Abandoned = true
+			s.mu.Unlock()
+			return
+		}
+	}
 	w.WriteHeader(status)
 	if status == http.StatusOK {
 		_, _ = io.WriteString(w, `{"id":"`+strconv.Itoa(id)+`"}`)
@@ -92,7 +123,7 @@ func (s *sink) list(w http.ResponseWriter, path string) {
 	out := []Request{}
 	for _, q := range s.reqs {
 		if path == "" || q.Path == path {
-			out = append(out, q)
+			out = append(out, *q)
 		}
 	}
 	s.mu.Unlock()

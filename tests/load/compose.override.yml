@@ -1,0 +1,129 @@
+# The load stack: the production compose file as project ka-m6-load, with :m6 images, own ports and subnets.
+# Only tests/load/run.ts starts it (paths are relative to infra/compose). It adds two generated files:
+# the variables of prod.env.example with dev-only values, and the fleet's host names for the probes.
+# The eight services of production share one limit through cgroup_parent; everything else has its own.
+name: ka-m6-load
+
+x-limited: &limited
+  cgroup_parent: /ka-m6-load
+x-probe: &probe
+  image: keepalive-go:m6
+  networks: [default, targets]
+  mem_limit: 192m
+x-helper: &helper
+  image: redis:7.4.12-alpine # has a shell and awk, and is here already
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  network_mode: none
+  mem_limit: 32m
+
+services:
+  db:
+    <<: *limited
+    # Production's command, plus statement times. Preloading costs about 1% of CPU and a few MB.
+    command: ["postgres", "-c", "shared_buffers=${KA_PG_SHARED_BUFFERS}",
+              "-c", "effective_cache_size=${KA_PG_EFFECTIVE_CACHE_SIZE}",
+              "-c", "maintenance_work_mem=${KA_PG_MAINTENANCE_WORK_MEM}",
+              "-c", "work_mem=${KA_PG_WORK_MEM}",
+              "-c", "shared_preload_libraries=timescaledb,pg_stat_statements", "-c", "track_io_timing=on"]
+    environment: { TS_TUNE_MEMORY: 2GB, TS_TUNE_NUM_CPUS: "2" } # else the image tunes itself to the laptop
+    ports: ["127.0.0.1:5934:5432"]
+  redis:
+    <<: *limited
+    ports: ["127.0.0.1:6940:6379"]
+  migrate: { mem_limit: 128m }
+  db-roles: { mem_limit: 128m }
+
+  api:
+    <<: *limited
+    image: keepalive-api:m6
+    environment:
+      KA_API_URL: http://127.0.0.1:3901
+      OTEL_EXPORTER_OTLP_ENDPOINT: "" # no collector here
+    ports: !override ["127.0.0.1:3901:3000"]
+
+  scheduler-a: &scheduler
+    <<: *limited
+    image: keepalive-go:m6
+    environment: { KA_INGEST_HEALTH_URL: "http://api:3000/healthz", OTEL_EXPORTER_OTLP_ENDPOINT: "" }
+  scheduler-b: *scheduler
+  evaluator-a: &evaluator
+    <<: *limited
+    image: keepalive-go:m6
+    environment: { OTEL_EXPORTER_OTLP_ENDPOINT: "" }
+  evaluator-b: *evaluator
+
+  notifier:
+    <<: *limited
+    image: keepalive-api:m6
+    # The allow list for the local receiver is refused with NODE_ENV=production, and that is all it changes here.
+    environment: { NODE_ENV: development, KA_SSRF_ALLOW_CIDRS: 10.213.179.0/24, OTEL_EXPORTER_OTLP_ENDPOINT: "" }
+    networks: [default, targets]
+
+  # In production these are elsewhere: Lambda, the customers' sites and the alert receivers.
+  probe-fra:
+    <<: *probe
+    entrypoint: ["/usr/local/bin/probe", "--http", ":8081", "--region", "fra"]
+    environment: { KA_PROBE_SECRET: dev-only-load-probe-fra-0123456789abcdef, KA_PROBE_ALLOW_CIDRS: 10.213.179.0/24 }
+  probe-iad:
+    <<: *probe
+    entrypoint: ["/usr/local/bin/probe", "--http", ":8081", "--region", "iad"]
+    environment: { KA_PROBE_SECRET: dev-only-load-probe-iad-0123456789abcdef, KA_PROBE_ALLOW_CIDRS: 10.213.179.0/24 }
+  probe-sin:
+    <<: *probe
+    entrypoint: ["/usr/local/bin/probe", "--http", ":8081", "--region", "sin"]
+    environment: { KA_PROBE_SECRET: dev-only-load-probe-sin-0123456789abcdef, KA_PROBE_ALLOW_CIDRS: 10.213.179.0/24 }
+  fleet:
+    image: keepalive-fleet:m6
+    environment: { FLEET_LATENCY: "lognormal:80:0.5", FLEET_SEED: "1" }
+    networks:
+      targets: { ipv4_address: 10.213.179.10 }
+    ports: ["127.0.0.1:4800:4799"]
+    mem_limit: 256m
+  hooksink:
+    image: keepalive-hooksink:m6
+    networks: [targets]
+    ports: ["127.0.0.1:4700:8090"]
+    mem_limit: 128m
+
+  # Reads the counters of the shared cgroup. The host's cgroup tree is mounted read-only.
+  cgstat:
+    <<: *helper
+    cgroup: host
+    read_only: true
+    entrypoint: ["sh", "/cgstat.sh", "5"]
+    volumes: ["../../tests/load/cgstat.sh:/cgstat.sh:ro"]
+  # One-shot: sets the shared limit. Not privileged: it sees our own cgroup directory and nothing above it.
+  limits:
+    <<: *helper
+    profiles: [tools]
+    cgroup: host
+    entrypoint: ["sh", "-ec", "cd /cg; echo \"$$MEMORY\" > memory.max; echo 0 > memory.swap.max; echo \"$$CPU\" > cpu.max"]
+    environment: { MEMORY: "", CPU: "" }
+    volumes:
+      - { type: volume, source: cgroup, target: /cg, volume: { nocopy: true, subpath: ka-m6-load } }
+  # One-shot: four busy loops for 5 s inside the shared limit, to see that the CPU limit holds.
+  burn:
+    <<: [*helper, *limited]
+    profiles: [tools]
+    entrypoint: ["sh", "-c", "for i in 1 2 3 4; do timeout 5 sh -c 'while :; do :; done' & done; wait"]
+
+  chaos-target: { profiles: [unused] }
+  otel-collector: { profiles: [unused] }
+  caddy: { profiles: [unused] }
+  backup: { profiles: !override [unused] }
+
+networks:
+  default:
+    ipam:
+      config: [{ subnet: 10.213.180.0/24 }]
+  targets:
+    ipam:
+      config: [{ subnet: 10.213.179.0/24 }]
+
+volumes:
+  # Docker's own view of the cgroup tree, which the limits service gets a part of. nsdelegate is the flag the
+  # tree is mounted with already: mounting it again without the flag would switch it off for the whole VM.
+  cgroup:
+    driver: local
+    driver_opts: { type: cgroup2, device: cgroup2, o: "nosuid,nodev,noexec,nsdelegate" }
