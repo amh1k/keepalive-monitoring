@@ -9,7 +9,7 @@ The scheduler and the evaluator each run twice, so that one can take over from t
 
 ## Decision
 
-Each replica opens its own Postgres connection and calls `pg_try_advisory_lock`. One gets the lock and leads. The other asks again every 250 milliseconds. When the leader's connection ends, Postgres releases the lock and the next question gets it.
+Each replica opens its own Postgres connection and calls `pg_try_advisory_lock`. One gets the lock and leads. The other asks again every second. When the leader's connection ends, Postgres releases the lock and the next question gets it.
 
 The leader checks its connection every second and stops work if the check fails.
 
@@ -29,7 +29,7 @@ The leader checks its connection every second and stops work if the check fails.
 
 ## Changed in December 2026
 
-The standby first waited inside Postgres with `pg_advisory_lock`, which needs no repeated question. The load test showed the price. A waiting statement keeps its snapshot open, so vacuum can't remove any row that died after the wait began, in any table. A standby waits until the next deploy or takeover. `monitor_state` grew to 343 MB for 4,000 monitors, and closing rounds became slower by the hour. Asking every 250 milliseconds makes a takeover up to a quarter of a second slower. The numbers are in the [report](../reports/2026-12-chaos-and-load.md#a-bug-that-made-the-database-slower-by-the-hour).
+The standby first waited inside Postgres with `pg_advisory_lock`, which needs no repeated question. The load test showed the price. A waiting statement keeps its snapshot open, so vacuum can't remove any row that died after the wait began, in any table. A standby waits until the next deploy or takeover. `monitor_state` grew to 343 MB for 4,000 monitors, and closing rounds became slower by the hour. Asking once a second makes a takeover up to a second slower. A first version asked four times a second, which used about 0.006 CPU per standby. The numbers are in the [report](../reports/2026-12-chaos-and-load.md#a-bug-that-made-the-database-slower-by-the-hour).
 
 ## Sources
 

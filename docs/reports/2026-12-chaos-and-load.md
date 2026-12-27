@@ -113,7 +113,7 @@ Ten incidents are expected in each run. In all 42 runs all ten opened and were r
 
 Postgres itself answered again 0.8 to 2.4 seconds after its restart began, Redis 1.3 to 3.7 seconds. The harness asks who leads every 150 milliseconds, so those times are exact to about that.
 
-These runs used the version in which the standby waits for the lock inside Postgres. [Pull request 29](https://github.com/amh1k/keepalive-monitoring/pull/29) changed that to a question every 250 milliseconds. One run of each kind with the change: a new scheduler leader after 0.30 seconds and a new evaluator leader after 0.22 seconds. Nothing was missed, lost or counted twice. 15 checks were sent twice after the scheduler was killed.
+These runs used the version in which the standby waits for the lock inside Postgres. [Pull request 29](https://github.com/amh1k/keepalive-monitoring/pull/29) changed that to a question every 250 milliseconds. One run of each kind with the change: a new scheduler leader after 0.30 seconds and a new evaluator leader after 0.22 seconds. Nothing was missed, lost or counted twice. 15 checks were sent twice after the scheduler was killed. [Pull request 30](https://github.com/amh1k/keepalive-monitoring/pull/30) then made it one question a second, so a takeover can now take up to about a second longer. That version is not measured yet.
 
 ### What the runs don't include
 
@@ -163,7 +163,7 @@ No limit was broken, no round was missed and no request failed. 4,000 was the la
 - Without visitors, 100 and 300 monitors kept every limit in every run. 600 broke the first one: 99% of rounds were decided within 5.4 seconds instead of 5.
 - **With 20 visitors the dashboard was too slow at every size**, already at 100 monitors. The number of monitors is not what decides this.
 - **Signing in is the weak point.** The API checks a password with bcrypt, which is slow on purpose: a quarter to half a second of a full laptop CPU for each attempt. 20 people signing in within 40 seconds, plus their pages, need more than 0.4 CPU has left. Sign-ins then take longer than 15 seconds, the visitors give up and try again, and the API still works on the old attempts. In the worst runs only 5 or 6 of 20 got in.
-- **The fix may make this overload worse.** The old version recovered after two minutes, and with the fix neither run recovered within six. A waiting standby now uses about 0.006 CPU for its questions, where it used none before. For both standbys that is 3% of 0.4 CPU. Two runs against one can't show whether that is the reason. Without visitors every limit held in all of these runs.
+- **The fix may make this overload worse. The cause is not proven.** From a fresh start, the old version ran once and recovered after two minutes. The version with the fix ran twice, and neither run recovered within six minutes. A waiting standby used about 0.006 CPU for its four questions a second, where it used none before. For both standbys that is 3% of 0.4 CPU. After these runs, [pull request 30](https://github.com/amh1k/keepalive-monitoring/pull/30) changed it to one question a second. That version is not measured yet. Without visitors every limit held in all of these runs.
 - At 600 with visitors both leaders failed their own health check, stepped down, and the standbys took over.
 - In all of these runs no round was missed and no alert was lost.
 - A series stops at the first size that breaks a limit for checks or alerts. So 1,000 monitors at 0.4 CPU was never run, and with the fix neither was 600.
@@ -180,7 +180,7 @@ The cause was the standby of the scheduler and of the evaluator. Both waited for
 
 Production had the same fault. On 27 December at 05:12 UTC both standbys had been waiting for 12 hours and 54 minutes. `monitor_state` held 23 live and 1,873 dead rows in 12 MB, after about 13,800 autovacuum runs. With 6 monitors nobody noticed.
 
-The fix is in [pull request 29](https://github.com/amh1k/keepalive-monitoring/pull/29): the standby asks for the lock every 250 ms and holds nothing in between.
+The fix is in [pull request 29](https://github.com/amh1k/keepalive-monitoring/pull/29): the standby asks for the lock and holds nothing between two questions. In the measured version it asked every 250 ms. Since [pull request 30](https://github.com/amh1k/keepalive-monitoring/pull/30) it asks once a second.
 
 | 300 monitors, 0.4 CPU, without visitors | Closing the rounds of a batch | Saving the monitors' state | CPUs used by Postgres |
 |---|---|---|---|
@@ -189,7 +189,7 @@ The fix is in [pull request 29](https://github.com/amh1k/keepalive-monitoring/pu
 | With the fix, freshly started | 13 ms | 10 ms | 0.033 |
 | With the fix, freshly started, second run | 55 ms | 16 ms | 0.037 |
 
-- A fresh start makes the old version fast again, because the waiting statements end with it. It became slow only with time.
+- **The table doesn't compare before and after the fix.** The large difference is between the old version after hours and the old version after a fresh start. A fresh start makes the old version fast again, because the waiting statements end with it. It became slow only with time.
 - What is shown for the fix: the standbys keep no snapshot open, and vacuum works. After the two runs with the fix `monitor_state` had 816 and 493 dead rows. Finding the open rounds read 38 pages after the first. A run of several hours with the fix was not made.
 - A part of the 413 ms can have another cause. The series before it had written many more rounds on the same day.
 
