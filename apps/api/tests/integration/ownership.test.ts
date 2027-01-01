@@ -56,6 +56,7 @@ const ROUTES: Record<string, Case[] | string> = {
   "POST /api/v2/monitors/:id/pause": [{ id: monitor }],
   "POST /api/v2/monitors/:id/resume": [{ id: heartbeat }], // the seeded one is paused
   "POST /api/v2/monitors/:id/ping-url": [{ id: heartbeat }],
+  "GET /api/v2/monitors/:id/uptime": [{ id: monitor, list: "uptime" }],
   "GET /api/v2/monitors/:id/rounds": [{ id: monitor, list: "rounds" }],
   "GET /api/v2/monitors/:id/latency": [{ id: monitor }],
   "GET /api/v2/monitors/:id/regressions": [{ id: monitor, list: "regressions" }],

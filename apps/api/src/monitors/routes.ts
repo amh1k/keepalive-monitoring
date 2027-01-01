@@ -10,6 +10,7 @@ import {
   updateTcpSchema, updateTlsSchema,
 } from "./schemas.js";
 import * as svc from "./service.js";
+import { getUptime, listUptime } from "./uptime.js";
 
 export function monitorsRouter(deps: Deps): Router {
   const r = Router();
@@ -31,10 +32,13 @@ export function monitorsRouter(deps: Deps): Router {
     }
     res.status(201).json({ monitor: await svc.createMonitor(deps, req.user!, input) });
   });
-  // Before "/:id", which would take "history" for an id.
+  // Before "/:id", which would take "history" or "uptime" for an id.
   r.get("/history", async (req, res) => {
     const { rounds } = historyQuery.parse(req.query);
     res.json({ history: await svc.history(deps, req.user!.id, rounds) });
+  });
+  r.get("/uptime", async (req, res) => {
+    res.json({ uptime: await listUptime(deps, req.user!.id, "all") });
   });
   r.get("/:id", async (req, res) => {
     res.json({ monitor: await svc.getMonitor(deps, req.user!.id, id(req.params)) });
@@ -63,6 +67,9 @@ export function monitorsRouter(deps: Deps): Router {
   r.delete("/:id", async (req, res) => {
     await svc.deleteMonitor(deps, req.user!.id, id(req.params));
     res.status(204).end();
+  });
+  r.get("/:id/uptime", async (req, res) => {
+    res.json({ uptime: await getUptime(deps, req.user!.id, id(req.params)) });
   });
   r.get("/:id/rounds", async (req, res) => {
     const monitorId = id(req.params);
