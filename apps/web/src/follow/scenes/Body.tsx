@@ -182,7 +182,7 @@ const ZONES: { id: Zone; name: string; says: string }[] = [
   { id: "limit", name: "Up to 1 MiB is read", says: "The probe reads the page, counted after unpacking, and stops at 1 MiB. Then it closes the connection. The page itself is not stored." },
   { id: "keyword", name: "First 64 KiB searched", says: "Only for a keyword check: the text must stand, or must not stand, in the first 64 KiB. That is the top row." },
   { id: "detail", name: "First 512 bytes kept on a bad status", says: "Half of the first cell. Only when the status fails the check are these bytes saved with the result, so you can see the error message. For other failures a description of the error is saved." },
-  { id: "end", name: "How the end is known", says: "In HTTP/2 the last frame has the flag END_STREAM. In HTTP/1.1 the header Content-Length gives the size, or the page comes in chunks and the last one is empty." },
+  { id: "end", name: "How the end is known", says: "In HTTP/2 the last frame has the flag END_STREAM. In HTTP/1.1 the header Content-Length gives the size, or the page comes in chunks and the last one is empty. If a server uses neither, the closed connection is the end, and a page that was cut off looks complete." },
 ];
 
 function Read() {

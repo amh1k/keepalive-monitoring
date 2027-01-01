@@ -91,7 +91,7 @@ function linesOf(z: Zone, walk: boolean, errorClass: string | null): Line[] {
   return [
     ...steps,
     { key: "a2", row: 2, dir: "left", label: z.ips[0]!, says: "Only this server gives the address. The resolver stores it too, for as many seconds as the TTL says." },
-    { key: "reply", row: "reply", dir: "left", label: z.ips[0]!, says: <>The probe checks every address it got against the list of private ranges. If one of them is private, it doesn't connect and records <code>BLOCKED_UNSAFE_TARGET</code>.</> },
+    { key: "reply", row: "reply", dir: "left", label: z.ips[0]!, says: <>The probe checks every address it got against a list of private and reserved ranges. If one of them is private, it doesn't connect and records <code>BLOCKED_UNSAFE_TARGET</code>.</> },
   ];
 }
 
@@ -303,7 +303,7 @@ function Lookup({ z, stored, errorClass, moving, onDone, subject, city }: SceneP
             </>
           ) : (
             <p className={s.caption}>
-              {z.caption} {!errorClass && (labelsOf(z.name).length > 2 ? "Left out: some names have more levels." : "Left out: a resolver usually still has the first two answers stored.")}
+              {z.caption} {!errorClass && (labelsOf(z.name).length > 2 ? "Left out: some names have more levels." : "Left out: a resolver usually still has the first two answers stored, and many ask the upper servers only for the part they need, such as .dev.")}
             </p>
           )}
         </div>

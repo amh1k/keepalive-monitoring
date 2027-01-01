@@ -8,6 +8,9 @@ import k from "./keepalive.module.css";
 import { useSequence, type SceneProps } from "./scene";
 import s from "./scene.module.css";
 
+/** How long the scheduler waits for a call beyond its slowest check: Transit in services/scheduler. */
+const TRANSIT_MS = 5000;
+
 /** Step 9: when each answer arrived on our server's clock, and what would happen without one of them. */
 export function Answers({ subject, lane, city, moving, onDone }: SceneProps) {
   const outer = outerOf(subject);
@@ -19,8 +22,9 @@ export function Answers({ subject, lane, city, moving, onDone }: SceneProps) {
   const gone = (c: string) => tab === "silent" && c === silent;
   const lanes = codes.map((c) => laneOf(subject, c));
   const arrived = (c: string) => outer.arrivals.find((a) => a.region === c)?.ms ?? null;
-  const waits = tab === "silent" || codes.some((c) => arrived(c) === null);
-  const end = waits ? outer.deadline : Math.max(outer.window, ...outer.arrivals.map((a) => a.ms));
+  const waits = codes.some((c) => laneOf(subject, c).state === "none");
+  const givesUp = subject.monitor.timeoutMs + TRANSIT_MS;
+  const end = tab === "silent" ? givesUp : waits ? outer.deadline : Math.max(outer.window, ...outer.arrivals.map((a) => a.ms));
   const votes = lanes.filter((l) => l.result && !gone(l.region) && l.state !== "out").map((l) => ({ ok: l.state === "pass", eligible: !l.result!.late && !l.result!.probeUnhealthy }));
   const v = decide(codes.length, subject.round.quorum, votes);
   return (
@@ -46,11 +50,13 @@ export function Answers({ subject, lane, city, moving, onDone }: SceneProps) {
         })}
         <div className={cx(k.planRow, k.planAxis)} aria-hidden="true">
           <span />
-          <div><span>sent</span><span>{waits ? `deadline, ${formatSeconds(end)}` : formatSeconds(end)}</span></div>
+          <div><span>sent</span><span>{tab === "silent" ? `given up, ${formatSeconds(end)}` : waits ? `deadline, ${formatSeconds(end)}` : formatSeconds(end)}</span></div>
         </div>
       </div>
       <p className={s.explain}>
-        {waits
+        {tab === "silent"
+          ? `Keepalive waits up to ${formatSeconds(givesUp)} for this city: the check's limit of ${formatSeconds(subject.monitor.timeoutMs)}, and 5 s for the way. A slower check in the same call makes it longer. Then the round is judged on the ${votes.length} ${votes.length === 1 ? "answer" : "answers"} that came: ${VERDICT[v.verdict]}. A missing answer has no vote. The deadline, ${formatSeconds(outer.deadline)} after sending, is a second limit, for the case that nothing at all is recorded for a city.`
+          : waits
           ? `The round stays open until its deadline, ${formatSeconds(outer.deadline)} after it was sent, and is then judged on the ${votes.length} ${votes.length === 1 ? "answer" : "answers"} that came: ${VERDICT[v.verdict]}. A missing answer is not a failed one. It has no vote.`
           : `With the last answer the round is complete and is judged at once. The deadline, ${formatSeconds(outer.deadline)} after sending, was not needed.`}
       </p>

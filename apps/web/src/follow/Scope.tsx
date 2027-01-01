@@ -163,7 +163,7 @@ export function Scope({ subject, lanes, outer, step, clock, pace, region, onRegi
         </div>
       </div>
       <p className={s.key}>
-        Each city has its own stopwatch, started with its check. <b>The lanes play {paceText(pace)}.</b>
+        Each city has its own stopwatch, started with its check. Part of "travel and waiting" came before that; how much isn't recorded. <b>The lanes play {paceText(pace)}.</b>
       </p>
     </div>
   );

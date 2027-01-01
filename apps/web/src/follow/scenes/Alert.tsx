@@ -9,13 +9,13 @@ type Case = "sent" | "stops";
 const SAYS: Record<Case, string[]> = {
   sent: [
     "The round that completes the streak is judged.",
-    "The incident and one alert for each channel are written in one transaction. There is never an incident without its alerts.",
+    "The incident and one alert for each of the monitor's active channels are written in one transaction: all of it is saved, or nothing.",
     "The notifier, a program of its own, looks for saved alerts every second, or at once after a signal from the evaluator. It claims the alert for 60 s.",
-    "It sends the alert, then marks it delivered. A failed try is repeated after 5 s, then 30 s, and so on, up to 8 tries.",
+    "It sends the alert, then marks it delivered. If the channel can't be reached or has an error of its own, the alert is tried again after 5 s, then 30 s, and so on, up to 8 tries. If the channel refuses it, there is no second try.",
   ],
   stops: [
     "The round that completes the streak is judged.",
-    "The incident and one alert for each channel are written in one transaction.",
+    "The incident and one alert for each of the monitor's active channels are written in one transaction.",
     "The notifier claims the alert for 60 s, and is stopped before it can send.",
     "When the 60 s are over, the alert is claimed again and sent. If the notifier had stopped just after sending, before it could mark it, the alert could arrive twice. Either way it is still saved.",
   ],

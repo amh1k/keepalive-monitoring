@@ -35,7 +35,7 @@ export const STEP: Record<StepId, { short: string; title: string; lead: string }
   tls: {
     short: "TLS",
     title: "The server proves its name",
-    lead: "TLS agrees on secret keys and checks the server's certificate. After it, nobody on the way can read or change what is sent.",
+    lead: "TLS agrees on secret keys and checks the server's certificate. After it, nobody between the two ends can read what is sent, or change it unnoticed. If a network such as Cloudflare stands in front of the site, that network is the other end.",
   },
   request: {
     short: "First byte",
@@ -50,7 +50,7 @@ export const STEP: Record<StepId, { short: string; title: string; lead: string }
   answers: {
     short: "Answers",
     title: "The answers come back",
-    lead: "Each city returns what it measured. The round closes when the last city has answered, or at its deadline, so a silent city can't hold it open.",
+    lead: "Each city returns what it measured. The round closes when the last city has answered, or when Keepalive stops waiting, so a silent city can't hold it open.",
   },
   vote: {
     short: "Vote",
@@ -166,15 +166,17 @@ export function noteOf(s: Subject, step: StepId, lanes: Lane[], city: City): str
       if (!outer) return "";
       if (outer.wait > 0) return "";
       return s.kind === "own"
-        ? "This round was sent at once. The first check of a new monitor doesn't wait for a batch."
+        ? "This round was sent at once, without waiting for a batch. That happens for the first check of a new monitor, and after a change to the demo."
+        : round.before.length > 0
+        ? "The recorded round was the first check of a new monitor, so it was sent at once. A second round would wait for a batch."
         : "This round was sent at once: it was the first check of a new monitor, and those don't wait for a batch.";
     case "dns":
-      if (lanes.some((l) => segOf(l, "dns")?.ms === 0)) return "0 ms means less than one millisecond: a server close to the probe already knew the answer.";
+      if (ok.some((l) => segOf(l, "dns")?.ms === 0)) return "0 ms means less than one millisecond. That is too short for a long search, so the answer was most likely stored close to the probe.";
       return "";
     case "tcp":
       if (recorded && ok.length === lanes.length) {
         const all = ok.map((l) => segOf(l, step)!.ms);
-        return `The three cities are far apart, yet all connect in ${Math.min(...all)} to ${Math.max(...all)} ms. The address belongs to Cloudflare, which answers from a data centre near each city. So this is the time to Cloudflare, and says nothing about how far away our server is.`;
+        return `The three cities are far apart, yet all connect in ${Math.min(...all)} to ${Math.max(...all)} ms. The address belongs to Cloudflare, which answers from many places, usually one not far from each city. So this is the time to Cloudflare, and says nothing about how far away our server is.`;
       }
       if (recorded) return "";
       return "If the site is behind a network such as Cloudflare, the connection ends at a server of that network near the city. The time then says nothing about the distance to your own server.";
@@ -184,7 +186,7 @@ export function noteOf(s: Subject, step: StepId, lanes: Lane[], city: City): str
       const tcp = segOf(slowest, "tcp")?.ms;
       const own = segOf(slowest, "tls")!.ms;
       return tcp && own > tcp * 1.5
-        ? `${city(slowest.region)} needed ${ms(own)}, longer than its ${ms(tcp)} for one trip. The rest is work on both sides, such as checking the certificate, or waiting. Which of them isn't recorded.`
+        ? `${city(slowest.region)} needed ${ms(own)}, longer than its ${ms(tcp)} for one trip. The rest can be a second trip, which TLS 1.2 needs, work on both sides, or waiting. Which of them isn't recorded.`
         : "";
     }
     case "request":

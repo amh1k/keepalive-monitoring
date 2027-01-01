@@ -29,7 +29,7 @@ export const BREAKS: Break[] = [
     errorClass: "DNS_NXDOMAIN",
     statusCode: null,
     what: "The name doesn't exist. The domain's name server answers with NXDOMAIN, and there is no address to connect to.",
-    time: "A \"no such name\" answer takes as long as any other, so the recorded DNS time is kept.",
+    time: "How long this answer would take isn't known, so the recorded DNS time is used.",
   },
   {
     id: "closed-port",
@@ -38,7 +38,7 @@ export const BREAKS: Break[] = [
     errorClass: "TCP_REFUSED",
     statusCode: null,
     what: "The server is there, but no program listens on the port. It answers the first packet with a reset, and the probe knows at once.",
-    time: "The refusal takes one trip there and back, so the recorded TCP time is used for it. With more than one address, the probe would try each in turn.",
+    time: "The refusal takes one trip there and back, so the recorded TCP time is used for it. A name with more addresses takes one trip for each.",
   },
   {
     id: "silent-port",
@@ -91,7 +91,7 @@ export const BREAKS: Break[] = [
     label: "Body cut off",
     errorClass: "UNKNOWN_ERROR",
     statusCode: 200,
-    what: "The server closes the connection before the page is complete. The probe knows, because the length it was promised or the end mark is missing. Keepalive has no error class of its own for this yet.",
+    what: "The server closes the connection before the page is complete. The probe knows, because the length it was promised or the end mark is missing. Keepalive has no error class of its own for this yet. If the connection is reset instead, it records TCP_RESET.",
     time: "All recorded times are kept.",
   },
 ];

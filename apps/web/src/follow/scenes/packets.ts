@@ -89,7 +89,7 @@ export function dnsAnswer(host: string, ips: string[], ttl: number, id = 0x4b41)
       { id: "address", name: "Address", bytes: addr, value: ip, note: t === "A" ? "One byte for each of the four numbers. This is what the whole lookup was for." : "Sixteen bytes, written in groups of two. This is what the whole lookup was for.", tone: "answer" },
     ];
     if (i === 0) return head;
-    return [{ id: `more${i}`, name: "Second record", bytes: head.flatMap((p) => p.bytes), value: ip, note: "The same fields again with another address. A name can have several. The probe checks all of them and connects to the first one that works.", tone: "answer" }];
+    return [{ id: `more${i}`, name: "Second record", bytes: head.flatMap((p) => p.bytes), value: ip, note: "The same fields again with another address. A name can have several. The probe checks all of them, then tries them in order.", tone: "answer" }];
   });
   return [
     { ...q[0]!, note: "The same number as in the query." },

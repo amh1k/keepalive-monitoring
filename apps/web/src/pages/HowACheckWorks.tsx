@@ -68,8 +68,9 @@ export function HowACheckWorks() {
         <section>
           <h2>What is measured here, and what is not</h2>
           <ul>
-            <li>The round is real. Its times come from our database, rounded to whole milliseconds.</li>
+            <li>The round is real. Its times come from our database, in whole milliseconds, rounded down.</li>
             <li>The drawings explain how the protocols work. They are not recordings of this round's packets, which are not stored.</li>
+            <li>The address of the demo site isn't shown. The drawings use kalive.dev and the page / as an example.</li>
             <li>"Break it" works out an example in your browser, with the rules Keepalive uses. It sends nothing.</li>
             <li>A probe's clock and our server's clock differ, so their times are never subtracted from each other.</li>
           </ul>

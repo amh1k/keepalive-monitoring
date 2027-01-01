@@ -29,7 +29,7 @@ export function handshake(host: string, until: string): Flight[] {
       name: "ClientHello", from: "probe", sealed: false, ms: 1700,
       says: "The first message offers what the probe supports. There is no shared key yet, so anyone on the way can read it.",
       parts: [
-        { name: "Key share", value: "1,216 bytes", says: "The probe's public half of a key exchange. It combines two methods: X25519, and ML-KEM-768, which is designed to withstand quantum computers." },
+        { name: "Key share", value: "1,216 bytes", says: "The probe's public half of a key exchange. It combines two methods: X25519, and ML-KEM-768, which is designed to withstand quantum computers. An older kind (P-384, 97 bytes) is sent along for servers that don't know the first." },
         ip
           ? { name: "Server name", value: "no name", says: "The target is an address, so no name is sent here. The certificate must then list the address itself." }
           : { name: "Server name", value: host, says: "Called SNI. One server can hold many sites, and this says which certificate is needed. It is readable on the way. An extension, ECH, can hide it; the probe doesn't use it." },
@@ -78,7 +78,7 @@ export function handshake(host: string, until: string): Flight[] {
     {
       name: "Request", from: "probe", sealed: true, ms: 1300,
       says: "The request goes out right behind Finished. The next step looks inside it.",
-      parts: [{ name: "HTTP", value: "GET /", says: "The address of the page, the headers and later the answer are all encrypted. Someone on the way sees only how much is sent, when, and between which addresses." }],
+      parts: [{ name: "HTTP", value: "GET /", says: "The address of the page, the headers and later the answer are all encrypted. Someone on the way still sees the addresses, the host name from the first message, and how much is sent and when." }],
     },
   ];
 }

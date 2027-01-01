@@ -52,7 +52,7 @@ export function Due({ subject, moving, onDone }: SceneProps) {
   const own = subject.monitor.intervalS;
   const rows = [{ every: own, offset: Math.min(own * 0.3, 140), name: everyText(own), own: true }, ...ROWS.filter((r) => r.every !== own || r.offset === 22).map((r) => ({ ...r, own: false }))].slice(0, 6);
   return (
-    <Frame claim="How Keepalive plans checks. Other monitors are examples" onReplay={moving ? replay : undefined}>
+    <Frame claim="How Keepalive plans checks. The positions are examples" onReplay={moving ? replay : undefined}>
       <div className={k.plan} ref={ref} style={{ "--k": 1 } as CSSProperties}>
         {rows.map((r, i) => (
           <div key={i} className={k.planRow} data-own={r.own || undefined}>
@@ -73,7 +73,7 @@ export function Due({ subject, moving, onDone }: SceneProps) {
         </div>
       </div>
       <p className={s.explain}>
-        Each square is one due time. The starting point is calculated from the monitor's ID, so the checks of many monitors are spread out. Nothing is sent between two squares.
+        Each square is one due time. The starting point is calculated from the monitor's ID, so the checks of many monitors are spread out. Between two squares, a monitor has no other check due.
       </p>
     </Frame>
   );
@@ -118,7 +118,7 @@ export function Batch({ subject, moving, onDone }: SceneProps) {
         </div>
       </div>
       <p className={s.explain}>
-        A square appears where a check comes due. At the next 20-second mark, all that are waiting leave in one call per city.{" "}
+        A square appears where a check comes due. At the next 20-second mark, all that are waiting leave together, up to 50 in one call to a city.{" "}
         {own !== null ? <>The <b>amber</b> one is this round. It waited {formatSeconds(wait)}.</> : "The first check of a new monitor doesn't wait: it is sent at once."}
       </p>
     </Frame>

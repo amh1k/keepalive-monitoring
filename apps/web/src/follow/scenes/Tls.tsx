@@ -210,7 +210,7 @@ function Certificate({ host, until, recorded, checkedAt, expired }: { host: stri
             </div>
           ))}
         </dl>
-        <p className={s.quiet}>{seen ? "The signer was read with curl on 1 January 2027, not by this check." : recorded ? "The date is real. The signer is an example." : "Example values."}</p>
+        <p className={s.quiet}>{seen ? `${recorded ? "The date is from this round. " : ""}The name is an example, and its signer was read with curl on 1 January 2027.` : recorded ? "The date is real. The signer is an example." : "Example values."}</p>
       </div>
       <div className={s.checks} role="group" aria-label="What the probe checks">
         {CHECKS.map((c) => (
@@ -318,7 +318,7 @@ function Versions({ host, moving }: { host: string; moving: boolean }) {
         <p>1.2 takes {trip} ms longer, because the probe has to wait for the server's Finished.</p>
       </div>
       <p className={s.quiet}>
-        The probe accepts both, and the round doesn't record which was used.{host === "kalive.dev" ? " curl got 1.3 from kalive.dev on 1 January 2027." : ""} Left out: computing time and resumed sessions.
+        The probe accepts both, and the round doesn't record which was used.{host === "kalive.dev" ? " curl got 1.3 from kalive.dev on 1 January 2027." : ""} Left out: computing time, resumed sessions, and a second trip in TLS 1.3 when the server asks for another kind of key.
       </p>
     </div>
   );

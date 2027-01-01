@@ -85,7 +85,7 @@ function stepsOf({ broken, subject, port }: Pick<SceneProps, "broken" | "subject
         flags: "RST ACK",
         seq: 0,
         ack: A + 1,
-        says: <>No program listens on port {port}, so the server's system answers with RST, reset. The probe knows after one trip and records <code>{errorClass}</code>. If the name has more addresses, it tries those first.</>,
+        says: <>No program listens on port {port}, so the server's system answers with RST, reset. The probe knows after one trip for each address the name has, and records <code>{errorClass}</code>.</>,
       },
     ];
   }
@@ -383,7 +383,7 @@ function Packet({ host, lane, moving, onDone, port, tls, subject }: SceneProps &
         {secret && sel === null ? (
           <div className={s.seen}>
             <p>
-              Everyone who passes the packet on can read the addresses, the ports and the size. The page that is asked for, and the answer, look like random bytes.
+              Everyone who passes the packet on can read the addresses, the ports and the size. The page that is asked for, and the answer, look like random bytes. The name of the site was readable in the first TLS message.
             </p>
             <dl>
               <div><dt>From</dt><dd>{PROBE_IP}, port 49152</dd></div>
@@ -479,9 +479,9 @@ function Way({ lane, city, subject, moving, onDone }: SceneProps) {
     if (id === "probe" && picked) return "The probe sets the destination address and a TTL of 64. It doesn't know the way and doesn't need to.";
     if (id === "server" && picked) return "The server sends its answer as a new packet, with the probe's address as destination. It may take another way back.";
     const h = hops.find((x) => x.to === id && x.kind !== "drop");
-    if (dropped && id === "r3") return "Router 3 lowers the TTL from 1 to 0 and drops the packet. It sends back an ICMP message about it. The tool traceroute finds the routers on a way like this.";
+    if (dropped && id === "r3") return "Router 3 lowers the TTL from 1 to 0 and drops the packet. It usually sends back an ICMP message about it. The tool traceroute finds the routers on a way like this.";
     if (dropped && h === undefined && id.startsWith("r")) return `Router ${node(id).name} never gets this packet. It was dropped before.`;
-    if (id.startsWith("r") && h) return `Router ${node(id).name} reads the destination address, looks up which neighbour is next, and lowers the TTL from ${h.ttl} to ${h.ttl - 1}. It doesn't look at the rest.`;
+    if (id.startsWith("r") && h) return `Router ${node(id).name} reads the destination address, looks up which neighbour is next, and lowers the TTL from ${h.ttl} to ${h.ttl - 1}. It doesn't look at the data inside.`;
     if (id.startsWith("b")) return `Router ${node(id).name} is on the way back. Each packet is sent on by its destination address alone, so the two directions can differ.`;
     return "Each router decides only about the next hop. The TTL, lowered by one each time, makes sure that no packet circles forever.";
   })();
@@ -489,6 +489,7 @@ function Way({ lane, city, subject, moving, onDone }: SceneProps) {
   const measured = lane && lane.failedAt !== "tcp" ? segOf(lane, "tcp")?.ms : undefined;
   const reach = measured ? maxReach(measured) : null;
   const ms = minTrip(km);
+  const shortest = ms < 1 ? ms.toFixed(1) : fmt(Math.round(ms));
   const here = lane ? city(lane.region) : "";
   return (
     <div>
@@ -553,14 +554,14 @@ function Way({ lane, city, subject, moving, onDone }: SceneProps) {
           ))}
         </div>
         <p className={s.floor}>
-          <b>{fmt(km)} km</b> <span>at least {ms < 1 ? "0.2" : fmt(Math.round(ms))} ms there and back, calculated</span>
+          <b>{fmt(km)} km</b> <span>at least {shortest} ms there and back, calculated</span>
         </p>
         <div className={s.ruler}>
           <div className={s.scale} aria-hidden="true">
             <i style={{ width: `${(km / FAR) * 100}%` }} />
             {reach !== null && reach < FAR && <b style={{ left: `${(reach / FAR) * 100}%` }} />}
           </div>
-          <input type="range" min={20} max={FAR} step={20} value={km} onChange={(e) => setKm(Number(e.target.value))} aria-label="Distance in kilometres" aria-valuetext={`${fmt(km)} km, at least ${Math.max(1, Math.round(ms))} ms`} />
+          <input type="range" min={20} max={FAR} step={20} value={km} onChange={(e) => setKm(Number(e.target.value))} aria-label="Distance in kilometres" aria-valuetext={`${fmt(km)} km, at least ${shortest} ms`} />
         </div>
         <p className={s.meaning}>
           {reach !== null ? (
@@ -569,7 +570,7 @@ function Way({ lane, city, subject, moving, onDone }: SceneProps) {
               {subject.kind !== "own" && "Cloudflare announces this address from many places at once, called anycast, and routing usually leads to a near one."}
             </>
           ) : (
-            "Light in glass covers about 200,000 km in a second. Nothing makes a trip shorter than the distance allows, except a server that is nearer."
+            "Light in glass covers about 200,000 km in a second. In glass fibre, no trip can be shorter than this. Only a nearer server makes it shorter."
           )}
         </p>
       </div>

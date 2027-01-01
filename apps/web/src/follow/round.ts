@@ -116,13 +116,15 @@ export type Outer = {
 export function outerOf({ round }: Subject): Outer | null {
   const { dispatchedAt, scheduledAt, closedAt, deadlineAt } = round;
   if (dispatchedAt === null) return null;
-  const arrivals = round.results.flatMap((r) => {
+  const received = round.results.flatMap((r) => {
     const ms = diff(dispatchedAt, r.receivedAt);
-    return ms === null ? [] : [{ region: r.region, ms }];
+    return ms === null ? [] : [{ region: r.region, ms, answered: r.errorClass !== NO_PROBE && r.source !== NO_PROBE }];
   });
+  // For a probe that could not be used, the scheduler notes when it gave up. That closes the round, but is no answer.
+  const arrivals = received.filter((a) => a.answered);
   const deadline = Math.max(0, diff(dispatchedAt, deadlineAt) ?? 0);
   const closed = diff(dispatchedAt, closedAt);
-  const last = Math.max(0, ...arrivals.map((a) => a.ms));
+  const last = Math.max(0, ...received.map((a) => a.ms));
   const window = round.closeReason === "DEADLINE" ? deadline : closed === null ? last : Math.min(last, closed);
   return { wait: Math.max(0, diff(scheduledAt, dispatchedAt) ?? 0), window, judged: closed === null ? 0 : Math.max(0, closed - window), deadline, arrivals };
 }
