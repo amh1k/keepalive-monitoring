@@ -293,4 +293,9 @@ export const roundsQuery = z.object({ limit: intParam(60, 1, 500) });
 export const historyQuery = z.object({ rounds: intParam(40, 1, 60) });
 export const latencyQuery = z.object({ hours: intParam(24, 1, 48) });
 export const checksQuery = z.object({ minutes: intParam(60, 1, 180) });
+/** A round's scheduledAt, as every answer writes it: UTC with milliseconds. */
+export const roundParam = z.object({
+  // Postgres has no year 0, and no round is this old.
+  scheduledAt: z.iso.datetime({ precision: 3 }).transform((s) => new Date(s)).pipe(z.date().min(new Date("2000-01-01T00:00:00Z"))),
+});
 export const idParam = z.object({ id: z.uuid() });

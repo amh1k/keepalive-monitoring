@@ -21,6 +21,8 @@ const DISCORD = "https://discord.com/api/webhooks/123456789012/";
 /** The ids of one full set of rows, all of one user. */
 type Rows = {
   marker: string; newSlug: string; service: string;
+  /** The time of the monitor's round, as in an answer. */
+  round: string;
   monitor: string; heartbeat: string; incident: string; channel: string; alert: string; page: string; token: string; app: string; change: string;
 };
 
@@ -57,6 +59,7 @@ const ROUTES: Record<string, Case[] | string> = {
   "POST /api/v2/monitors/:id/resume": [{ id: heartbeat }], // the seeded one is paused
   "POST /api/v2/monitors/:id/ping-url": [{ id: heartbeat }],
   "GET /api/v2/monitors/:id/rounds": [{ id: monitor, list: "rounds" }],
+  "GET /api/v2/monitors/:id/rounds/:scheduledAt": [{ id: monitor }],
   "GET /api/v2/monitors/:id/latency": [{ id: monitor }],
   "GET /api/v2/monitors/:id/regressions": [{ id: monitor, list: "regressions" }],
   "GET /api/v2/monitors/:id/checks": [{ id: monitor, list: "checks" }],
@@ -241,10 +244,11 @@ describeDb("rows of another user", () => {
       [heartbeat, randomBytes(32)]);
     await db.query("INSERT INTO monitor_deploy_links (monitor_id, service) VALUES ($1, $2), ($3, $2)", [monitor, service, heartbeat]);
     await db.query(`INSERT INTO monitor_state (monitor_id, verdict, region_status) VALUES ($1, 'DOWN', '{"fra": {"ok": false, "ms": 100}}')`, [monitor]);
-    await db.query(
+    const { rows: [{ scheduled_at: scheduledAt }] } = await db.query(
       `INSERT INTO rounds (scheduled_at, monitor_id, expected_regions, quorum, dispatched_at, deadline_at, verdict,
                            reporting, failures, closed_at, close_reason)
-       VALUES (now() - interval '2 minutes', $1, '{fra}', 1, now(), now(), 'DOWN', 1, 1, now(), 'ALL_REPORTED')`,
+       VALUES (now() - interval '2 minutes', $1, '{fra}', 1, now(), now(), 'DOWN', 1, 1, now(), 'ALL_REPORTED')
+       RETURNING scheduled_at`,
       [monitor]);
     await db.query(
       `INSERT INTO check_results (scheduled_at, monitor_id, region, source, probe_id, started_at, received_at, ok,
@@ -305,7 +309,7 @@ describeDb("rows of another user", () => {
        VALUES ($1, $2, $3, $4, $5, 'app.example.com', 'PAUSED', '{"paused": {"from": false, "to": true, "by": null}}', true)`,
       [change, userId, paused, app, `${marker}-app`]);
     await db.query("INSERT INTO app_writes (user_id, grant_id) VALUES ($1, $2)", [userId, app]);
-    return { marker, newSlug: `${marker}-new`, service, monitor, heartbeat, incident, channel, alert, page, token, app, change };
+    return { marker, newSlug: `${marker}-new`, service, round: scheduledAt.toISOString(), monitor, heartbeat, incident, channel, alert, page, token, app, change };
   }
 
   const addGoogle = (userId: string) => ownerDb().query(
@@ -382,7 +386,7 @@ describeDb("rows of another user", () => {
   it.each(cases)("$name", async ({ route, c }) => {
     const [method, path] = route.split(" ") as [string, string];
     const rows = await seed(victim.id);
-    const url = (id: string) => path.replace(/:\w+/, id) + (c.query ?? "");
+    const url = (id: string) => path.replace(/:\w+/, id).replace(":scheduledAt", rows.round) + (c.query ?? "");
     const target = url(c.id(rows));
 
     await unchanged(async (mine) => {

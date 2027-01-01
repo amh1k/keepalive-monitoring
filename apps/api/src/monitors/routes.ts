@@ -5,8 +5,9 @@ import { getPolicies, putPolicies } from "../channels/service.js";
 import { putPoliciesSchema } from "../channels/schemas.js";
 import { HttpError } from "../lib/errors.js";
 import { rotatePingToken } from "./heartbeats.js";
+import { getRound } from "./round.js";
 import {
-  checksQuery, historyQuery, idParam, latencyQuery, parseCreateMonitor, roundsQuery, updateHeartbeatSchema, updateMonitorSchema,
+  checksQuery, historyQuery, idParam, latencyQuery, parseCreateMonitor, roundParam, roundsQuery, updateHeartbeatSchema, updateMonitorSchema,
   updateTcpSchema, updateTlsSchema,
 } from "./schemas.js";
 import * as svc from "./service.js";
@@ -68,6 +69,11 @@ export function monitorsRouter(deps: Deps): Router {
     const monitorId = id(req.params);
     const { limit } = roundsQuery.parse(req.query);
     res.json({ rounds: await svc.listRounds(deps, req.user!.id, monitorId, limit) });
+  });
+  r.get("/:id/rounds/:scheduledAt", async (req, res) => {
+    const monitorId = id(req.params);
+    const { scheduledAt } = roundParam.parse(req.params);
+    res.json(await getRound(deps, req.user!.id, monitorId, scheduledAt));
   });
   r.get("/:id/latency", async (req, res) => {
     const monitorId = id(req.params);

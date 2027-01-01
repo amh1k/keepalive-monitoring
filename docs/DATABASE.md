@@ -1668,6 +1668,14 @@ FROM check_results
 WHERE monitor_id = $1 AND scheduled_at > now() - INTERVAL '1 hour'   -- check_results_key
 ORDER BY scheduled_at;
 
+-- One round ($2, whole milliseconds as in every answer, hence the range), and its results in the same way
+SELECT * FROM rounds
+WHERE monitor_id = $1 AND scheduled_at >= $2 AND scheduled_at < $2 + INTERVAL '1 millisecond';   -- rounds_key
+-- the incident that was open once it had closed ($3 = its closed_at, as text: a JS date loses the microseconds)
+SELECT *, opened_at = $3 AS opened_now, resolved_at IS NOT DISTINCT FROM $3 AS resolved_now
+FROM incidents
+WHERE monitor_id = $1 AND user_id = $4 AND opened_at <= $3 AND (resolved_at IS NULL OR resolved_at >= $3);
+
 -- Status page: 90 daily uptime bars
 SELECT time_bucket(INTERVAL '1 day', bucket) AS day,
        sum(up + degraded)::float8 / NULLIF(sum(up + degraded + down), 0) AS uptime
@@ -1675,6 +1683,8 @@ FROM uptime_1h
 WHERE monitor_id = $1 AND bucket > now() - INTERVAL '90 days'
 GROUP BY day ORDER BY day;
 ```
+
+No column joins an incident to its rounds. The evaluator's transaction (5.2) closes a round and opens or resolves the incident with the same `now()`, so `rounds.closed_at` equals `incidents.opened_at` or `resolved_at` exactly; a Go test keeps that true. When one transaction closed several rounds of a monitor, after a backlog, the API repeats the evaluator's count over them to choose one.
 
 ### 5.7 API: heartbeat ping
 
