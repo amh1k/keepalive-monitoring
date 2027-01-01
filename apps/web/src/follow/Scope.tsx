@@ -85,8 +85,8 @@ export function Scope({ subject, lanes, outer, step, clock, pace, region, onRegi
               ))}
             </span>
             </div>
-            <span className={s.later} data-step="streak" data-on={step === "streak" || undefined} data-reached={opened || undefined}>
-              {opened ? (round.incident!.openedHere ? "Incident opened" : "Incident resolved") : "No incident"}
+            <span className={s.later} data-step="streak" data-on={step === "streak" || undefined} data-reached={round.incident !== null || undefined}>
+              {round.incident ? <>Incident<span>{opened ? (round.incident.openedHere ? " opened" : " resolved") : " open"}</span></> : "No incident"}
             </span>
             <span className={s.later} data-step="alert" data-on={step === "alert" || undefined} data-reached={round.alerts.length > 0 || undefined}>
               {round.alerts.length > 0 ? "Alert" : "No alert"}

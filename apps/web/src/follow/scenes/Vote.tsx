@@ -20,13 +20,15 @@ export function Vote({ subject, city, moving, onDone }: SceneProps) {
     return !counts(l) ? "no vote" : l.state === "pass" ? "passed" : "failed";
   });
   const [votes, setVotes] = useState(real);
+  /** The verdict is read out once the votes are being changed, and not while it plays. */
+  const [used, setUsed] = useState(false);
   const seq = useSequence(codes.length + 1, { moving, ms: 700, onDone });
   const changed = votes.some((v, i) => v !== real[i]);
   const { verdict, reporting, failures } = decide(codes.length, quorum, votes.map((v) => ({ ok: v === "passed", eligible: v !== "no vote" })));
   const shown = seq.at > codes.length;
   return (
     <Frame claim={changed ? "Your votes, judged by the rule Keepalive uses" : "Pick a city to change its vote and try the rule"} onReplay={changed ? () => { setVotes(real); seq.pick(codes.length + 1); } : undefined}>
-      <div className={k.ballot}>
+      <div className={k.ballot} role="group" aria-label="Votes" onFocus={() => setUsed(true)}>
         {codes.map((c, i) => {
           const v = votes[i]!;
           return (
@@ -51,9 +53,9 @@ export function Vote({ subject, city, moving, onDone }: SceneProps) {
         <div>
           {codes.map((c, i) => <i key={c} data-on={(shown && i < failures) || undefined} data-line={i === quorum - 1 || undefined} />)}
         </div>
-        <small>{quorum} make it Down</small>
+        <small>{quorum} {quorum === 1 ? "makes" : "make"} it Down</small>
       </div>
-      <div className={k.verdict} aria-live="polite">
+      <div className={k.verdict} aria-live={used ? "polite" : undefined}>
         <strong data-verdict={verdict}>{shown ? VERDICT[verdict] : ""}</strong>
         <p>
           {!shown

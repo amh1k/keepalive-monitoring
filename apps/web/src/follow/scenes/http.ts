@@ -55,3 +55,16 @@ export const STATUSES: Status[] = [
   { code: 500, text: "Internal Server Error", passes: false, errorClass: "HTTP_5XX", says: "The program behind the site failed while it prepared the answer." },
   { code: 503, text: "Service Unavailable", passes: false, errorClass: "HTTP_5XX", says: "The server can't answer now, for example because it is overloaded or in maintenance." },
 ];
+
+const KINDS: Record<number, string> = {
+  2: "The request worked.",
+  3: "The page has another address, or the stored copy is still good.",
+  4: "The server refuses the request or can't use it.",
+  5: "The server, or one it depends on, failed.",
+};
+/** A recorded status that isn't in the list: only what its first digit says, judged by the default rule. */
+export function otherStatus(code: number): Status {
+  const kind = Math.floor(code / 100);
+  const passes = code >= 200 && code <= 399;
+  return { code, text: "", says: KINDS[kind] ?? "An unusual status.", passes, errorClass: passes ? undefined : kind === 5 ? "HTTP_5XX" : kind === 4 ? "HTTP_4XX" : "HTTP_UNEXPECTED_STATUS" };
+}

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { VERDICT } from "../../components/VerdictBadge";
 import ex from "../../landing/exhibit.module.css";
 import { cx } from "../../landing/motion";
-import { countRound, type Streak as Count, type Verdict } from "../rule";
+import { countedRounds, countRound, type Counted, type Verdict } from "../rule";
 import { Frame } from "./Frame";
 import k from "./keepalive.module.css";
 import { useSequence, type SceneProps } from "./scene";
@@ -15,17 +15,16 @@ const SLOTS = 12;
 export function Streak({ subject, moving, onDone }: SceneProps) {
   const { monitor, round } = subject;
   const cfg = { failureThreshold: monitor.failureThreshold, recoveryThreshold: monitor.recoveryThreshold };
-  const given: Verdict[] = [...round.before.slice(0, 5).map((b) => b.verdict).reverse(), ...(round.verdict ? [round.verdict] : [])];
+  // All of them are counted, the last six are drawn.
+  const given = countedRounds(round, cfg).slice(-6);
   const [more, setMore] = useState<Verdict[]>([]);
+  const [used, setUsed] = useState(false);
   const seq = useSequence(given.length, { moving, ms: 650, onDone });
-  const tape = [...given.slice(0, seq.at), ...more];
-  // The incident that was really open before these rounds.
-  let state: Count = { down: 0, up: 0, open: round.incident !== null && !round.incident.openedHere && round.before.length > 0 };
-  const cells = tape.map((v) => {
-    const next = countRound(state, cfg, v);
-    state = next;
-    return { v, open: next.open || next.effect === "resolve", effect: next.effect };
-  });
+  const cells = more.reduce<Counted[]>((list, v) => {
+    const { effect, ...after } = countRound(list.at(-1)?.after ?? { down: 0, up: 0, open: false }, cfg, v);
+    return [...list, { v, open: after.open || effect === "resolve", effect, after }];
+  }, given.slice(0, seq.at));
+  const state = cells.at(-1)?.after ?? { down: 0, up: 0, open: false };
   const last = cells.at(-1);
   const shown = cells.slice(-SLOTS);
   const add = (v: Verdict) => {
@@ -48,7 +47,7 @@ export function Streak({ subject, moving, onDone }: SceneProps) {
         })}
       </div>
       <p className={k.tapeKey} aria-hidden="true"><span>One square is one round. The marked one is this round.</span><span>Line below: an incident is open.</span></p>
-      <div className={k.adds} role="group" aria-label="Add a round">
+      <div className={k.adds} role="group" aria-label="Add a round" onFocus={() => setUsed(true)}>
         <span>Add a round</span>
         {(["DOWN", "DEGRADED", "UP", "UNKNOWN"] as Verdict[]).map((v) => (
           <button key={v} type="button" onClick={() => add(v)}>
@@ -57,7 +56,7 @@ export function Streak({ subject, moving, onDone }: SceneProps) {
           </button>
         ))}
       </div>
-      <div className={k.count} aria-live="polite">
+      <div className={k.count} aria-live={used ? "polite" : undefined}>
         <div aria-hidden="true">{Array.from({ length: need }, (_, i) => <i key={i} data-on={i < have || undefined} data-good={state.open || undefined} />)}</div>
         <p>
           {state.open ? `${have} of ${need} rounds in a row that are not Down. Then the incident is resolved.` : `${have} of ${need} Down rounds in a row. Then an incident opens.`}{" "}

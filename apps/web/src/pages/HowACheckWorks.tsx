@@ -30,10 +30,8 @@ function scenarioFrom(p: URLSearchParams): Scenario | null {
   return { id: b.id, where: only && CODES.includes(only) ? [only] : CODES, earlier: p.get("nth") === "2" ? 1 : 0 };
 }
 
-/** The public page: one real round of the demo, from its due time to its verdict, with every step opened up. */
-export function HowACheckWorks() {
-  usePageTitle("How a check works");
-  const { params, first, put, onPlace } = usePlace();
+/** The player, with what is broken in the page's address too. */
+function Example({ params, first, put, onPlace }: Omit<ReturnType<typeof usePlace>, "visit">) {
   const city = useCityName();
   const [scenario, setScenario] = useState(() => scenarioFrom(params));
   const subject = useMemo(() => (scenario ? simulate(SAMPLE, scenario) : SAMPLE), [scenario]);
@@ -42,6 +40,25 @@ export function HowACheckWorks() {
     put({ break: sc?.id ?? null, in: sc?.where.length === 1 ? sc.where[0]! : null, nth: sc && sc.earlier > 0 ? "2" : null });
   };
   const breaker = { scenario, codes: CODES, city, onChange: onBreak };
+  return (
+    <Follow
+      subject={subject}
+      scenario={scenario}
+      step={first.step}
+      region={first.region}
+      onPlace={onPlace}
+      title={roundTitle(SAMPLE)}
+      meta={scenario ? "An example made from this real round" : "A real round, recorded in production"}
+      banner={<BreakBand {...breaker} />}
+      controls={(step, go) => <BreakStep {...breaker} step={step} go={go} />}
+    />
+  );
+}
+
+/** The public page: one real round of the demo, from its due time to its verdict, with every step opened up. */
+export function HowACheckWorks() {
+  usePageTitle("How a check works");
+  const { visit, ...place } = usePlace();
   return (
     <div className={s.page}>
       <header className={s.intro}>
@@ -52,17 +69,7 @@ export function HowACheckWorks() {
           opens and is encrypted, and how three answers become one verdict.
         </p>
       </header>
-      <Follow
-        subject={subject}
-        scenario={scenario}
-        step={first.step}
-        region={first.region}
-        onPlace={onPlace}
-        title={roundTitle(SAMPLE)}
-        meta={scenario ? "An example made from this real round" : "A real round, recorded in production"}
-        banner={<BreakBand {...breaker} />}
-        controls={(step, go) => <BreakStep {...breaker} step={step} go={go} />}
-      />
+      <Example key={visit} {...place} />
 
       <div className={s.after}>
         <section>

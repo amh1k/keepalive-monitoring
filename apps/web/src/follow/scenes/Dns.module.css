@@ -333,7 +333,7 @@
 }
 
 .map:not([data-walk]) .server {
-  opacity: 0.5;
+  opacity: 0.8;
 }
 
 /* ---------- under the drawing ---------- */

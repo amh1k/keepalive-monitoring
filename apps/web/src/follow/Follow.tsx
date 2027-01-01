@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { useCityName } from "../components/regions";
 import { utcWhen } from "../components/when";
 import ex from "../landing/exhibit.module.css";
@@ -8,6 +8,7 @@ import { breakOf } from "./breaks";
 import s from "./Follow.module.css";
 import { hostOf, isTimed, lanesOf, outerOf, paceOf, stepState, STEPS, type StepId, type Subject } from "./round";
 import { SCENE } from "./scenes";
+import { Held } from "./scenes/scene";
 import { scaleEnd, Scope } from "./Scope";
 import { usePlayer } from "./usePlayer";
 import { factsOf, noteOf, sentences, STEP } from "./words";
@@ -60,6 +61,9 @@ export function Follow({ subject, scenario = null, step: firstStep, region: want
   place.current = onPlace;
   const where = useRef(region);
   where.current = region;
+  const stage = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const refocus = useRef(false);
   const p = usePlayer({
     first: Math.max(0, STEPS.indexOf(firstStep)),
     lane,
@@ -67,13 +71,31 @@ export function Follow({ subject, scenario = null, step: firstStep, region: want
     pace,
     still,
     paint,
-    onStep: (i) => place.current(STEPS[i]!, where.current),
+    onStep: (i) => {
+      refocus.current = stage.current?.contains(document.activeElement) ?? false;
+      place.current(STEPS[i]!, where.current);
+    },
   });
   const { step, index, playing } = p;
+  // The drawing that had the focus is gone: the heading of the new step takes it, so the keys go on working.
+  useLayoutEffect(() => {
+    if (refocus.current && (document.activeElement === document.body || document.activeElement === null)) heading.current?.focus({ preventScroll: true });
+    refocus.current = false;
+  }, [index, p.run]);
+  // Something else is broken now: show this step again, finished, and leave the time to read it.
+  const restart = useRef(() => {});
+  restart.current = () => p.goTo(index);
+  const wasBroken = useRef(scenario);
+  useEffect(() => {
+    if (wasBroken.current === scenario) return;
+    wasBroken.current = scenario;
+    restart.current();
+  }, [scenario]);
 
   const list = useMemo(() => sentences(subject, lanes, city), [subject, lanes, city]);
   const go = (i: number) => {
     const to = Math.min(STEPS.length - 1, Math.max(0, i));
+    if (i !== to) return;
     p.goTo(to);
     setSaid(`Step ${to + 1} of ${STEPS.length}, ${STEP[STEPS[to]!].short}. ${list[to]!.text}`);
   };
@@ -93,8 +115,8 @@ export function Follow({ subject, scenario = null, step: firstStep, region: want
   const onKey = (e: KeyboardEvent<HTMLElement>) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const el = e.target as HTMLElement;
-    const typing = el.matches("input:not([type=range]), textarea, select");
-    if (typing) return;
+    // Sliders inside a drawing keep their own keys. The one that stands for the steps moves them.
+    if (el.matches("input, textarea, select") && !el.matches("[data-steps]")) return;
     const to = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: STEPS.length - 1 }[e.key];
     if (to !== undefined) {
       e.preventDefault();
@@ -113,6 +135,10 @@ export function Follow({ subject, scenario = null, step: firstStep, region: want
   const onMove = (e: PointerEvent<HTMLElement>) => {
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
+    if (e.buttons === 0) {
+      drag.current = null; // released outside the strip
+      return;
+    }
     if (!d.on && Math.abs(e.clientX - d.x) > 5) {
       d.on = true;
       e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -135,7 +161,6 @@ export function Follow({ subject, scenario = null, step: firstStep, region: want
   const Scene = SCENE[step];
   const host = hostOf(subject.monitor.target) || EXAMPLE_HOST;
   const broken = breakOf(scenario?.id ?? null);
-  const headId = useId();
   const reached = (i: number) => stepState(subject, STEPS[i]!, lane).is;
 
   return (
@@ -201,9 +226,9 @@ export function Follow({ subject, scenario = null, step: firstStep, region: want
         </div>
       )}
 
-      <div className={s.stage}>
+      <div className={s.stage} ref={stage}>
         <div className={s.say}>
-          <h2 id={headId}>{STEP[step].title}</h2>
+          <h2 ref={heading} tabIndex={-1}>{STEP[step].title}</h2>
           <p>{STEP[step].lead}</p>
           {facts.length > 0 && !(skipped && lanes.length < 2) && (
             <dl className={s.facts} aria-label={subject.kind === "example" ? "In this example" : "Measured in this round"}>
@@ -220,7 +245,8 @@ export function Follow({ subject, scenario = null, step: firstStep, region: want
           {controls?.(step, (to) => go(STEPS.indexOf(to)))}
           {note && !skipped && <p className={s.note}>{note}</p>}
         </div>
-        <div className={s.scene} onPointerDown={p.pause} role="group" aria-label={`Look inside: ${STEP[step].short}`}>
+        <div className={s.scene} data-held={p.held || undefined} onPointerDown={p.stop} onClickCapture={p.stop} onInputCapture={p.stop} role="group" aria-label={`Look inside: ${STEP[step].short}`}>
+          <Held value={p.held}>
           <Scene
             key={`${step}-${p.run}-${scenario ? `${scenario.id}-${scenario.where.join()}-${scenario.earlier}` : ""}`}
             subject={subject}
@@ -231,22 +257,24 @@ export function Follow({ subject, scenario = null, step: firstStep, region: want
             broken={broken?.step === step && scenario!.where.includes(region) ? broken.id : null}
             onDone={p.sceneDone}
           />
+          </Held>
         </div>
       </div>
 
       <div className={s.controls} role="group" aria-label="Playback">
-        <button type="button" onClick={() => go(index - 1)} disabled={index === 0} aria-label="Previous step">
+        <button type="button" onClick={() => go(index - 1)} aria-disabled={index === 0} aria-label="Previous step">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h2v10H3zM13 3v10L6 8z" /></svg>
         </button>
         <button type="button" className={s.play} onClick={toggle}>
           <svg viewBox="0 0 16 16" aria-hidden="true">{playing ? <path d="M3 2h4v12H3zM9 2h4v12H9z" /> : <path d="M3 2v12l11-6z" />}</svg>
           {playing ? "Pause" : "Play"}
         </button>
-        <button type="button" onClick={() => go(index + 1)} disabled={index === STEPS.length - 1} aria-label="Next step">
+        <button type="button" onClick={() => go(index + 1)} aria-disabled={index === STEPS.length - 1} aria-label="Next step">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11 3h2v10h-2zM3 3v10l7-5z" /></svg>
         </button>
         <input
           type="range"
+          data-steps=""
           min={1}
           max={STEPS.length}
           step={1}

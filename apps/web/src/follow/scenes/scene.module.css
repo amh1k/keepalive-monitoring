@@ -69,6 +69,7 @@
 }
 
 .replay {
+  min-height: 26px;
   padding: 0;
   border: 0;
   background: none;

@@ -174,6 +174,26 @@
   padding: 20px 18px 24px 22px;
 }
 
+/* Paused in the middle of a step. */
+.scene[data-held] *,
+.scene[data-held] *::before,
+.scene[data-held] *::after {
+  animation-play-state: paused !important;
+}
+
+/* What gets the focus is scrolled clear of the controls. */
+.follow :is(button, a, input, summary) {
+  scroll-margin-block: 24px 88px;
+}
+
+.controls :is(button, input) {
+  scroll-margin-block: 0;
+}
+
+.say h2:focus {
+  outline: none;
+}
+
 /* ---------- controls: always in reach while the round is on screen ---------- */
 
 .controls {
@@ -203,11 +223,11 @@
   cursor: pointer;
 }
 
-.controls button:hover:not(:disabled) {
+.controls button:hover:not([aria-disabled="true"]) {
   border-color: var(--text);
 }
 
-.controls button:disabled {
+.controls button[aria-disabled="true"] {
   opacity: 0.4;
   cursor: default;
 }

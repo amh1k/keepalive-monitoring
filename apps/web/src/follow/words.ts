@@ -109,6 +109,8 @@ export function factsOf(s: Subject, step: StepId, lanes: Lane[], city: City): Fa
     case "alert":
       return round.alerts.map((a) => ({ label: a.channelName, value: alertWord(a) }));
     default: {
+      // No city has this step: the reason stands on its own.
+      if (lanes.every((l) => !segOf(l, step))) return [];
       // One certificate for every city is one fact.
       const ends = lanes.map((l) => (step === "tls" && l.failedAt !== "tls" ? l.result?.tlsNotAfter : null));
       if (ends[0] && ends.every((e) => e === ends[0])) return [{ label: "Certificate", value: `valid until ${day(ends[0])}` }];
@@ -123,7 +125,7 @@ export function factsOf(s: Subject, step: StepId, lanes: Lane[], city: City): Fa
 /** What became of one alert, with the time from saving it to its delivery when both are stored. */
 function alertWord(a: Subject["round"]["alerts"][number]): string {
   if (a.status === "DELIVERED") return a.queuedAt && a.deliveredAt ? `delivered after ${secs(Math.max(0, Date.parse(a.deliveredAt) - Date.parse(a.queuedAt)))}` : "delivered";
-  return { PENDING: "waiting", SENDING: "being sent", FAILED: `failed after ${a.attempts} tries`, SKIPPED: "not sent" }[a.status] ?? a.status.toLowerCase();
+  return { PENDING: "waiting", SENDING: "being sent", FAILED: `failed after ${a.attempts} ${a.attempts === 1 ? "try" : "tries"}`, SKIPPED: "not sent" }[a.status] ?? a.status.toLowerCase();
 }
 
 /** Whether an answer counts: late ones, and those of a probe with network trouble of its own, don't. */
@@ -171,6 +173,7 @@ export function noteOf(s: Subject, step: StepId, lanes: Lane[], city: City): str
         ? "The recorded round was the first check of a new monitor, so it was sent at once. A second round would wait for a batch."
         : "This round was sent at once: it was the first check of a new monitor, and those don't wait for a batch.";
     case "dns":
+      if (lanes.some((l) => l.failedAt === "dns" && l.total > (segOf(l, "dns")?.ms ?? 0))) return "The check took longer than this lookup. The rest went to the requests before a redirect, which aren't recorded one by one.";
       if (ok.some((l) => segOf(l, "dns")?.ms === 0)) return "0 ms means less than one millisecond. That is too short for a long search, so the answer was most likely stored close to the probe.";
       return "";
     case "tcp":
@@ -219,7 +222,7 @@ export const verdictRule = (round: Subject["round"]): string => {
   const n = expectedRegions.length;
   if (verdict === null) return "The round is still open.";
   if (verdict === "UNKNOWN") return `Only ${reporting} of ${n} votes came in. That is too few to decide, so the round is Unknown and changes nothing.`;
-  if (verdict === "UP") return `No city failed, so the round is Up. ${quorum} failures make it Down.`;
+  if (verdict === "UP") return `No city failed, so the round is Up. ${quorum === 1 ? "One failure makes" : `${quorum} failures make`} it Down.`;
   if (verdict === "DEGRADED") return `${failures} failed and it takes ${quorum}, so the round is Degraded. No incident opens.`;
   return `${failures} failed and it takes ${quorum}, so the round is Down.`;
 };

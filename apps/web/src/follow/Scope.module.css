@@ -180,6 +180,16 @@ button.label:hover::before {
   overflow: hidden;
 }
 
+.later span {
+  white-space: pre;
+}
+
+@media (min-width: 761px) and (max-width: 940px) {
+  .later span {
+    display: none;
+  }
+}
+
 .later[data-step="streak"] {
   left: calc(72% + 12px);
   width: calc(15% - 8px);
@@ -440,6 +450,16 @@ button.label:hover::before {
 
   .wedge.small {
     display: block;
+  }
+
+  /* Too narrow for the words in one line: the break is said in a second one. */
+  .cut em {
+    left: 2px;
+    top: 0;
+    width: 13.5ch;
+    padding: 0 2px;
+    font: 11px/12px var(--mono);
+    white-space: normal;
   }
 
   .later.later {

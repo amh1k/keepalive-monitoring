@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { countRound, decide, majority, streakBefore, type Streak, type Thresholds, type Verdict, type Vote } from "../../src/follow/rule";
+import { countedRounds, countRound, decide, majority, streakBefore, type Streak, type Thresholds, type Verdict, type Vote } from "../../src/follow/rule";
 import { ALL_ON, makeRound } from "../../src/landing/heroSim";
 
 // The same cases run against the evaluator and the scheduler in Go.
@@ -53,5 +53,33 @@ describe("the landing page's three cities follow the same rule", () => {
   it.each(all)("$name", ({ votes, verdict }) => {
     const [FRA, IAD, SIN] = votes.map((v) => !v.ok) as [boolean, boolean, boolean];
     expect(makeRound({ ...ALL_ON, FRA, IAD, SIN }).verdict).toBe(verdict);
+  });
+});
+
+describe("countedRounds", () => {
+  const at = (n: number) => new Date(Date.UTC(2026, 11, 1, 12, n)).toISOString();
+  /** Newest first, like the API: the round itself is at minute 60. */
+  const before = (...v: Verdict[]) => v.map((verdict, i) => ({ verdict, scheduledAt: at(59 - i) }));
+  const two = { failureThreshold: 2, recoveryThreshold: 2 };
+  const looks = (cells: ReturnType<typeof countedRounds>) => cells.map((c) => `${c.v}${c.open ? "*" : ""}${c.effect ? ` ${c.effect}` : ""}`);
+
+  it("opens the incident where it was opened, and nowhere else", () => {
+    const incident = { openedAt: at(59), openedHere: false, resolvedHere: false };
+    expect(looks(countedRounds({ verdict: "DOWN", before: before("DOWN", "DOWN", "UP", "UP"), incident }, two)))
+      .toEqual(["UP", "UP", "DOWN", "DOWN* open", "DOWN*"]);
+  });
+
+  it("counts every stored round, also when only the last few are drawn", () => {
+    const incident = { openedAt: at(60), openedHere: true, resolvedHere: false };
+    const cells = countedRounds({ verdict: "DOWN", before: before(...Array<Verdict>(9).fill("DOWN")), incident }, { failureThreshold: 10, recoveryThreshold: 2 });
+    expect(cells.at(-1)).toMatchObject({ effect: "open", after: { down: 10, open: true } });
+    expect(cells.filter((c) => c.open)).toHaveLength(1);
+  });
+
+  it("closes it with the round that resolved it, and shows no incident that isn't stored", () => {
+    const incident = { openedAt: at(58), openedHere: false, resolvedHere: true };
+    expect(looks(countedRounds({ verdict: "UP", before: before("UP", "DOWN", "DOWN", "UP"), incident }, two)))
+      .toEqual(["UP", "DOWN", "DOWN* open", "UP*", "UP* resolve"]);
+    expect(looks(countedRounds({ verdict: "DOWN", before: before("DOWN", "DOWN"), incident: null }, two))).toEqual(["DOWN", "DOWN", "DOWN"]);
   });
 });

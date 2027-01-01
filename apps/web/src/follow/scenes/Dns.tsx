@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { cx } from "../../landing/motion";
 import { breakOf } from "../breaks";
 import { isAddress } from "../round";
 import { Frame } from "./Frame";
 import { dnsAnswer, dnsQuery, hex, labelsOf, typeOf, type Part } from "./packets";
-import { useSequence, type SceneProps } from "./scene";
+import { Held, useSequence, type SceneProps } from "./scene";
 import sh from "./scene.module.css";
 import s from "./Dns.module.css";
 
@@ -137,13 +137,14 @@ function Lookup({ z, stored, errorClass, moving, onDone, subject, city }: SceneP
   const lines = linesOf(z, walk, errorClass);
   const seq = useSequence(stored ? 2 : 8, { moving, ms: 1350, onDone });
   const at = seq.auto ? seq.at : lines.length;
+  const held = useContext(Held);
   const [picked, setPicked] = useState<string | null>(null);
   const field = picked?.startsWith("f:") ? (picked.slice(2) as FieldId) : null;
   const shown = lines.find((l) => l.key === picked) ?? lines[Math.min(at, lines.length - 1)]!;
   const has = (key: string) => lines.findIndex((l) => l.key === key) < at;
 
   // The TTL runs in real seconds, until it is moved by hand.
-  const counting = stored && moving && !byHand;
+  const counting = stored && moving && !byHand && !held;
   useEffect(() => {
     if (!counting) return;
     const t = setInterval(() => setAge((a) => Math.min(z.ttl - 1, a + 1)), 1000);

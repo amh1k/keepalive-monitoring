@@ -18,7 +18,7 @@ export function RoundPage() {
   const { id = "", at = "" } = useParams();
   const monitor = useMonitor(id);
   const detail = useRound(id, at);
-  const { first, onPlace } = usePlace();
+  const { params, first, visit, onPlace } = usePlace();
   const m = monitor.data;
   const d = detail.data;
   usePageTitle(m && d ? `${m.name}, round of ${utcWhen(d.round.scheduledAt)} UTC` : "A round");
@@ -49,6 +49,7 @@ export function RoundPage() {
   // Nothing to replay yet. The query asks again until the round has closed.
   if (d.round.closedAt === null) return <p role="status">This round is not finished yet. It opens here as soon as it is. {back}</p>;
 
+  const place = params.size > 0 ? `?${params}` : ""; // the next round opens at the same step and city
   const subject: Subject = { kind: "own", monitor: m, round: d.round };
   return (
     <article className={s.page}>
@@ -60,12 +61,12 @@ export function RoundPage() {
           <h1>Follow one round</h1>
         </div>
         <nav aria-label="Other rounds">
-          {d.previousAt ? <Link to={roundPath(m.id, d.previousAt)}>Earlier round</Link> : <span>No earlier round</span>}
-          {d.nextAt ? <Link to={roundPath(m.id, d.nextAt)}>Later round</Link> : <span>No later round</span>}
+          {d.previousAt ? <Link to={`${roundPath(m.id, d.previousAt)}${place}`}>Earlier round</Link> : <span>No earlier round</span>}
+          {d.nextAt ? <Link to={`${roundPath(m.id, d.nextAt)}${place}`}>Later round</Link> : <span>No later round</span>}
         </nav>
       </header>
       <Follow
-        key={d.round.scheduledAt}
+        key={`${d.round.scheduledAt} ${visit}`}
         subject={subject}
         step={first.step}
         region={first.region}

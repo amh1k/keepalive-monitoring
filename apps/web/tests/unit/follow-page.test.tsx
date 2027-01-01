@@ -44,6 +44,42 @@ describe("How a check works", () => {
     expect(screen.getByRole("button", { name: "Play" })).toBeVisible();
   });
 
+  it("leaves a slider in a drawing its keys, and keeps the focus when a step changes", async () => {
+    const user = userEvent.setup();
+    renderApp("/how-a-check-works?step=dns");
+    const el = await player();
+    await user.click(screen.getByRole("button", { name: "Answer stored" }));
+    const inner = within(screen.getByRole("group", { name: "Look inside: DNS" })).getByRole("slider");
+    inner.focus();
+    fireEvent.keyDown(inner, { key: "ArrowRight" });
+    fireEvent.keyDown(inner, { key: " " });
+    expect(current()).toBe("4DNS");
+    expect(screen.getByRole("button", { name: "Play" })).toBeVisible();
+
+    screen.getByRole("button", { name: "The bytes" }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(current()).toBe("5TCP");
+    expect(el).toContainElement(document.activeElement as HTMLElement);
+    await user.keyboard("{ArrowRight}");
+    expect(current()).toBe("6TLS");
+
+    const next = screen.getByRole("button", { name: "Next step" });
+    next.focus();
+    await user.keyboard("{End}{Enter}");
+    expect(current()).toBe("12Alert");
+    expect(next).toHaveFocus();
+  });
+
+  it("starts again from an address that a link changed", async () => {
+    const user = userEvent.setup();
+    renderApp("/how-a-check-works?step=tcp&break=closed-port&in=sin&city=sin");
+    await player();
+    expect(screen.getByRole("group", { name: "Worked example" })).toBeVisible();
+    await user.click(screen.getAllByRole("link", { name: "How it works" })[0]!);
+    await waitFor(() => expect(current()).toBe("1Due"));
+    expect(screen.queryByRole("group", { name: "Worked example" })).toBeNull();
+  });
+
   it("labels a broken round as an example, and leads back to the real one", async () => {
     const user = userEvent.setup();
     renderApp("/how-a-check-works?step=tcp");
@@ -85,7 +121,7 @@ describe("a round of the user's own monitor", () => {
     renderApp(`${path}?step=vote`);
     await player();
     expect(current()).toBe("10Vote");
-    expect(screen.getByRole("link", { name: "Earlier round" })).toHaveAttribute("href", `/app/monitors/${MID}/rounds/${encodeURIComponent("2026-12-25T15:14:49.283Z")}`);
+    expect(screen.getByRole("link", { name: "Earlier round" })).toHaveAttribute("href", `/app/monitors/${MID}/rounds/${encodeURIComponent("2026-12-25T15:14:49.283Z")}?step=vote`);
     expect(screen.getByText("No later round")).toBeVisible();
     expect(screen.queryByText("Break it")).toBeNull();
   });

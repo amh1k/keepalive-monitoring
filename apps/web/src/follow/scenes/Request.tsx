@@ -4,7 +4,7 @@ import { formatSeconds, usesTls } from "../round";
 import { Bytes } from "./Bytes";
 import { DIGITS } from "./digits";
 import { Frame } from "./Frame";
-import { FRAME, requestLines, STATUSES, textOf } from "./http";
+import { FRAME, requestLines, STATUSES, textOf, otherStatus } from "./http";
 import { Choice, ErrorClass, Recorded, Trace, type Leg, type Work } from "./parts";
 import { useSequence, type SceneProps } from "./scene";
 import s from "./Request.module.css";
@@ -31,7 +31,7 @@ export function Request(props: SceneProps) {
     >
       {tab === "time" && <FirstByte key={run} {...props} playing={seq.auto} stop={() => seq.pick(1)} />}
       {tab === "request" && <Sent {...props} />}
-      {tab === "status" && <StatusLine {...props} />}
+      {tab === "status" && <StatusLine key={props.lane?.region} {...props} />}
     </Frame>
   );
 }
@@ -209,14 +209,15 @@ function Letters({ text }: { text: string }) {
 /* ---------- the status ---------- */
 
 function StatusLine({ lane, broken, subject }: SceneProps) {
-  const own = broken === "status-500" ? 500 : lane?.result?.statusCode;
-  const [code, setCode] = useState(STATUSES.find((x) => x.code === own)?.code ?? 200);
-  const st = STATUSES.find((x) => x.code === code)!;
+  const own = broken === "status-500" ? 500 : (lane?.result?.statusCode ?? 200);
+  const [code, setCode] = useState(own);
+  const list = STATUSES.some((x) => x.code === own) ? STATUSES : [...STATUSES, otherStatus(own)].sort((a, b) => a.code - b.code);
+  const st = list.find((x) => x.code === code)!;
   const digits = String(code);
   return (
     <div className={s.status}>
       <div className={s.codes} role="group" aria-label="Status code">
-        {STATUSES.map((x) => (
+        {list.map((x) => (
           <button key={x.code} type="button" aria-pressed={x.code === code} onClick={() => setCode(x.code)}>{x.code}</button>
         ))}
       </div>
@@ -229,7 +230,7 @@ function StatusLine({ lane, broken, subject }: SceneProps) {
           ))}
         </div>
         <div className={s.meaning}>
-          <h3>{code} {st.text}</h3>
+          <h3>{code}{st.text && ` ${st.text}`}</h3>
           <p>{st.says}</p>
           {st.passes ? <p className={s.pass}><i aria-hidden="true" />Passes, unless the monitor expects another status.</p> : <ErrorClass name={st.errorClass!}>{broken === "status-500" && code === 500 ? "Recorded in this example." : "Fails, unless the monitor expects this status."}</ErrorClass>}
         </div>

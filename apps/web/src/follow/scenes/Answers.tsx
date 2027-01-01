@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from "react";
 import { cx } from "../../landing/motion";
+import { joinCities } from "../../components/regions";
 import { formatSeconds, laneOf, outerOf } from "../round";
 import { decide } from "../rule";
 import { VERDICT } from "../../components/VerdictBadge";
@@ -22,10 +23,12 @@ export function Answers({ subject, lane, city, moving, onDone }: SceneProps) {
   const gone = (c: string) => tab === "silent" && c === silent;
   const lanes = codes.map((c) => laneOf(subject, c));
   const arrived = (c: string) => outer.arrivals.find((a) => a.region === c)?.ms ?? null;
-  const waits = codes.some((c) => laneOf(subject, c).state === "none");
+  const waits = subject.round.closeReason === "DEADLINE" || codes.some((c) => laneOf(subject, c).state === "none");
   const givesUp = subject.monitor.timeoutMs + TRANSIT_MS;
   const end = tab === "silent" ? givesUp : waits ? outer.deadline : Math.max(outer.window, ...outer.arrivals.map((a) => a.ms));
   const votes = lanes.filter((l) => l.result && !gone(l.region) && l.state !== "out").map((l) => ({ ok: l.state === "pass", eligible: !l.result!.late && !l.result!.probeUnhealthy }));
+  const out = lanes.filter((l) => l.state === "out");
+  const inTime = votes.filter((x) => x.eligible).length;
   const v = decide(codes.length, subject.round.quorum, votes);
   return (
     <Frame
@@ -55,9 +58,11 @@ export function Answers({ subject, lane, city, moving, onDone }: SceneProps) {
       </div>
       <p className={s.explain}>
         {tab === "silent"
-          ? `Keepalive waits up to ${formatSeconds(givesUp)} for this city: the check's limit of ${formatSeconds(subject.monitor.timeoutMs)}, and 5 s for the way. A slower check in the same call makes it longer. Then the round is judged on the ${votes.length} ${votes.length === 1 ? "answer" : "answers"} that came: ${VERDICT[v.verdict]}. A missing answer has no vote. The deadline, ${formatSeconds(outer.deadline)} after sending, is a second limit, for the case that nothing at all is recorded for a city.`
+          ? `Keepalive waits up to ${formatSeconds(givesUp)} for this city: the check's limit of ${formatSeconds(subject.monitor.timeoutMs)}, and 5 s for the way. A slower check in the same call makes it longer. Then the round is judged on the ${inTime} ${inTime === 1 ? "answer that counts" : "answers that count"}: ${VERDICT[v.verdict]}. A missing answer has no vote. The deadline, ${formatSeconds(outer.deadline)} after sending, is a second limit, for the case that nothing at all is recorded for a city.`
           : waits
-          ? `The round stays open until its deadline, ${formatSeconds(outer.deadline)} after it was sent, and is then judged on the ${votes.length} ${votes.length === 1 ? "answer" : "answers"} that came: ${VERDICT[v.verdict]}. A missing answer is not a failed one. It has no vote.`
+          ? `The round stays open until its deadline, ${formatSeconds(outer.deadline)} after it was sent, and is then judged on the ${inTime} ${inTime === 1 ? "answer that counts" : "answers that count"}: ${VERDICT[v.verdict]}. A late or missing answer is not a failed one. It has no vote.`
+          : out.length > 0
+          ? `The probe in ${joinCities(out.map((l) => city(l.region)))} could not be used, and Keepalive noted that. With the other answers the round was complete and was judged. A missing answer has no vote.`
           : `With the last answer the round is complete and is judged at once. The deadline, ${formatSeconds(outer.deadline)} after sending, was not needed.`}
       </p>
     </Frame>

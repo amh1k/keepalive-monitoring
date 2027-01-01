@@ -17,7 +17,11 @@ export type Player = {
   /** Rises every time a step starts, so its drawing starts again. */
   run: number;
   play(): void;
+  /** Paused in the middle of a step: its drawing stands still too. */
+  held: boolean;
   pause(): void;
+  /** Ends playback because the drawing is being used. */
+  stop(): void;
   goTo(i: number): void;
   /** Puts the clock inside a step: `k` runs from 0 to 1. */
   scrub(i: number, k: number): void;
@@ -58,8 +62,10 @@ export function usePlayer(o: Options): Player {
   const [playing, setPlaying] = useState(false);
   const [clock, setClock] = useState(false);
   const [run, setRun] = useState(0);
+  const [held, setHeld] = useState(false);
   const k = useRef(1);
   const ready = useRef({ clock: false, scene: false, at: 0 });
+  const now = useRef(o.first);
   const opts = useRef(o);
   opts.current = o;
   const step = STEPS[index]!;
@@ -72,13 +78,22 @@ export function usePlayer(o: Options): Player {
 
   const enter = useCallback((i: number, from = 0) => {
     k.current = from;
+    setHeld(false);
     ready.current = { clock: false, scene: false, at: 0 };
+    now.current = i;
     setIndex(i);
     setRun((n) => n + 1);
     opts.current.onStep(i);
   }, []);
 
-  const pause = useCallback(() => setPlaying(false), []);
+  const pause = useCallback(() => {
+    setPlaying(false);
+    setHeld(true);
+  }, []);
+  const stop = useCallback(() => {
+    setPlaying(false);
+    setHeld(false);
+  }, []);
   const goTo = useCallback(
     (i: number) => {
       const to = Math.min(STEPS.length - 1, Math.max(0, i));
@@ -90,29 +105,38 @@ export function usePlayer(o: Options): Player {
   );
   const scrub = useCallback(
     (i: number, at: number) => {
-      setPlaying(false);
+      stop();
       setClock(true);
       const to = Math.min(STEPS.length - 1, Math.max(0, i));
       k.current = Math.min(1, Math.max(0, at));
-      setIndex((was) => {
-        if (was !== to) queueMicrotask(() => opts.current.onStep(to));
-        return to;
-      });
+      // What was finished in the step it came from says nothing about this one.
+      const moved = to !== now.current;
+      ready.current = { clock: false, scene: !moved && ready.current.scene, at: 0 };
+      if (moved) {
+        now.current = to;
+        setIndex(to);
+        opts.current.onStep(to);
+      }
       draw(to);
     },
-    [draw],
+    [draw, stop],
   );
   const play = useCallback(() => {
     setClock(!opts.current.still);
     setPlaying(true);
+    setHeld(false);
+    if (held) return; // it goes on where it was paused
     // From the end it starts again; otherwise the step on screen starts from its beginning, or from where it was paused.
     if (index === STEPS.length - 1) enter(0);
     else if (k.current >= 1 || k.current === 0) enter(index);
-  }, [enter, index]);
+  }, [enter, index, held]);
   const sceneDone = useCallback(() => {
     ready.current.scene = true;
   }, []);
 
+  useEffect(() => {
+    if (o.still) setClock(false);
+  }, [o.still]);
   useEffect(() => {
     if (!playing) return;
     if (o.still) {
@@ -145,5 +169,5 @@ export function usePlayer(o: Options): Player {
     return () => cancelAnimationFrame(raf);
   }, [playing, index, run, o.still, draw, enter]);
 
-  return { step, index, playing, clock, run, play, pause, goTo, scrub, sceneDone };
+  return { step, index, playing, held, clock, run, play, pause, stop, goTo, scrub, sceneDone };
 }

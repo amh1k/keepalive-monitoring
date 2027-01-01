@@ -1,9 +1,9 @@
-import { useEffect, useRef, type CSSProperties } from "react";
-import { cx, makeClock } from "../../landing/motion";
+import { useContext, useEffect, useRef, type CSSProperties } from "react";
+import { cx } from "../../landing/motion";
 import { formatSeconds, outerOf } from "../round";
 import { Frame } from "./Frame";
 import k from "./keepalive.module.css";
-import type { SceneProps } from "./scene";
+import { Held, type SceneProps } from "./scene";
 import s from "./scene.module.css";
 
 /** Runs a line across the drawing once, from 0 to 1, and calls `onDone`. Standing still it is at the end. */
@@ -12,26 +12,37 @@ function useSweep(ms: number, moving: boolean, onDone: () => void) {
   const done = useRef(onDone);
   done.current = onDone;
   const play = useRef(() => {});
+  const held = useRef(false);
+  held.current = useContext(Held);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const clock = makeClock();
+    let raf = 0;
     const at = (v: number) => {
       el.style.setProperty("--k", String(v));
       el.querySelectorAll<HTMLElement>("[data-t]").forEach((c) => (c.dataset.hit = String(Number(c.dataset.t) <= v)));
       el.querySelectorAll<HTMLElement>("[data-leave]").forEach((c) => (c.dataset.left = String(Number(c.dataset.leave) <= v)));
     };
     play.current = () => {
-      clock.clear();
+      cancelAnimationFrame(raf);
       at(0);
-      clock.tween(ms, at, () => done.current());
+      let run = 0;
+      let last = performance.now();
+      const frame = (now: number) => {
+        if (!held.current) run += Math.max(0, now - last);
+        last = now;
+        at(Math.min(1, run / ms));
+        if (run < ms) raf = requestAnimationFrame(frame);
+        else done.current();
+      };
+      raf = requestAnimationFrame(frame);
     };
     if (moving) play.current();
     else {
       at(1);
       done.current();
     }
-    return () => clock.clear();
+    return () => cancelAnimationFrame(raf);
   }, [ms, moving]);
   return [ref, () => play.current()] as const;
 }
