@@ -6,8 +6,10 @@ import type { DeployView } from "../deploys/service.js";
 import type { IncidentDetail, IncidentView, TimelineEvent } from "../incidents/views.js";
 import { isTimeZone } from "../monitors/schemas.js";
 import type { checks, getMonitor, HistoryRound, listMonitors, listRounds, UserTexts } from "../monitors/service.js";
+import type { Availability } from "../monitors/uptime.js";
 import { isStrictCron } from "./appRules.js";
 import { link, text } from "./text.js";
+import { availability30d, toAvailability30d } from "./uptime.js";
 
 const OTHER = "OTHER";
 /** pkg/checks/classify.go and the evaluator's own. A test compares them. */
@@ -68,6 +70,7 @@ const statusOf = (m: { pausedAt: Date | null; state: { verdict: string } | null 
 export const monitorSummary = z.object({
   id: z.string(), ...texts, type: codes(TYPES), status: codes(STATUSES), statusSince: maybe.time,
   lastCheckAt: maybe.time.describe("The newest judged round. null: none in the last 2 days"),
+  availability30d,
   regions: z.array(z.object({ region: z.string(), ok: z.boolean(), ms: maybe.number })),
   openIncident: z.object({ id: z.string(), status: codes(INCIDENT_STATUSES), openedAt: maybe.time, errorClass, failingRegions: z.array(z.string()) }).nullable(),
 });
@@ -75,13 +78,14 @@ export const monitorSummary = z.object({
 type ListedMonitor = Awaited<ReturnType<typeof listMonitors>>[number];
 
 export function toMonitorSummary(
-  m: ListedMonitor, t: UserTexts | undefined, last: HistoryRound | undefined, open: IncidentView | undefined,
+  m: ListedMonitor, t: UserTexts | undefined, last: HistoryRound | undefined, open: IncidentView | undefined, uptime: Availability | undefined,
 ): z.infer<typeof monitorSummary> {
   const regions = Object.entries((m.state?.regionStatus ?? {}) as Record<string, { ok?: unknown; ms?: unknown }>);
   return {
     id: m.id, ...textsOf(t), type: code(TYPES, m.type), status: statusOf(m), statusSince: iso(m.pausedAt ?? m.state?.verdictSince),
     lastCheckAt: iso(last?.scheduledAt),
     regions: regions.filter(([region]) => isRegion(region)).map(([region, r]) => ({ region, ok: r.ok === true, ms: num(r.ms) })),
+    availability30d: toAvailability30d(uptime),
     openIncident: open ? {
       id: open.id, status: code(INCIDENT_STATUSES, open.status), openedAt: iso(open.openedAt),
       errorClass: maybeCode(ERROR_CLASSES, open.errorClass), failingRegions: regionsOf(open.failingRegions),

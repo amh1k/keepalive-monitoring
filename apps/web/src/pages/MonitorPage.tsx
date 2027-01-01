@@ -36,6 +36,7 @@ import { RoundsTable } from "../components/RoundsTable";
 import { RoundTimeline } from "../components/RoundTimeline";
 import { groupSlowdowns, SlowdownList } from "../components/Slowdowns";
 import { useFit, useRoundTimeline } from "../components/useRoundTimeline";
+import { UptimePanel } from "../components/Uptime";
 import { VerdictAnnouncer } from "../components/VerdictAnnouncer";
 import { usePreviousVerdict, VERDICT, VerdictBadge } from "../components/VerdictBadge";
 import { utcWhen } from "../components/when";
@@ -359,6 +360,8 @@ export function MonitorPage() {
           <span className={styles.since}>open for {formatDuration(Date.now() - Date.parse(inc.openedAt))}</span>
         </p>
       ))}
+
+      <UptimePanel monitorId={m.id} cron={m.type === "HEARTBEAT"} />
 
       {m.type === "HEARTBEAT" ? (
         <CronJob key={`runs-${m.id}`} m={m} isMember={isMember} />

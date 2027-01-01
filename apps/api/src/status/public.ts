@@ -1,5 +1,6 @@
 import { type RequestHandler, type Response, Router } from "express";
 import type { Deps } from "../app.js";
+import { share, utcDaysStart } from "../monitors/uptime.js";
 import { findAsset } from "./assets.js";
 import { notFoundPage, renderStatusPage, unavailablePage } from "./render.js";
 import { slugSchema } from "./schemas.js";
@@ -41,9 +42,6 @@ type Raw = {
 };
 
 const iso = (ms: number): string => new Date(ms).toISOString();
-/** Two decimals, rounded down: 100 means that nothing failed. */
-const share = (passed: number, failed: number): number | null =>
-  passed + failed === 0 ? null : Math.floor((passed * 10_000) / (passed + failed)) / 100;
 
 /** Builds the public page field by field. Exported for tests. */
 export function toPublicPage(raw: Raw): PublicPage {
@@ -115,7 +113,7 @@ export async function loadPublicPage(deps: Deps, slug: string): Promise<PublicPa
       SELECT monitor_id, (bucket AT TIME ZONE 'UTC')::date AS date, sum(up + degraded) AS passed, sum(down) AS failed
       FROM uptime_1h
       WHERE monitor_id = ANY (ARRAY(SELECT id FROM shown))
-        AND bucket >= date_trunc('day', now(), 'UTC') - INTERVAL '89 days'
+        AND bucket >= ${utcDaysStart(DAYS)}
       GROUP BY 1, 2
     ), recent AS MATERIALIZED (
       SELECT i.id, v.display_name, i.first_failure_at, i.resolved_at

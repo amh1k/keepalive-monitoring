@@ -27,7 +27,8 @@ describe("the reduced answers", () => {
     const detail = p.toMonitorDetail(m, hidden);
     expect(detail).toMatchObject({ name: null, nameSetByApp: true, target: null, keyword: null, type: "OTHER", regions: ["fra"], tags: ["prod"], expectStatus: [[200, 299]] });
     expect(detail.heartbeat).toMatchObject({ cronExpr: null, timezone: null, hasScheduleError: true, nextDueAt: null });
-    const summary = p.toMonitorSummary(m, hidden, undefined, { id: "i", status: EVIL, openedAt: at.toISOString(), errorClass: EVIL, summary: EVIL, failingRegions: [EVIL] } as Any);
+    const summary = p.toMonitorSummary(m, hidden, undefined, { id: "i", status: EVIL, openedAt: at.toISOString(), errorClass: EVIL, summary: EVIL, failingRegions: [EVIL] } as Any, undefined);
+    expect(summary.availability30d).toEqual({ percent: null, dataCovers: null });
     expect(summary.openIncident).toEqual({ id: "i", status: "OTHER", openedAt: at.toISOString(), errorClass: "OTHER", failingRegions: [] });
     const results = p.toRegionResults([{ region: "fra", errorClass: EVIL, errorDetail: EVIL, statusCode: 999, resolvedIp: EVIL }, { region: EVIL }] as Any);
     expect(results).toHaveLength(1);

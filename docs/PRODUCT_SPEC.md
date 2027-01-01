@@ -286,8 +286,14 @@ The probe decides whether a check is up from every rule of its monitor (status r
 - **Launch capacity (M3 D46):** a global cap of `KA_MAX_MONITORS_TOTAL=300` monitors. At the 30 s minimum interval that is at most ~200 checks per 20 s tick per region: 4 probe calls, within the 5 in flight (section 6.7). The cap is raised only together with the Lambdas' reserved concurrency and `KA_PROBE_CONCURRENCY`.
 
 ### 4.11 Live dashboard
-- Monitor list with live status, region chips, sparkline of the last 60 checks, uptime %.
-- Monitor detail: live latency chart per region (updates as results arrive, no refresh), phase breakdown, anomaly dots, regression bands, deploy markers, incident list, a region map.
+- Monitor list with live status, region chips, sparkline of the last 60 checks, availability over 30 days.
+- Monitor detail: live latency chart per region (updates as results arrive, no refresh), phase breakdown, anomaly dots, regression bands, deploy markers, incident list, a region map, availability over 24 hours, 7, 30 and 90 days.
+- **Availability** is (UP + DEGRADED) / (UP + DEGRADED + DOWN) rounds, in percent with two decimals, rounded down, so 100% means that no round failed. The status page, the app and the MCP tools share the code (`apps/api/src/monitors/uptime.ts`). UNKNOWN rounds are left out and their number is shown.
+  - **Periods:** 7, 30 and 90 days are UTC days with today as the last one, from `uptime_1h`, as on the status page. 24 hours end now and are counted from `rounds`, because the roll-up only knows whole hours.
+  - **Less data than the period** is named: "3 days of data" counts the UTC dates with an answer, "5 hours of data" the hours when there are fewer than 48. No data is "No data", never a number.
+  - **Time** is given only for incidents: from the first failed round to the resolution (or the current pause, or now), cut to the period, without the hours in which no round had an answer, which leaves out an earlier pause to the hour. Failed rounds aren't turned into minutes: the interval may have changed, and the roll-up doesn't store it. A failed round without an incident is shown as such.
+  - **Cron jobs** show "Successful runs", a count of runs and no time. Every ping is one run, and so is every missed one.
+  - `GET /api/v2/monitors/uptime` (30 days, every monitor, one query) and `GET /api/v2/monitors/:id/uptime`. The web app reads them every 5 minutes and never for a live update.
 - Global view: a **world map** with probe regions; each check animates as a pulse from the probe to the target's approximate location (geo-IP of the resolved target). This is the "wow" screen.
 - **Transport: Server-Sent Events (SSE)** **[Proposal]**. Traffic is one-way (server → browser), SSE goes through proxies and CDNs more easily, reconnects automatically and uses a plain HTTP request. WebSockets add nothing we need. *(Write this up as an ADR.)*
 
@@ -310,8 +316,8 @@ For recruiters and engineers. Live numbers, refreshed every few seconds:
 
 | Tool | Returns |
 |---|---|
-| `list_monitors` (`status`) | Status, last check (null: none in the last 2 days), each region's newest answer, the open incident. At most 50 |
-| `get_monitor` (`monitorId`, `rounds` up to 30) | Settings and thresholds, each region's newest result of the last 24 hours with its phases, the last rounds with each region's answer. For a round older than 2 days the answers aren't looked up: `regions` is null |
+| `list_monitors` (`status`) | Status, last check (null: none in the last 2 days), each region's newest answer, availability over 30 days, the open incident. At most 50 |
+| `get_monitor` (`monitorId`, `rounds` up to 30) | Settings and thresholds, each region's newest result of the last 24 hours with its phases, the last rounds with each region's answer, and the availability over 24 hours, 7, 30 and 90 days with failed rounds and incidents. For a round older than 2 days the answers aren't looked up: `regions` is null |
 | `list_incidents` (`status`, `monitorId`, `limit` up to 50) | Start, end, error class, regions, diagnosis |
 | `get_incident` (`incidentId`) | The same, with the timeline and alerts (the last 50 of each; one that was never sent is `SKIPPED`, with the reason) and the suspected deploy |
 | `list_deploys` (`hours` up to 48, `monitorId`, `limit` up to 50) | Deploys of linked services |
