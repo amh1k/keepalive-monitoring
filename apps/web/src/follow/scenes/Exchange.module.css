@@ -1,0 +1,185 @@
+.stations {
+  display: grid;
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+}
+
+.stations span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  padding: 0 4px 8px;
+  text-align: center;
+}
+
+.stations b {
+  font-weight: 500;
+  font-size: 14px;
+  line-height: 1.3;
+}
+
+.stations small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font: 12px/1.4 var(--mono);
+}
+
+.rows {
+  position: relative;
+  display: grid;
+  padding: 2px 0;
+}
+
+/* A station's own line: time runs down it. */
+.life {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  margin-left: -1.5px;
+  background: repeating-linear-gradient(180deg, var(--line-2) 0 6px, transparent 6px 8px);
+}
+
+.row {
+  position: relative;
+  display: block;
+  height: var(--row, 44px);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: 13px/1.2 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.row:focus-visible {
+  outline-offset: -2px;
+}
+
+.row[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.row:hover {
+  background: color-mix(in srgb, var(--day) 6%, transparent);
+}
+
+.text {
+  position: absolute;
+  top: 7px;
+  left: var(--l);
+  width: var(--w);
+  overflow: visible;
+  text-align: center;
+  white-space: nowrap;
+  display: flex;
+  justify-content: center;
+}
+
+.wire {
+  position: absolute;
+  top: 31px;
+  left: var(--l);
+  width: var(--w);
+  height: 2px;
+  background: var(--c);
+}
+
+.lost .wire {
+  background: repeating-linear-gradient(90deg, var(--c) 0 6px, transparent 6px 10px);
+}
+
+[data-dir="left"].lost .wire {
+  clip-path: inset(0 0 0 50%);
+}
+
+[data-dir="right"].lost .wire {
+  clip-path: inset(0 50% 0 0);
+}
+
+.packet {
+  position: absolute;
+  top: 26px;
+  left: var(--b);
+  width: 20px;
+  height: 12px;
+  background: repeating-linear-gradient(90deg, var(--c) 0 4px, transparent 4px 5px), var(--panel);
+}
+
+[data-dir="right"] .packet {
+  transform: translateX(-100%);
+}
+
+.lost .packet {
+  transform: translateX(-50%);
+}
+
+.sealed .packet {
+  background: var(--c);
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--c);
+}
+
+.bad .packet,
+.lost .packet {
+  background: var(--hatch), var(--panel);
+  box-shadow: inset 0 0 0 1px var(--alert);
+}
+
+.mark {
+  position: absolute;
+  right: 6px;
+  bottom: 5px;
+  color: var(--muted);
+  font: 11.5px/1 var(--mono);
+}
+
+.row[data-state="ahead"] > * {
+  opacity: 0;
+}
+
+.row[data-state="ahead"]:hover > .text {
+  opacity: 0.6;
+}
+
+.row[data-state="going"] .packet {
+  animation: cross 1s var(--e-move) both;
+}
+
+.row[data-state="going"] .wire {
+  transform-origin: left;
+  animation: draw 1s var(--e-move) both;
+}
+
+.row[data-state="going"][data-dir="left"] .wire {
+  transform-origin: right;
+}
+
+@keyframes cross {
+  from {
+    left: var(--a);
+  }
+}
+
+@keyframes draw {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@media (max-width: 760px) {
+  .stations b {
+    font-size: 12.5px;
+  }
+
+  .stations small {
+    font-size: 11px;
+  }
+
+  .row {
+    font-size: 12.5px;
+  }
+}

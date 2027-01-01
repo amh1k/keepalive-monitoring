@@ -14,4 +14,5 @@ export const features = {
   mcp: on(import.meta.env.VITE_MCP),
   mcpWrite: on(import.meta.env.VITE_MCP_WRITE),
   mcpRegistration: on(import.meta.env.VITE_MCP_REGISTRATION),
+  followRound: on(import.meta.env.VITE_FOLLOW_ROUND),
 };

@@ -40,6 +40,7 @@ import { VerdictAnnouncer } from "../components/VerdictAnnouncer";
 import { usePreviousVerdict, VERDICT, VerdictBadge } from "../components/VerdictBadge";
 import { utcWhen } from "../components/when";
 import { features } from "../features";
+import { roundPath } from "../follow/address";
 import type { LiveUpdate } from "../gen/keepalive/v1/events_pb";
 import ex from "../landing/exhibit.module.css";
 import { cx, useMotion } from "../landing/motion";
@@ -155,6 +156,7 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
   const { round, following } = t;
   const open = round !== null && t.isOpen(round);
   const when = round && `${utcWhen(round.at)} UTC`;
+  const followed = round && open ? t.view.findLast((r) => r.row !== null) : round?.row ? round : null;
   const roundsPending = rounds.data === undefined && !rounds.isError;
 
   const onPick = (at: number) => {
@@ -225,7 +227,17 @@ function Rounds({ m, minutes, isMember }: { m: MonitorDetail; minutes: number; i
         <Panel
           id="round-h"
           title={!following ? `The round at ${when}` : !round && !paused ? "The first round" : paused || t.view.length === 0 ? "The last round" : "This round, live"}
-          meta={<span className={parts.meta}>{!following ? "Not live" : (when ?? (paused ? "Not checked yet" : "Waiting for the first answers"))}</span>}
+          meta={
+            <span className={parts.meta}>
+              {!following ? "Not live" : (when ?? (paused ? "Not checked yet" : "Waiting for the first answers"))}
+              {/* An open round has nothing to replay yet: the last finished one stands in for it. */}
+              {features.followRound && followed && (
+                <Link to={roundPath(m.id, followed.at)} className={styles.follow}>
+                  {followed === round ? "Follow this round" : "Follow the last round"}
+                </Link>
+              )}
+            </span>
+          }
         >
           <RoundAnswer
             round={round}

@@ -1,5 +1,6 @@
 import { createBrowserRouter, Outlet, type RouteObject } from "react-router";
 import { RequireUser } from "../auth/session";
+import { features } from "../features";
 import { Bot } from "../pages/Bot";
 import { Landing } from "../pages/Landing";
 import { NotFound } from "../pages/NotFound";
@@ -19,6 +20,7 @@ export const routes: RouteObject[] = [
         children: [
           { path: "/", element: <Landing /> },
           { path: "/bot", element: <Bot /> },
+          ...(features.followRound ? [{ path: "/how-a-check-works", lazy: page(() => import("../pages/HowACheckWorks")) }] : []),
           { path: "/login", lazy: page(() => import("../pages/Login")) },
           { path: "/register", lazy: page(() => import("../pages/Register")) },
           { path: "/forgot-password", lazy: page(() => import("../pages/ForgotPassword")) },
@@ -38,6 +40,7 @@ export const routes: RouteObject[] = [
               { index: true, lazy: page(() => import("../pages/Dashboard")) },
               { path: "monitors/new", lazy: page(() => import("../pages/MonitorForm")) },
               { path: "monitors/:id", lazy: page(() => import("../pages/MonitorPage")) },
+              ...(features.followRound ? [{ path: "monitors/:id/rounds/:at", lazy: page(() => import("../pages/RoundPage")) }] : []),
               {
                 path: "monitors/:id/edit",
                 lazy: page(() => import("../pages/MonitorForm")),

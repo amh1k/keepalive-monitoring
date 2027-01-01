@@ -108,3 +108,8 @@
     justify-items: start;
   }
 }
+
+/* Beside the time of the round. */
+.follow {
+  margin-left: 16px;
+}

@@ -1,0 +1,418 @@
+.quiet {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+/* ---------- trips ---------- */
+
+.top {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 20px;
+  align-items: center;
+  min-height: 42px;
+}
+
+.top b {
+  font-weight: 500;
+  font-size: 15px;
+}
+
+.top p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+/* A column holds 20 packets, so the width of a trip doubles with its packets. */
+.field {
+  --cell: 8px;
+  --gap: 2px;
+  display: flex;
+  justify-content: space-between;
+  margin-top: 14px;
+}
+
+.field button {
+  display: block;
+  padding: 6px 7px 4px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.field button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--day) 6%, transparent);
+}
+
+.field button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: inset 0 3px 0 0 var(--accent);
+}
+
+.field button:disabled {
+  cursor: default;
+}
+
+.field button:focus-visible {
+  outline-offset: -2px;
+}
+
+.packets {
+  display: grid;
+  grid-template-rows: repeat(20, var(--cell));
+  grid-template-columns: repeat(var(--cols), 13px);
+  grid-auto-flow: column;
+  gap: var(--gap);
+}
+
+.packets i {
+  background: var(--cell-off);
+}
+
+.field [data-phase="done"] .packets i[data-on],
+.field [data-phase="going"] .packets i[data-on] {
+  background: var(--day);
+}
+
+.field [data-phase="going"] .packets i[data-on] {
+  animation: land 260ms linear backwards;
+}
+
+.field [data-phase="done"] .packets i[data-cut],
+.field [data-phase="going"] .packets i[data-cut] {
+  background: var(--hatch);
+}
+
+@keyframes land {
+  from {
+    background: var(--cell-off);
+  }
+
+  1%,
+  60% {
+    background: var(--accent);
+  }
+}
+
+.nr {
+  display: block;
+  padding-bottom: 4px;
+  color: var(--muted);
+  font: 12px/1.2 var(--mono);
+  text-align: left;
+}
+
+.count {
+  display: block;
+  min-height: 20px;
+  padding-top: 5px;
+  font: 13px/1.2 var(--mono);
+  text-align: left;
+}
+
+.field [data-phase="ahead"] .count {
+  visibility: hidden;
+}
+
+.told {
+  min-height: 92px;
+  margin-top: 10px;
+}
+
+.told > p:first-child {
+  min-height: 3em;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.told > p:not(.quiet) {
+  margin: 0;
+}
+
+.told b {
+  font-weight: 500;
+}
+
+/* ---------- order and loss ---------- */
+
+.ask {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: center;
+  margin-bottom: 10px;
+  font-size: 14px;
+}
+
+.row > span {
+  color: var(--muted);
+}
+
+.row > div,
+.row ol {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row button,
+.row li {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  height: 50px;
+  border: 1px solid var(--line-2);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--day) 14%, var(--panel));
+  color: var(--text);
+  font: 15px/1.15 var(--mono);
+}
+
+.row button {
+  border-color: var(--edge);
+  cursor: pointer;
+}
+
+.row button:hover {
+  border-color: var(--text);
+}
+
+.row button[aria-pressed="true"] {
+  border-color: var(--alert);
+  background: var(--hatch), var(--panel);
+  color: transparent;
+}
+
+.row b {
+  font-weight: 400;
+}
+
+.row small {
+  color: var(--muted);
+  font: 12px/1.2 var(--sans);
+}
+
+.row li[data-held] {
+  border-style: dashed;
+  border-color: var(--edge);
+  background: none;
+}
+
+.row li[data-again] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+}
+
+.row li[data-phase="ahead"] {
+  visibility: hidden;
+}
+
+.row li[data-phase="going"] {
+  animation: arrive 560ms var(--e-move) both;
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0.2;
+    transform: translateY(-58px);
+  }
+}
+
+.confirm li {
+  height: 24px;
+  border: 0;
+  background: none;
+  font-size: 13px;
+}
+
+.confirm li[data-repeat] {
+  color: var(--accent);
+}
+
+.row li[data-place] {
+  transition: background-color 200ms;
+}
+
+.row li[data-place="ready"] {
+  border-color: var(--day);
+  background: var(--day);
+  color: var(--night);
+}
+
+.row li[data-place="waits"] {
+  border-style: dashed;
+  border-color: var(--edge);
+  background: none;
+}
+
+.row li[data-place="gap"] {
+  border-color: var(--line);
+  background: none;
+}
+
+.why {
+  min-height: 3em;
+  margin: 14px 0 0;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.why b {
+  font-weight: 500;
+}
+
+/* ---------- what is read ---------- */
+
+.read {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 26px;
+}
+
+.sheet {
+  display: grid;
+  grid-template-columns: repeat(64, minmax(0, 1fr));
+  gap: 2px 1px;
+}
+
+.sheet i {
+  height: 16px;
+  background: color-mix(in srgb, var(--day) 42%, var(--panel));
+}
+
+.sheet[data-zone="keyword"] i,
+.sheet[data-zone="detail"] i,
+.sheet[data-zone="end"] i {
+  background: var(--cell-off);
+}
+
+.sheet[data-zone="keyword"] i:nth-child(-n + 64) {
+  background: var(--accent);
+}
+
+.sheet[data-zone="detail"] i:first-child {
+  background: linear-gradient(var(--accent), var(--accent)) left / 50% 100% no-repeat var(--cell-off);
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sheet[data-zone="end"] i:nth-child(-n + 420) {
+  background: color-mix(in srgb, var(--day) 42%, var(--panel));
+}
+
+.sheet[data-zone="end"] i:nth-child(420) {
+  background: var(--accent);
+}
+
+.zones {
+  display: grid;
+  gap: 6px;
+}
+
+.zones button {
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 0;
+  background: none;
+  color: var(--text);
+  font: 15px/1.25 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.zones button:hover {
+  border-color: var(--text);
+}
+
+.zones button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.says {
+  min-height: 9em;
+  margin: 14px 0 0;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+@media (max-width: 760px) {
+  .top,
+  .read {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .top > div {
+    justify-self: start;
+  }
+
+  .row li[data-plain] small {
+    display: none;
+  }
+
+  .field {
+    --cell: 8px;
+    --gap: 1px;
+  }
+
+  .field button {
+    padding: 6px 2px 4px;
+    min-width: 14px;
+  }
+
+  .packets {
+    grid-template-columns: repeat(var(--cols), 5px);
+  }
+
+  .nr,
+  .count {
+    font-size: 11px;
+  }
+
+  .told {
+    min-height: 220px;
+  }
+
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  .row > div,
+  .row ol {
+    gap: 3px;
+  }
+
+  .row small {
+    font-size: 11px;
+  }
+
+  .confirm li {
+    font-size: 11px;
+    letter-spacing: -0.04em;
+  }
+
+  .why {
+    min-height: 9em;
+  }
+
+  .sheet i {
+    height: 11px;
+  }
+}

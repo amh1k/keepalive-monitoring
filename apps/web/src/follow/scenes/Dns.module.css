@@ -1,0 +1,795 @@
+.map {
+  display: grid;
+  grid-template-columns: minmax(0, 178px) minmax(0, 148px) minmax(0, 1fr) minmax(0, 168px);
+  grid-template-rows: auto repeat(3, 76px);
+  column-gap: 14px;
+  row-gap: 4px;
+}
+
+.map > b,
+.hTrips {
+  grid-row: 1;
+  padding-bottom: 5px;
+  font-weight: 500;
+  font-size: 14px;
+  line-height: 1.3;
+}
+
+.hProbe {
+  grid-column: 1;
+}
+
+.hResolver {
+  grid-column: 2;
+}
+
+.hTrips {
+  grid-column: 3;
+  color: var(--muted);
+  font-weight: 400;
+  text-align: center;
+}
+
+.hServer {
+  grid-column: 4;
+}
+
+.ask {
+  grid-area: 2 / 1;
+}
+
+.reply {
+  grid-area: 4 / 1;
+  align-self: end;
+}
+
+/* The probe does nothing else until the answer is there: its wait fills up in cells. */
+.wait {
+  grid-area: 2 / 1 / 5 / 2;
+  position: relative;
+  margin: 44px 0;
+}
+
+.wait i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 14px;
+  background: repeating-linear-gradient(180deg, var(--cell-off) 0 6px, transparent 6px 8px);
+}
+
+.wait i::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(180deg, var(--ph-dns) 0 6px, transparent 6px 8px);
+  clip-path: inset(0 0 calc(100% - var(--k) * 100%) 0);
+}
+
+.wait span {
+  position: absolute;
+  top: 50%;
+  left: 26px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.3;
+  transform: translateY(-50%);
+}
+
+.level {
+  display: grid;
+  grid-column: 2 / 5;
+  grid-row: var(--row);
+  grid-template-columns: subgrid;
+}
+
+/* ---------- one message ---------- */
+
+.lanes {
+  display: grid;
+  grid-template-rows: 1fr 1fr;
+}
+
+.lane {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 38px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: 13px/1.2 var(--sans);
+  text-align: center;
+  cursor: pointer;
+  --c: var(--ph-dns);
+}
+
+.bad {
+  --c: var(--alert);
+}
+
+.lane span {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  left: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lane:hover {
+  background: color-mix(in srgb, var(--day) 6%, transparent);
+}
+
+.lane[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.lane:focus-visible {
+  outline-offset: -2px;
+}
+
+.wire {
+  position: absolute;
+  right: 6px;
+  bottom: 9px;
+  left: 6px;
+  height: 2px;
+  background: repeating-linear-gradient(90deg, var(--c) 0 6px, transparent 6px 8px);
+}
+
+.packet {
+  position: absolute;
+  bottom: 4px;
+  left: calc(100% - 28px);
+  width: 22px;
+  height: 12px;
+  background: repeating-linear-gradient(90deg, var(--c) 0 6px, transparent 6px 8px), var(--panel);
+}
+
+.lane[data-dir="left"] .packet {
+  left: 6px;
+}
+
+.bad .packet {
+  background: var(--hatch), var(--panel);
+  box-shadow: inset 0 0 0 1px var(--alert);
+}
+
+.lane[data-state="ahead"] > * {
+  opacity: 0;
+}
+
+.lane[data-state="ahead"]:hover > span {
+  opacity: 0.6;
+}
+
+.lane[data-state="going"] .packet {
+  animation: cross 1s var(--e-move) both;
+}
+
+.lane[data-state="going"] .wire {
+  animation: trail-right 1s var(--e-move) both;
+}
+
+.lane[data-state="going"][data-dir="left"] .packet {
+  animation-name: cross-back;
+}
+
+.lane[data-state="going"][data-dir="left"] .wire {
+  animation-name: trail-left;
+}
+
+@keyframes cross {
+  from {
+    left: 6px;
+  }
+}
+
+@keyframes cross-back {
+  from {
+    left: calc(100% - 28px);
+  }
+}
+
+@keyframes trail-right {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
+@keyframes trail-left {
+  from {
+    clip-path: inset(0 0 0 100%);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
+/* ---------- what the resolver has stored ---------- */
+
+.slot {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  padding: 0 10px;
+  background: repeating-linear-gradient(180deg, var(--cell-off) 0 6px, transparent 6px 8px);
+  line-height: 1.35;
+}
+
+.slot > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slot small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.slot:not(.full) small {
+  align-self: start;
+  padding: 1px 6px;
+  background: var(--panel);
+}
+
+.slot b {
+  font: 13px/1.5 var(--mono);
+}
+
+.full {
+  background: color-mix(in srgb, var(--ph-dns) 30%, var(--panel));
+}
+
+.full small {
+  color: var(--text);
+}
+
+.badSlot {
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--alert);
+}
+
+.slot .left {
+  font-family: var(--mono);
+}
+
+/* ---------- the tree of names ---------- */
+
+.server {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--line-2);
+  line-height: 1.35;
+}
+
+.server[data-on] {
+  border-color: var(--ph-dns);
+}
+
+.server b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  font-size: 14px;
+}
+
+.server small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.name {
+  display: flex;
+  max-width: 100%;
+  margin-top: 4px;
+  color: var(--muted);
+  font: 13px/1.5 var(--mono);
+}
+
+.name i {
+  flex: none;
+  padding: 0 2px;
+  font-style: normal;
+}
+
+.name i:first-child {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name i:last-child {
+  min-width: 12px;
+  text-align: center;
+}
+
+.server[data-on] .name [data-on] {
+  background: var(--ph-dns);
+  color: var(--night);
+}
+
+.unasked {
+  grid-row: 1 / 3;
+  align-self: center;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.map:not([data-walk]) .server {
+  opacity: 0.5;
+}
+
+/* ---------- under the drawing ---------- */
+
+.under {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+  gap: 26px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.says {
+  min-height: 6.1em;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.says b {
+  font-weight: 500;
+}
+
+.says code,
+.outcome code {
+  color: var(--alert);
+  font: 13px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.record {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 46px 46px 50px minmax(0, 1.4fr);
+  border: 1px solid var(--edge);
+}
+
+.record button {
+  min-width: 0;
+  height: 48px;
+  padding: 0 0 0 8px;
+  border: 0;
+  border-left: 1px solid var(--line-2);
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.record button:first-child {
+  border-left: 0;
+}
+
+.record[data-ahead] span {
+  visibility: hidden;
+}
+
+.record button > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.record small {
+  color: var(--muted);
+  font: 12px/1.4 var(--sans);
+}
+
+.record span {
+  font: 13px/1.4 var(--mono);
+}
+
+.record button:hover {
+  background: color-mix(in srgb, var(--ph-dns) 30%, transparent);
+}
+
+.record button[aria-pressed="true"] {
+  background: var(--day);
+  color: var(--night);
+}
+
+.record button[aria-pressed="true"] small {
+  color: inherit;
+}
+
+.record button:focus-visible {
+  outline-offset: -3px;
+}
+
+.outcome {
+  min-height: 50px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--alert);
+  font-size: 15px;
+}
+
+.caption {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.age {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 4px;
+  font-size: 13px;
+}
+
+.age span {
+  flex: none;
+  width: 112px;
+}
+
+.age input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* ---------- the message in bytes ---------- */
+
+.labels p {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.letters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 2px;
+}
+
+.label {
+  display: contents;
+}
+
+.label i {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 50px;
+  background: color-mix(in srgb, var(--ph-dns) 30%, var(--panel));
+  font-style: normal;
+}
+
+.label i b {
+  font: 17px/1.3 var(--mono);
+}
+
+.label i small {
+  color: var(--muted);
+  font: 11.5px/1.2 var(--mono);
+}
+
+.label [data-len] {
+  background: var(--ph-dns);
+  color: var(--night);
+}
+
+.label [data-len] small {
+  color: inherit;
+}
+
+.label .cut {
+  background: none;
+}
+
+.message {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 26px;
+  margin-top: 20px;
+}
+
+.pickSide {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.pickSide > span {
+  white-space: nowrap;
+}
+
+.hex {
+  display: grid;
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+  gap: 2px;
+  min-height: 166px;
+  align-content: start;
+}
+
+.hex i {
+  display: grid;
+  place-items: center;
+  height: 26px;
+  background: color-mix(in srgb, var(--c) 34%, var(--panel));
+  font: 12px/1 var(--mono);
+  cursor: pointer;
+}
+
+:is(.hex, .parts) > [data-tone] {
+  --c: var(--line-2);
+}
+
+:is(.hex, .parts) > [data-tone="name"] {
+  --c: var(--ph-dns);
+}
+
+:is(.hex, .parts) > [data-tone="ask"] {
+  --c: var(--ph-ttfb);
+}
+
+:is(.hex, .parts) > [data-tone="answer"] {
+  --c: var(--ph-connect);
+}
+
+.hex i[data-on] {
+  background: var(--day);
+  color: var(--night);
+}
+
+.hex .more {
+  background: none;
+  color: var(--muted);
+  cursor: default;
+}
+
+.parts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 2px;
+  min-height: 214px;
+}
+
+.parts button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-left: 6px solid var(--c);
+  background: none;
+  color: var(--text);
+  font: 13px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.parts span {
+  flex: none;
+}
+
+.parts small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font: 12px var(--mono);
+}
+
+.parts button:hover {
+  background: color-mix(in srgb, var(--c) 30%, transparent);
+}
+
+.parts button[aria-pressed="true"] {
+  background: var(--day);
+  color: var(--night);
+}
+
+.parts button[aria-pressed="true"] small {
+  color: inherit;
+}
+
+.partNote {
+  min-height: 4.6em;
+  margin: 10px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+@media (max-width: 760px) {
+  .map {
+    grid-template-columns: minmax(0, 98px) minmax(0, 1fr) minmax(0, 90px);
+    grid-template-rows: auto 44px auto repeat(3, 92px) 44px auto;
+    column-gap: 4px;
+  }
+
+  .hProbe {
+    grid-area: 1 / 1;
+  }
+
+  .map > .hResolver {
+    grid-area: 1 / 2 / 2 / 4;
+    text-align: right;
+  }
+
+  .map > .hServer {
+    display: none;
+  }
+
+  .map > .hTrips {
+    grid-area: 3 / 1 / 4 / 4;
+    padding: 6px 0 4px;
+    font-size: 12.5px;
+    text-align: left;
+  }
+
+  .hTrips::before {
+    content: "Resolver to servers: ";
+  }
+
+  .ask {
+    grid-area: 2 / 1 / 3 / 4;
+  }
+
+  .reply {
+    grid-area: 7 / 1 / 8 / 4;
+  }
+
+  .wait {
+    display: none;
+  }
+
+  .level {
+    grid-column: 1 / 4;
+    grid-row: calc(var(--row) + 2);
+  }
+
+  .lane {
+    height: 44px;
+    font-size: 11.5px;
+  }
+
+  .slot {
+    padding: 0 6px;
+  }
+
+  .slot b,
+  .slot small {
+    font-size: 11px;
+  }
+
+  .server {
+    padding-left: 6px;
+  }
+
+  .server b {
+    font-size: 12px;
+  }
+
+  .server small {
+    display: none;
+  }
+
+  .name {
+    font-size: 11px;
+  }
+
+  .name i {
+    padding: 0 1px;
+  }
+
+  .name i:last-child {
+    min-width: 9px;
+  }
+
+  .under {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .says {
+    min-height: 7.6em;
+  }
+
+  .record {
+    grid-template-columns: minmax(0, 1fr) 44px 40px 46px minmax(0, 1.15fr);
+  }
+
+  .record button {
+    padding-left: 5px;
+  }
+
+  .record span,
+  .record small {
+    font-size: 11px;
+  }
+
+  .age input {
+    height: 44px;
+  }
+
+  .label i {
+    width: 24px;
+    height: 44px;
+  }
+
+  .label i b {
+    font-size: 14px;
+  }
+
+  .label i small {
+    font-size: 11px;
+  }
+
+  .message {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .pickSide > span {
+  white-space: nowrap;
+}
+
+.hex {
+    min-height: 0;
+  }
+
+  .hex i {
+    font-size: 11px;
+  }
+
+  .pickSide .tabs {
+    width: auto;
+  }
+
+  .parts button {
+    height: 44px;
+    flex-direction: column;
+    align-items: start;
+    justify-content: center;
+    gap: 0;
+  }
+
+  .parts small {
+    max-width: 100%;
+    font-size: 11px;
+  }
+}

@@ -60,7 +60,7 @@ function PublicLayout() {
         <EmailBanner user={user} />
       )}
       <Main className={styles.publicMain} />
-      <SiteFooter user={user} motion={pathname === "/"} />
+      <SiteFooter user={user} motion={pathname === "/" || pathname === "/how-a-check-works"} />
     </div>
   );
 }

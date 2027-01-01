@@ -277,6 +277,12 @@ export function Landing() {
             <h2 className={styles.display}>Timing for each step of a request</h2>
             <p className={styles.lede}>
               Each check records how long DNS, connect, TLS and the first byte took in each city. When a check fails, the alert includes the error, such as a DNS failure, an expired certificate or an HTTP 503.
+              {features.followRound && (
+                <>
+                  {" "}
+                  <Link to="/how-a-check-works?step=dns">Follow one real check through every step</Link>.
+                </>
+              )}
             </p>
           </div>
           <div className={`${styles.secBody} ${styles.grid3}`}>

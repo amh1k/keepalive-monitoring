@@ -1,0 +1,91 @@
+{
+  "monitor": {
+    "name": "Demo target",
+    "type": "HTTP",
+    "intervalS": 60
+  },
+  "round": {
+    "scheduledAt": "2026-12-25T15:15:49.283Z",
+    "dispatchedAt": "2026-12-25T15:15:49.283Z",
+    "deadlineAt": "2026-12-25T15:16:09.283Z",
+    "closedAt": "2026-12-25T15:15:50.134Z",
+    "closeReason": "ALL_REPORTED",
+    "expectedRegions": [
+      "fra",
+      "iad",
+      "sin"
+    ],
+    "quorum": 2,
+    "verdict": "UP",
+    "reporting": 3,
+    "failures": 0,
+    "results": [
+      {
+        "region": "fra",
+        "source": "PROBE",
+        "startedAt": "2026-12-25T15:15:49.308Z",
+        "receivedAt": "2026-12-25T15:15:49.576Z",
+        "ok": true,
+        "statusCode": 200,
+        "errorClass": null,
+        "errorDetail": null,
+        "dnsMs": 5,
+        "connectMs": 20,
+        "tlsMs": 64,
+        "ttfbMs": 95,
+        "totalMs": 185,
+        "resolvedIp": "188.114.97.3",
+        "tlsNotAfter": "2027-03-16T12:55:03.000Z",
+        "late": false,
+        "probeUnhealthy": false,
+        "isAnomaly": false,
+        "isColdStart": false
+      },
+      {
+        "region": "iad",
+        "source": "PROBE",
+        "startedAt": "2026-12-25T15:15:49.343Z",
+        "receivedAt": "2026-12-25T15:15:50.134Z",
+        "ok": true,
+        "statusCode": 200,
+        "errorClass": null,
+        "errorDetail": null,
+        "dnsMs": 107,
+        "connectMs": 38,
+        "tlsMs": 220,
+        "ttfbMs": 376,
+        "totalMs": 742,
+        "resolvedIp": "104.21.50.87",
+        "tlsNotAfter": "2027-03-16T12:55:03.000Z",
+        "late": false,
+        "probeUnhealthy": false,
+        "isAnomaly": false,
+        "isColdStart": false
+      },
+      {
+        "region": "sin",
+        "source": "PROBE",
+        "startedAt": "2026-12-25T15:15:49.379Z",
+        "receivedAt": "2026-12-25T15:15:49.879Z",
+        "ok": true,
+        "statusCode": 200,
+        "errorClass": null,
+        "errorDetail": null,
+        "dnsMs": 0,
+        "connectMs": 16,
+        "tlsMs": 89,
+        "ttfbMs": 270,
+        "totalMs": 377,
+        "resolvedIp": "104.21.50.87",
+        "tlsNotAfter": "2027-03-16T12:55:03.000Z",
+        "late": false,
+        "probeUnhealthy": false,
+        "isAnomaly": false,
+        "isColdStart": false
+      }
+    ],
+    "before": [],
+    "incident": null,
+    "alerts": []
+  }
+}

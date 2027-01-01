@@ -42,6 +42,19 @@ function SectionLink({ id, children, className }: { id: string; children: string
   );
 }
 
+/** "How it works": the page that follows one check, or the landing page's section while that page is off. */
+function HowLink({ className }: { className?: string }) {
+  return features.followRound ? (
+    <Link to="/how-a-check-works" className={className}>
+      How it works
+    </Link>
+  ) : (
+    <SectionLink id="vote" className={className}>
+      How it works
+    </SectionLink>
+  );
+}
+
 export function SiteNav({ user }: { user: User | null }) {
   const signOut = useSignOut();
   const navigate = useNavigate();
@@ -50,9 +63,7 @@ export function SiteNav({ user }: { user: User | null }) {
       <div className={styles.wrap}>
         <Brand />
         <nav aria-label="Main">
-          <SectionLink id="vote" className={styles.hideSm}>
-            How it works
-          </SectionLink>
+          <HowLink className={styles.hideSm} />
           {features.mcp && (
             <SectionLink id="mcp" className={styles.hideSm}>
               MCP
@@ -93,7 +104,7 @@ export function SiteFooter({ user, motion }: { user: User | null; motion: boolea
         <Brand small />
         <nav aria-label="Footer">
           <Link to="/bot">KeepaliveBot</Link>
-          <SectionLink id="vote">How it works</SectionLink>
+          <HowLink />
           {features.mcp && <SectionLink id="mcp">MCP</SectionLink>}
           {user ? <Link to="/app">Dashboard</Link> : <Link to="/login">Sign in</Link>}
           {motion && <MotionToggle className={styles.linkbtn} />}

@@ -1,0 +1,227 @@
+/* Shared by the TLS, request and body drawings. */
+
+.choice {
+  display: inline-flex;
+  border: 1px solid var(--edge);
+}
+
+.choice button {
+  min-height: 32px;
+  padding: 0 11px;
+  border: 0;
+  border-left: 1px solid var(--line-2);
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  font: 13.5px var(--sans);
+  cursor: pointer;
+}
+
+.choice button:first-child {
+  border-left: 0;
+}
+
+.choice button:hover {
+  color: var(--text);
+}
+
+.choice button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.recorded {
+  display: grid;
+  grid-template-columns: 6px minmax(0, 1fr);
+  gap: 12px;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.recorded > i {
+  background: repeating-linear-gradient(180deg, var(--alert) 0 6px, transparent 6px 8px);
+}
+
+.recorded code {
+  margin-right: 5px;
+  color: var(--alert);
+  font: 14px var(--mono);
+}
+
+/* ---------- text that closes into cells ---------- */
+
+.sealable {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.sealable[data-closed] > span:first-child {
+  visibility: hidden;
+}
+
+.cells {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 2px;
+  height: 14px;
+  margin: auto 0;
+  overflow: hidden;
+}
+
+.cells i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  background: var(--c, var(--muted));
+}
+
+/* ---------- time to the right, distance down ---------- */
+
+.trace {
+  --gutter: 116px;
+  position: relative;
+}
+
+.rail {
+  position: absolute;
+  right: 0;
+  left: 0;
+  display: grid;
+  grid-template-columns: var(--gutter) minmax(0, 1fr);
+  grid-template-rows: 0;
+  align-items: center;
+  height: 0;
+}
+
+.rail span {
+  padding-right: 12px;
+  font-size: 14px;
+  line-height: 1.2;
+}
+
+.rail small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rail i {
+  height: 2px;
+  background: repeating-linear-gradient(90deg, var(--line-2) 0 6px, transparent 6px 8px);
+}
+
+.plot {
+  position: absolute;
+  inset: 0 8px 0 var(--gutter);
+}
+
+.step {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  background: var(--c);
+}
+
+.work {
+  position: absolute;
+  height: 14px;
+  background: repeating-linear-gradient(90deg, var(--c) 0 6px, var(--panel) 6px 8px);
+}
+
+.legLabel {
+  position: absolute;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.limit {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  width: 6px;
+  background: repeating-linear-gradient(180deg, var(--alert) 0 6px, transparent 6px 8px);
+}
+
+.limit small {
+  position: absolute;
+  right: 14px;
+  bottom: 42px;
+  color: var(--text);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.trace[data-play] .step {
+  animation: lit 460ms linear both;
+}
+
+.trace[data-play] .legLabel,
+.trace[data-play] .limit {
+  animation: shown 120ms linear both;
+}
+
+.trace[data-play] .work {
+  animation: fill 1s linear both;
+}
+
+@keyframes lit {
+  from {
+    opacity: 0;
+    background: var(--day);
+  }
+
+  1% {
+    opacity: 1;
+    background: var(--day);
+  }
+}
+
+@keyframes shown {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes fill {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+
+  to {
+    clip-path: inset(0);
+  }
+}
+
+@media (max-width: 760px) {
+  .choice button {
+    min-height: 42px;
+  }
+
+  .trace {
+    --gutter: 64px;
+  }
+
+  .rail span {
+    padding-right: 6px;
+    font-size: 12px;
+  }
+
+  .rail small {
+    font-size: 11px;
+  }
+
+  .legLabel {
+    display: none;
+  }
+}

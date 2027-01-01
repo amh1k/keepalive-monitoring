@@ -138,6 +138,80 @@ export type RoundRow = {
   errorClass?: string | null;
 };
 
+/* ---------- one round (apps/api/src/monitors/round.ts) ---------- */
+
+export type RoundResult = {
+  region: string;
+  source: "PROBE" | "HEARTBEAT_PING" | "HEARTBEAT_MISSED" | "PROBE_UNAVAILABLE";
+  startedAt: string;
+  receivedAt: string;
+  ok: boolean;
+  statusCode: number | null;
+  errorClass: string | null;
+  errorDetail: string | null;
+  dnsMs: number | null;
+  connectMs: number | null;
+  tlsMs: number | null;
+  ttfbMs: number | null;
+  totalMs: number | null;
+  resolvedIp: string | null;
+  tlsNotAfter: string | null;
+  /** Received after the round's deadline. */
+  late: boolean;
+  probeUnhealthy: boolean;
+  isAnomaly: boolean;
+  isColdStart: boolean;
+};
+
+export type RoundAlert = {
+  channelType: string;
+  channelName: string;
+  event: "DOWN" | "RECOVERED";
+  status: AlertStatus;
+  skipReason: string | null;
+  queuedAt: string;
+  deliveredAt: string | null;
+  attempts: number;
+};
+
+/** GET /monitors/:id/rounds/:scheduledAt. */
+export type RoundDetail = {
+  round: {
+    scheduledAt: string;
+    /** Null for a cron job. */
+    dispatchedAt: string | null;
+    deadlineAt: string;
+    /** Null while the round is open, like the next four. */
+    closedAt: string | null;
+    closeReason: "ALL_REPORTED" | "DEADLINE" | null;
+    verdict: VerdictName | null;
+    reporting: number | null;
+    failures: number | null;
+    expectedRegions: string[];
+    quorum: number;
+    /** A region that sent nothing has no row. */
+    results: RoundResult[];
+    /** Closed rounds before this one, newest first, at most 30. */
+    before: { scheduledAt: string; verdict: VerdictName }[];
+    /** The incident that was open once this round had closed, or that this round resolved. Null for a failed round before it opened. */
+    incident: {
+      id: string;
+      /** As it is now, like resolvedAt. */
+      status: IncidentStatus;
+      firstFailureAt: string;
+      openedAt: string;
+      resolvedAt: string | null;
+      openedHere: boolean;
+      resolvedHere: boolean;
+    } | null;
+    /** Queued by this round. A skipped alert is listed for 7 days only. */
+    alerts: RoundAlert[];
+  };
+  /** The closed rounds next to this one. */
+  previousAt: string | null;
+  nextAt: string | null;
+};
+
 export type LatencyPoint = { bucket: string; region: string; p50: number; p95: number };
 
 /** Guest monitors that didn't fit into the account, waiting for the member to pick (guest-to-account design). */

@@ -146,9 +146,11 @@ const SHORT: Record<string, string> = {
 };
 
 /** What came back, in two words: "HTTP 503", "too slow", "no answer". */
-export function failure(a: Answer): string {
+export function failure(a: Pick<Answer, "errorClass" | "statusCode">): string {
   if (a.errorClass?.startsWith("HTTP_") && a.statusCode) return `HTTP ${a.statusCode}`;
   if (a.errorClass?.startsWith("DNS_")) return "DNS failed";
+  // A status with an unknown error: the connection broke while the page was arriving.
+  if (a.errorClass === "UNKNOWN_ERROR" && a.statusCode) return "incomplete";
   return SHORT[a.errorClass ?? ""] ?? "no answer";
 }
 
