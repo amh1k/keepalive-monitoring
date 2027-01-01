@@ -1,5 +1,5 @@
 /** The words of the player: what each step is, and what this round's numbers say about it. */
-import { failure, ms } from "../components/rounds";
+import { failure, ms, REASON } from "../components/rounds";
 import { joinCities } from "../components/regions";
 import { utcWhen } from "../components/when";
 import { formatSeconds, type Lane, NO_PROBE, outerOf, segOf, type StepId, STEPS, stepState, type Subject, TIMED, type TimedStep } from "./round";
@@ -157,12 +157,22 @@ function cityValue(l: Lane, step: TimedStep): string {
   return l.state === "none" ? "no answer" : l.state === "out" ? "no check" : "not reached";
 }
 
+function failureText(lanes: Lane[], step: StepId, city: City): string {
+  const failed = lanes.filter((l) => l.failedAt === step && l.result);
+  return [...new Set(failed.map((l) => l.result!.errorClass ?? ""))].map((c) => {
+    const where = failed.filter((l) => (l.result!.errorClass ?? "") === c);
+    return `${joinCities(where.map((l) => city(l.region)))}: ${failure(where[0]!.result!)}. ${c === "DNS_NXDOMAIN" ? "The name doesn't exist." : (REASON[c] ?? "")}`.trim();
+  }).join(" ");
+}
+
 /** The sentence under the numbers: what is worth noticing about them. Only what follows from the record. */
 export function noteOf(s: Subject, step: StepId, lanes: Lane[], city: City): string {
   const { round, monitor } = s;
   const outer = outerOf(s);
   const recorded = s.kind !== "own";
   const ok = lanes.filter((l) => segOf(l, step) && l.failedAt !== step);
+  // A worked example explains its failure beside the button that caused it.
+  if (s.kind === "own" && lanes.some((l) => l.failedAt === step)) return failureText(lanes, step, city);
   switch (step) {
     case "batch":
       if (!outer) return "";

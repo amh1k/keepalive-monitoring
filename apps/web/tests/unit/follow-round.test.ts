@@ -5,7 +5,7 @@ import { BREAKS, simulate } from "../../src/follow/breaks";
 import { laneOf, lanesOf, paceOf, segOf, stepState, STEPS, type FollowMonitor, type Subject } from "../../src/follow/round";
 import { SAMPLE } from "../../src/follow/sample";
 import { spanOf } from "../../src/follow/usePlayer";
-import { factsOf, sentences } from "../../src/follow/words";
+import { factsOf, noteOf, sentences } from "../../src/follow/words";
 
 const CODES = SAMPLE.round.expectedRegions;
 const city = (c: string) => ({ fra: "Frankfurt", iad: "Virginia", sin: "Singapore" })[c] ?? c;
@@ -45,6 +45,14 @@ describe("lanes", () => {
     expect(why(own({ dnsMs: 0 }, { target: "https://203.0.113.9/" }), "dns")).toMatch(/is an IP address/);
     expect(why(own({ tlsMs: null }, { target: "http://shop.example.com/" }), "tls")).toMatch(/doesn't use TLS/);
     expect(why(own({ tlsMs: null, ttfbMs: null, totalMs: 20 }, { type: "TCP", target: "shop.example.com:5432" }), "request")).toMatch(/TCP check ends/);
+  });
+
+  it("says what went wrong at the failed step of the user's own round, and only there", () => {
+    const note = (s: Subject, step: "tcp" | "tls") => noteOf(s, step, lanesOf(s), city);
+    const expired = own({ ok: false, errorClass: "TLS_EXPIRED", ttfbMs: null, tlsMs: null });
+    expect(note(expired, "tls")).toBe("Frankfurt: expired. The TLS certificate has expired, so browsers refuse the site.");
+    expect(note(expired, "tcp")).not.toMatch(/expired/);
+    expect(note(simulate(SAMPLE, { id: "expired-cert", where: CODES, earlier: 0 }), "tls")).toBe("");
   });
 
   it("uses one speed for every bar, and plays the longest in at most 15 s", () => {

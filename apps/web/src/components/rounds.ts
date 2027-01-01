@@ -155,7 +155,7 @@ export function failure(a: Pick<Answer, "errorClass" | "statusCode">): string {
 }
 
 /** The sentences of services/evaluator/internal/evaluator/diagnosis.go, so the page and the alert say the same. */
-const REASON: Record<string, string> = {
+export const REASON: Record<string, string> = {
   TCP_REFUSED: "The server refuses connections: nothing is listening on that port.",
   TCP_TIMEOUT: "DNS works, but connections time out before the server answers.",
   TCP_RESET: "The connection is reset by the server or a device on the way.",
