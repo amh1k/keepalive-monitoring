@@ -1,0 +1,126 @@
+/* Four periods side by side; the lines between them are the grid's background. */
+.periods {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0;
+  background: var(--line);
+}
+
+.period {
+  min-width: 0;
+  padding: 14px 18px 16px;
+  background: var(--panel);
+  font-size: 14px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.period dt {
+  color: var(--muted);
+}
+
+.period dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.period .value {
+  margin-bottom: 4px;
+  font: var(--display-weight) 30px/1.25 var(--display);
+  letter-spacing: var(--display-track);
+}
+
+.period .none {
+  color: var(--muted);
+}
+
+.line {
+  display: block;
+}
+
+.note {
+  margin: 0;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* A dashboard row: the column's heading says what the number is, so its own label is for screen readers. */
+.label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.share {
+  color: var(--text);
+  font: 16px/1.5 var(--mono);
+}
+
+.more {
+  display: block;
+}
+
+@media (max-width: 820px) {
+  .periods {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* As in Dashboard.module.css: no column of its own from here on, so one line that says it all. */
+@media (max-width: 1080px) {
+  .label {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip: auto;
+    white-space: normal;
+  }
+
+  .share {
+    font-size: 13px;
+  }
+
+  .more {
+    display: inline;
+  }
+
+  .more::before {
+    content: ", ";
+  }
+}
+
+@media (max-width: 640px) {
+  .periods {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The period and its number on the left, the rest beside them. */
+  .period {
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    column-gap: 12px;
+    padding: 12px;
+  }
+
+  .period dd:last-child:not(.value) {
+    grid-area: 1 / 2 / 3 / 3;
+  }
+
+  .period .value {
+    grid-area: 2 / 1;
+    margin: 0;
+    font-size: 26px;
+  }
+
+  .note {
+    padding-inline: 12px;
+  }
+}

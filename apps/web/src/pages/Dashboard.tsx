@@ -3,6 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Link } from "react-router";
 import { keys, useHistory, useMonitors, useRegions } from "../api/queries";
 import type { HistoryRound, MonitorSummary, VerdictName } from "../api/types";
+import { useUptimeList, type Availability } from "../api/uptime";
 import { usePageTitle } from "../app/usePageTitle";
 import { useMe } from "../auth/session";
 import { UnseenChanges } from "../components/AppChanges";
@@ -15,6 +16,7 @@ import { Loading, LoadError } from "../components/LoadState";
 import { RegionChips, useChanges } from "../components/RegionChips";
 import { joinCities, useCityName } from "../components/regions";
 import { utcTime } from "../components/StatusCell";
+import { UptimeCell } from "../components/Uptime";
 import { VerdictAnnouncer } from "../components/VerdictAnnouncer";
 import { usePreviousVerdict, VERDICT, VerdictBadge } from "../components/VerdictBadge";
 import type { LiveUpdate } from "../gen/keepalive/v1/events_pb";
@@ -215,16 +217,22 @@ function Since({ verdict, since, cron }: { verdict: VerdictName | null; since: n
   return forDuration(now - since);
 }
 
+/** The 30 days of a monitor; "failed" when they could not be loaded. */
+type Uptime = Availability | "failed";
+/** One made since the numbers were loaded. */
+const NO_UPTIME: Availability = { availability: null, passed: 0, failed: 0, unknown: 0, covers: null };
+
 type RowProps = {
   m: MonitorSummary;
   allRegions: string[];
   past: HistoryRound[] | undefined;
   live: LiveRounds | undefined;
+  uptime: Uptime | undefined;
   fill: RefObject<boolean>;
 };
 
 /** One monitor. Memoized: a live update changes one monitor's data, so only its row renders again. */
-const Row = memo(function Row({ m, allRegions, past, live, fill }: RowProps) {
+const Row = memo(function Row({ m, allRegions, past, live, uptime, fill }: RowProps) {
   const verdict = verdictNow(m);
   const cron = isCron(m);
   const status = m.state?.regionStatus;
@@ -246,6 +254,9 @@ const Row = memo(function Row({ m, allRegions, past, live, fill }: RowProps) {
         {/* A paused monitor's last answers can be days old, so they are not shown as if they were current. */}
         {!m.pausedAt && <RegionChips codes={cities} lanes={lanes} status={status} />}
       </div>
+      <div className={styles.uptime}>
+        <UptimeCell a={uptime} cron={cron} />
+      </div>
       <div className={styles.verdict}>
         {m.pausedAt ? <span className={styles.paused}>Paused</span> : <VerdictBadge verdict={verdict} />}
         <span className={styles.since}>{m.pausedAt ? (cron ? "pings are not judged" : "no checks are sent") : <Since verdict={verdict} since={sinceMs(m)} cron={cron} />}</span>
@@ -260,11 +271,12 @@ type WallProps = {
   allRegions: string[];
   history: Record<string, HistoryRound[]> | undefined;
   live: LiveByMonitor;
+  uptime: Record<string, Availability> | "failed" | undefined;
   fill: RefObject<boolean>;
 };
 
 /** The rows in order. When that order changes, every row that moved slides from its old place to the new one. */
-function Wall({ rows, allRegions, history, live, fill }: WallProps) {
+function Wall({ rows, allRegions, history, live, uptime, fill }: WallProps) {
   const { paused } = useMotion();
   const ref = useRef<HTMLUListElement>(null);
   const before = useRef<{ top: Map<string, number>; rows: MonitorSummary[] }>({ top: new Map(), rows: [] });
@@ -302,6 +314,7 @@ function Wall({ rows, allRegions, history, live, fill }: WallProps) {
           allRegions={allRegions}
           past={history && (history[m.id] ?? NO_ROUNDS)}
           live={live[m.id]}
+          uptime={typeof uptime === "object" ? (uptime[m.id] ?? NO_UPTIME) : uptime}
           fill={fill}
         />
       ))}
@@ -333,6 +346,7 @@ export function Dashboard() {
   const me = useMe();
   const monitors = useMonitors();
   const history = useHistory(ROUNDS);
+  const uptime = useUptimeList((monitors.data?.length ?? 0) > 0);
   // Answers from the live stream: they can come before the history does, and the history can lag behind them.
   const [live, setLive] = useState<LiveByMonitor>({});
   const regions = useRegions();
@@ -431,9 +445,10 @@ export function Dashboard() {
           <div className={styles.wallHead} aria-hidden="true">
             <span>Monitor</span>
             <span>Recent rounds, the newest on the right</span>
+            <span>Availability, 30 days</span>
             <span>Verdict</span>
           </div>
-          <Wall rows={rows} allRegions={allRegions} history={history.data} live={live} fill={fill} />
+          <Wall rows={rows} allRegions={allRegions} history={history.data} live={live} uptime={uptime.data ?? (uptime.isError ? "failed" : undefined)} fill={fill} />
           {history.isError && !history.data && (
             <p className={styles.noHistory}>
               Past rounds could not be loaded. New rounds will still appear here.{" "}
