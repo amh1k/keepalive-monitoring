@@ -26,6 +26,7 @@ describeDb("availability", () => {
     `INSERT INTO rounds (scheduled_at, monitor_id, expected_regions, quorum, deadline_at, verdict, reporting, failures, closed_at, close_reason)
      SELECT at, $1, '{fra}', 1, at, $2::verdict, 1, CASE WHEN $2 = 'DOWN' THEN 1 ELSE 0 END, at, 'ALL_REPORTED'::round_close_reason
      FROM (SELECT ${at} + i * INTERVAL '1 minute' AS at FROM generate_series(0, $3::int - 1) i) x`, [id, verdict, n]);
+  /** Needed after every backdated round: behind the newest refreshed hour, the roll-up shows only what was refreshed. */
   const refresh = () => db().query("CALL refresh_continuous_aggregate('uptime_1h', now() - INTERVAL '92 days', now())");
   const get = (s: Session, path: string) => s.c.get(`/api/v2/monitors${path}`).set("Cookie", s.cookie);
 
@@ -64,6 +65,7 @@ describeDb("availability", () => {
     await rounds(id, "now() - INTERVAL '24 hours' - INTERVAL '5 seconds'", "DOWN");
     await rounds(id, "now() - INTERVAL '24 hours' + INTERVAL '30 seconds'", "UP");
     await rounds(id, "now() - INTERVAL '1 second'", "DOWN");
+    await refresh();
     const [day, week] = await getUptime(t.deps, s.id, id);
     expect(day).toMatchObject({ availability: 50, passed: 1, failed: 1, covers: "2 hours" });
     expect(week).toMatchObject({ passed: 1, failed: 2 });
@@ -79,6 +81,7 @@ describeDb("availability", () => {
     await incident(`${TODAY} - INTERVAL '10 days'`, `${TODAY} - INTERVAL '10 days' + INTERVAL '30 minutes'`);
     await incident(`${TODAY} - INTERVAL '100 days'`, `${TODAY} - INTERVAL '99 days'`);
     await rounds(id, "now() - INTERVAL '5 minutes'", "DOWN", 6);
+    await refresh();
     await incident("now() - INTERVAL '5 minutes'", null);
     const found = (await getUptime(t.deps, s.id, id)).map((p) => [p.incidents, Math.round(p.incidentMs! / 60_000)]);
     expect(found).toEqual([[1, 5], [1, 5], [2, 35], [2, 35]]);
@@ -88,6 +91,7 @@ describeDb("availability", () => {
     const [s, other] = [await signUp(t.app, "uptime"), await signUp(t.app, "uptime")];
     const [a, b, gone] = [await monitor(s), await monitor(s, "1 hour", "HEARTBEAT"), await monitor(s)];
     for (const id of [a, gone]) await rounds(id, "now() - INTERVAL '1 minute'", "UP");
+    await refresh();
     await db().query("UPDATE monitors SET deleted_at = now() WHERE id = $1", [gone]);
     const none = { availability: null, passed: 0, failed: 0, unknown: 0, covers: null };
     expect(await listUptime(t.deps, s.id, "all")).toEqual({ [a]: { ...none, availability: 100, passed: 1, covers: "1 hour" }, [b]: none });
