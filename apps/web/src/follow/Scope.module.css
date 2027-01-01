@@ -1,0 +1,493 @@
+/* The two clocks: seconds on top, and the wedge that opens them into the cities' milliseconds. */
+
+.scope {
+  --labels: 124px;
+  padding: 14px 18px 12px;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: var(--labels) minmax(0, 1fr);
+  column-gap: 16px;
+}
+
+.label {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: 14px/1.35 var(--sans);
+  text-align: left;
+}
+
+.label b {
+  font-weight: 500;
+}
+
+.label span {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+button.label {
+  position: relative;
+  min-height: 44px;
+  padding-left: 12px;
+  cursor: pointer;
+}
+
+button.label::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 2px;
+  bottom: 6px;
+  width: 3px;
+  background: var(--line-2);
+}
+
+button.label:hover::before {
+  background: var(--muted);
+}
+
+[data-followed] button.label::before {
+  background: var(--accent);
+}
+
+/* ---------- seconds ---------- */
+
+.outer {
+  padding-top: 2px;
+}
+
+.names {
+  position: relative;
+  height: 20px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.names span {
+  position: absolute;
+  white-space: nowrap;
+}
+
+.names .end {
+  transform: translateX(-100%);
+}
+
+.names [data-on] {
+  color: var(--accent);
+}
+
+.track {
+  position: relative;
+  height: 24px;
+}
+
+/* What is drawn to scale. Beside it: what happened after the verdict, or didn't. */
+.time {
+  position: relative;
+  width: 72%;
+  height: 100%;
+}
+
+.names.time {
+  height: 20px;
+}
+
+.wait,
+.window,
+.later {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.wait {
+  left: 0;
+  background: repeating-linear-gradient(90deg, var(--cell-off) 0 6px, transparent 6px 8px);
+}
+
+.wait[data-on] {
+  background: repeating-linear-gradient(90deg, var(--line-2) 0 6px, transparent 6px 8px);
+}
+
+/* A wait too long to draw: a break in the line. */
+.cut::after {
+  content: "";
+  position: absolute;
+  left: calc(100% - 30px);
+  top: -3px;
+  bottom: -3px;
+  width: 14px;
+  background: var(--panel);
+  border-inline: 1px solid var(--day);
+  transform: skewX(-18deg);
+}
+
+.wait em,
+.window em {
+  position: absolute;
+  z-index: 1;
+  left: 6px;
+  top: 3px;
+  padding: 0 5px;
+  background: var(--panel);
+  color: var(--text);
+  font: 12px/18px var(--mono);
+  white-space: nowrap;
+}
+
+.window {
+  background: repeating-linear-gradient(90deg, var(--line) 0 6px, transparent 6px 8px);
+  box-shadow: inset 2px 0 0 var(--line-2), inset -2px 0 0 var(--line-2);
+  transition: background-color var(--t-land);
+}
+
+.window[data-on] {
+  background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--day) 42%, var(--panel)) 0 6px, transparent 6px 8px);
+  box-shadow: inset 2px 0 0 var(--day), inset -2px 0 0 var(--day);
+}
+
+/* An answer arriving, on our server's clock. */
+.window i {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 4px;
+  margin-left: -4px;
+  background: var(--line-2);
+}
+
+.window i[data-in] {
+  background: var(--day);
+}
+
+.later {
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  border: 1px dashed var(--line-2);
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.later span {
+  white-space: pre;
+}
+
+@media (min-width: 761px) and (max-width: 940px) {
+  .later span {
+    display: none;
+  }
+}
+
+.later[data-step="streak"] {
+  left: calc(72% + 12px);
+  width: calc(15% - 8px);
+}
+
+.later[data-step="alert"] {
+  left: calc(87% + 12px);
+  right: 0;
+}
+
+.later[data-reached] {
+  border: 1px solid var(--alert);
+  color: var(--text);
+  background: color-mix(in srgb, var(--alert) 18%, transparent);
+}
+
+.later[data-on] {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.wedge {
+  display: block;
+  width: 100%;
+  height: 20px;
+}
+
+.small {
+  display: none;
+}
+
+.wedge path {
+  fill: color-mix(in srgb, var(--day) 5%, transparent);
+  stroke: none;
+}
+
+.wedge path + path {
+  fill: none;
+  stroke: var(--line-2);
+  vector-effect: non-scaling-stroke;
+}
+
+/* ---------- milliseconds ---------- */
+
+.lanes {
+  position: relative;
+  display: grid;
+  gap: 6px;
+}
+
+.bar {
+  position: relative;
+  height: 24px;
+  background: linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 12.5% 100%;
+  border-right: 1px solid var(--line);
+}
+
+.ghost,
+.lit {
+  position: absolute;
+  inset: 0;
+}
+
+.seg,
+.other {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(90deg, var(--c) 0 6px, transparent 6px 8px);
+}
+
+.dns {
+  --c: var(--ph-dns);
+}
+
+.tcp {
+  --c: var(--ph-connect);
+}
+
+.tls {
+  --c: var(--ph-tls);
+}
+
+.request {
+  --c: var(--ph-ttfb);
+}
+
+.body {
+  --c: var(--muted);
+}
+
+/* Shorter than can be drawn to scale: a tick, with its number below. */
+.seg[data-tick] {
+  min-width: 2px;
+  background: var(--c);
+}
+
+.broke {
+  background: var(--hatch);
+  box-shadow: inset 0 0 0 1px var(--alert);
+}
+
+.other {
+  background: repeating-linear-gradient(135deg, var(--edge) 0 1px, transparent 1px 5px);
+}
+
+.ghost {
+  opacity: 0;
+}
+
+/* Playing: what the stopwatch has passed is lit, the rest is a shadow. */
+[data-clock] .ghost {
+  opacity: 0.2;
+}
+
+[data-clock] .lit {
+  clip-path: inset(-4px calc(100% - var(--at)) -4px 0);
+}
+
+/* Standing on a step of the request: that step in every city. */
+[data-timed]:not([data-clock]) .lit .seg:not([data-on]),
+[data-timed]:not([data-clock]) .lit .other {
+  opacity: 0.22;
+}
+
+.stop {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 3px;
+  background: var(--alert);
+}
+
+.numbers {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 16px;
+  min-height: 20px;
+  padding-top: 3px;
+  color: var(--muted);
+  font: 12px/17px var(--mono);
+}
+
+.numbers span {
+  white-space: nowrap;
+}
+
+.numbers span > i,
+.otherKey {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  background: var(--c);
+}
+
+.numbers span > .otherKey,
+.otherKey {
+  background: repeating-linear-gradient(135deg, var(--muted) 0 1px, transparent 1px 3px);
+}
+
+.numbers [data-on] {
+  color: var(--text);
+}
+
+.numbers [data-failed] {
+  color: var(--alert);
+}
+
+.headWrap {
+  position: absolute;
+  inset: -4px 0 0 calc(var(--labels) + 16px);
+  pointer-events: none;
+  opacity: 0;
+}
+
+[data-clock] .headWrap {
+  opacity: 1;
+}
+
+.head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--at);
+  width: 2px;
+  background: var(--accent);
+}
+
+.head::before {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: -4px;
+  width: 10px;
+  height: 7px;
+  background: var(--accent);
+}
+
+.axis {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 2px;
+  color: var(--muted);
+  font: 11px var(--mono);
+}
+
+.key {
+  margin: 4px 0 0;
+  padding-left: calc(var(--labels) + 16px);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.key b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+@media (max-width: 760px) {
+  .scope {
+    padding: 14px 14px 12px;
+  }
+
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .outer {
+    margin-top: 6px;
+  }
+
+  .row > .label > span {
+    display: inline;
+  }
+
+  div.label {
+    flex-direction: row;
+    gap: 8px;
+  }
+
+  .time {
+    width: 100%;
+  }
+
+  .track {
+    height: 56px;
+  }
+
+  .time:not(.names) {
+    height: 24px;
+  }
+
+  .wedge {
+    display: none;
+  }
+
+  .wedge.small {
+    display: block;
+  }
+
+  /* Too narrow for the words in one line: the break is said in a second one. */
+  .cut em {
+    left: 2px;
+    top: 0;
+    width: 13.5ch;
+    padding: 0 2px;
+    font: 11px/12px var(--mono);
+    white-space: normal;
+  }
+
+  .later.later {
+    top: 30px;
+    left: 0;
+    right: auto;
+    width: calc(50% - 4px);
+  }
+
+  .later.later[data-step="alert"] {
+    left: calc(50% + 4px);
+  }
+
+  /* One city at a time: the switch above the stage picks it. */
+  .lanes > .row:not([data-followed]),
+  .lanes button.label {
+    display: none;
+  }
+
+  .key {
+    padding-left: 0;
+  }
+
+  .headWrap {
+    left: 0;
+  }
+
+  .numbers {
+    column-gap: 12px;
+  }
+}

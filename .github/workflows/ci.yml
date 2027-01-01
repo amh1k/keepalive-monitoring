@@ -206,6 +206,7 @@ jobs:
           VITE_MCP: "on"
           VITE_MCP_WRITE: "on"
           VITE_MCP_REGISTRATION: "on"
+          VITE_FOLLOW_ROUND: "on"
       - run: npm run test:browser
       - name: Playwright report
         if: failure()

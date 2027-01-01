@@ -40,6 +40,7 @@ import type {
   MonitorSummary,
   Region,
   Regression,
+  RoundDetail,
   RoundRow,
   StatusPage,
   StatusPageMonitor,
@@ -58,6 +59,8 @@ export const keys = {
   monitor: (id: string) => ["monitors", id] as const,
   checks: (id: string) => ["monitors", id, "checks"] as const,
   rounds: (id: string) => ["monitors", id, "rounds"] as const,
+  /** Not under "rounds": a closed round doesn't change when a new one arrives. */
+  round: (id: string, scheduledAt: string) => ["monitors", id, "round", scheduledAt] as const,
   latency: (id: string) => ["monitors", id, "latency"] as const,
   deploys: (id: string) => ["monitors", id, "deploys"] as const,
   regressions: (id: string) => ["monitors", id, "regressions"] as const,
@@ -140,6 +143,21 @@ export function useRounds(id: string, limit = 20): UseQueryResult<RoundRow[]> {
     queryKey: [...keys.rounds(id), limit],
     queryFn: async () => (await api<{ rounds: RoundRow[] }>(`${base(id)}/rounds?limit=${limit}`)).rounds,
     ...SAFETY_NET,
+  });
+}
+
+/** Open, or with an alert that is still on its way. */
+const unfinished = (d: RoundDetail): boolean =>
+  d.round.closedAt === null || d.round.alerts.some((a) => a.status === "PENDING" || a.status === "SENDING");
+
+/** One round. A finished one is read again only on focus, for the round after it and the end of its incident. */
+export function useRound(monitorId: string, scheduledAt: string): UseQueryResult<RoundDetail> {
+  return useQuery({
+    queryKey: keys.round(monitorId, scheduledAt),
+    queryFn: () => api<RoundDetail>(`${base(monitorId)}/rounds/${encodeURIComponent(scheduledAt)}`),
+    // The round is gone, never was, or the address is wrong: asking again gives the same answer.
+    retry: (count, err) => count < 1 && !(err instanceof ApiError && (err.status === 404 || err.status === 400)),
+    refetchInterval: (q) => (q.state.data && unfinished(q.state.data) ? 5000 : false),
   });
 }
 

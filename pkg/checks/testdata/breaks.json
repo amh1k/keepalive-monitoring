@@ -1,0 +1,10 @@
+[
+  { "id": "wrong-name", "step": "dns", "errorClass": "DNS_NXDOMAIN", "statusCode": null, "recorded": ["dns"] },
+  { "id": "closed-port", "step": "tcp", "errorClass": "TCP_REFUSED", "statusCode": null, "recorded": ["dns"] },
+  { "id": "silent-port", "step": "tcp", "errorClass": "TCP_TIMEOUT", "statusCode": null, "recorded": ["dns"] },
+  { "id": "expired-cert", "step": "tls", "errorClass": "TLS_EXPIRED", "statusCode": null, "recorded": ["dns", "tcp"] },
+  { "id": "slow-answer", "step": "request", "errorClass": "TIMEOUT_TTFB", "statusCode": null, "recorded": ["dns", "tcp", "tls"] },
+  { "id": "status-500", "step": "request", "errorClass": "HTTP_5XX", "statusCode": 500, "recorded": ["dns", "tcp", "tls", "request"] },
+  { "id": "cut-body", "step": "body", "errorClass": "TIMEOUT_BODY", "statusCode": 200, "recorded": ["dns", "tcp", "tls", "request"] },
+  { "id": "closed-body", "step": "body", "errorClass": "UNKNOWN_ERROR", "statusCode": 200, "recorded": ["dns", "tcp", "tls", "request"] }
+]

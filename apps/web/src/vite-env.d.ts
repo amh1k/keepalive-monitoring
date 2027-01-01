@@ -16,4 +16,5 @@ interface ImportMetaEnv {
   readonly VITE_MCP?: string;
   readonly VITE_MCP_WRITE?: string;
   readonly VITE_MCP_REGISTRATION?: string;
+  readonly VITE_FOLLOW_ROUND?: string;
 }

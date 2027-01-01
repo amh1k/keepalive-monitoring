@@ -184,6 +184,10 @@ The probe decides whether a check is up from every rule of its monitor (status r
 - the resolved IP addresses per region (useful for spotting a CDN or anycast problem),
 - correlated events (section 4.6): deploys, other monitors failing at the same time, a cert change.
 
+**One round:** `GET /api/v2/monitors/:id/rounds/:scheduledAt` (own monitors) answers one stored round: every region's result with its phases, the verdict, at most 30 closed rounds before it (enough to rebuild the counters of section 8.1), the incident that was open once it had closed, the alerts it queued, and the times of the closed rounds next to it. `:scheduledAt` is the value the other answers have, ISO 8601 in UTC with milliseconds; anything else is 400. An open round is answered with nulls. A round older than the 30 days of retention is 404.
+
+**Follow one round** (`VITE_FOLLOW_ROUND=on` in the web app, off by default). `/how-a-check-works` is public and needs no API: it plays one recorded round of the demo target, stored in the bundle, through twelve steps from due time to alert, with a drawing of DNS, TCP/IP, TLS 1.3 and HTTP at their steps. "Break it" changes that round in the browser only. Its error classes and recorded phases are in `pkg/checks/testdata/breaks.json`, which a Go test runs against the probe's check. `/app/monitors/:id/rounds/:scheduledAt` shows a stored round of the user's own monitor in the same player; `?step=` and `?city=` name the place. The switch also turns on the links to both pages.
+
 ### 4.4 Incidents
 - **Lifecycle:** `OPEN → (ACKNOWLEDGED) → RESOLVED`. Opened by the evaluator when the threshold is crossed; resolved automatically after `recoveryThreshold` (default 2) consecutive UP rounds; can be acknowledged from the UI or straight from Slack/Discord via a signed link.
 - **Timeline:** an append-only list of events: opened, region verdicts changed, alert sent (per channel, with delivery status), acknowledged, note added, deploy detected, resolved. Shown as a vertical timeline.
@@ -1331,7 +1335,7 @@ Conventions:
 - **`CheckResult.scheduled_at_ms`** carries the round's key explicitly; `round_id` (`<monitorId>:<scheduledAtMs>`) is only for logs and traces.
 - **The probe decides `ok`**: `CheckSpec` carries every rule (status ranges, keyword, `follow_redirects`, `max_latency_ms`), and the result carries what the evaluator stores (timings, `resolved_ip`, `tls_not_before_ms`, `tls_not_after_ms`, `tls_issuer`, and `tls_host`, the host that showed the certificate after redirects). The evaluator applies `tls_warn_days`.
 - **Pub/sub consumers ignore unknown JSON fields** (`kapb.UnmarshalJSON` in Go, `ignoreUnknownFields: true` in TypeScript).
-- **Fixtures** in `proto/testdata/` are read by both the Go and the TypeScript tests, so the two languages can't silently disagree.
+- **Fixtures** in `proto/testdata/` are read by both the Go and the TypeScript tests, so the two languages can't silently disagree. `round_rules.json` holds cases for the quorum verdict, the default quorum and the incident counters, which the web app and the API repeat in TypeScript.
 - **`MonitorEvent.OP_FAST_LANE = 5`** with **`follow_ups = 4`** (M4, D59): the break-it panel asks the scheduler for one round now and `follow_ups` more every 10 s (capped at 6).
 - **Alert payload v1** (D50) is JSON, not protobuf: `outbox.payload` = `{v, event, incidentId, monitor: {id, name, host}, errorClass, failingRegions, expectedRegions, summary, firstFailureAt, openedAt, resolvedAt}`. `host` is the target's host only, never the full URL (a path or query can hold secrets). The notifier can't read `monitors`, so the payload carries everything a message needs. The Go writer (evaluator) and the TypeScript reader (notifier) both test against `proto/testdata/alert_payload_{down,recovered,missed}.json`. A cron job has `host` `""` and the region `hb`.
 

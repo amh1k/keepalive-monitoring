@@ -1,0 +1,864 @@
+/* ---------- 1. the handshake ---------- */
+
+.handshake {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+}
+
+.exchange {
+  position: relative;
+}
+
+.roomy {
+  --row: 62px;
+}
+
+/* What the probe's clock covers: from the first message until its answer is there. */
+.timed {
+  position: absolute;
+  top: 76px;
+  left: 9px;
+  width: calc(25% - 15px);
+  height: 64px;
+  border: 2px solid var(--cell-off);
+  border-right: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.3;
+  pointer-events: none;
+}
+
+.timed[data-done] {
+  border-color: var(--day);
+  color: var(--day);
+}
+
+.timed > span {
+  position: absolute;
+  top: 50%;
+  left: 7px;
+  transform: translateY(-50%);
+}
+
+.numbers {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1fr);
+  margin: 0;
+  border: 1px solid var(--line-2);
+}
+
+.numbers > div {
+  min-width: 0;
+  padding: 8px 10px;
+  border-left: 1px solid var(--line-2);
+  box-shadow: inset 0 3px 0 var(--c, var(--line-2));
+}
+
+.numbers > div:first-child {
+  border-left: 0;
+}
+
+.numbers > div[data-none] {
+  box-shadow: none;
+}
+
+.numbers dt {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.numbers dd {
+  margin: 0;
+  font: 18px/1.5 var(--mono);
+  white-space: nowrap;
+}
+
+.numbers [data-none] dd {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 27px;
+}
+
+.streams,
+.clock {
+  height: 152px;
+  margin-top: 16px;
+}
+
+.stream + .stream,
+.noStream {
+  margin: 14px 0 0;
+}
+
+.noStream {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.stream > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.stream > span small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.stream > div {
+  display: flex;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.stream i {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 74px;
+  height: 42px;
+  padding-left: 9px;
+  background: repeating-linear-gradient(90deg, var(--cell-off) 0 6px, transparent 6px 8px);
+  color: transparent;
+  font-style: normal;
+}
+
+.stream i[data-wide] {
+  flex: 1;
+}
+
+.stream i b {
+  font: 13px/1.3 var(--mono);
+}
+
+.stream i small {
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
+.stream i[data-state] {
+  box-shadow: inset 0 0 0 2px var(--c);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.stream i[data-state="confirmed"] {
+  background: color-mix(in srgb, var(--c) 48%, var(--panel));
+}
+
+.says {
+  min-height: 7.6em;
+}
+
+.says code {
+  color: var(--alert);
+  font: 13px var(--mono);
+}
+
+.clock p {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.seconds {
+  position: relative;
+  height: 58px;
+  margin-right: 10px;
+}
+
+.seconds > i {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 22px;
+  background: repeating-linear-gradient(90deg, var(--cell-off) 0 6px, transparent 6px 8px);
+}
+
+.seconds > i::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(90deg, var(--ph-connect) 0 6px, transparent 6px 8px);
+  clip-path: inset(0 calc(100% - var(--k) * 100%) 0 0);
+}
+
+.seconds > b {
+  position: absolute;
+  top: 0;
+  padding: 26px 0 0 5px;
+  border-left: 3px solid var(--line-2);
+  color: var(--muted);
+  font: 12px/1.4 var(--mono);
+}
+
+.seconds > b[data-on] {
+  border-color: var(--text);
+  color: var(--text);
+}
+
+.seconds > b[data-sel] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.seconds > .end {
+  left: 100%;
+  padding-left: 0;
+  text-indent: -1.4em;
+}
+
+.seconds > .end[data-on] {
+  border-color: var(--alert);
+  color: var(--alert);
+}
+
+.kernel {
+  margin-top: 10px;
+}
+
+/* ---------- 2. the packet ---------- */
+
+.packetBar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+  margin-bottom: 10px;
+}
+
+.packetBar p {
+  margin: 0;
+  font-size: 14px;
+}
+
+.acts {
+  display: flex;
+  gap: 6px;
+}
+
+.acts button,
+.routes button {
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--edge);
+  background: none;
+  color: var(--text);
+  font: 13px var(--sans);
+  cursor: pointer;
+}
+
+.acts button:hover:not(:disabled),
+.routes button:hover {
+  border-color: var(--text);
+}
+
+.acts button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.acts button[aria-pressed="true"],
+.routes button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.nest {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  padding: 2px;
+}
+
+/* A layer lies exactly under the part of the layer above that carries it. Closed, it slides back up into it. */
+.layer {
+  position: relative;
+  z-index: calc(4 - var(--i));
+  display: flex;
+  width: var(--size);
+  height: 34px;
+  margin: 0 0 3px var(--from);
+  padding: 0;
+  border: 0;
+  background: var(--panel);
+  color: var(--text);
+  font: 13px/1.2 var(--sans);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform var(--t-move) var(--e-move),
+    clip-path var(--t-move) var(--e-move);
+}
+
+.layer:not([data-there]) {
+  visibility: hidden;
+}
+
+.layer[data-hidden] {
+  transform: translateY(-37px);
+  clip-path: inset(0 0 100% 0);
+}
+
+.layer[data-new] {
+  animation: wrap 1s var(--e-move) both;
+}
+
+/* Its own bytes close around what was there before. */
+@keyframes wrap {
+  from {
+    clip-path: inset(0 50%);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
+.layer > i {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.head {
+  flex: none;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 7px;
+  background: var(--c);
+  color: var(--night);
+}
+
+.head b {
+  font: 600 14px var(--display);
+}
+
+.head small {
+  font: 12px var(--mono);
+}
+
+.head:has(b:empty) {
+  justify-content: center;
+  padding: 0;
+}
+
+.body {
+  flex: 1;
+  gap: 8px;
+  padding-left: 10px;
+  background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--next) 32%, var(--panel)) 0 6px, transparent 6px 8px);
+}
+
+.body > span {
+  padding: 1px 6px 1px 0;
+  background: none;
+}
+
+.body b {
+  font: 600 14px var(--display);
+}
+
+.closed {
+  background: color-mix(in srgb, var(--next) 60%, var(--panel));
+}
+
+.core {
+  background: color-mix(in srgb, var(--c) 48%, var(--panel));
+}
+
+.body.noise {
+  background: var(--cell-off);
+  color: var(--muted);
+  font: 12px var(--mono);
+}
+
+.layer[aria-pressed="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+
+.layer:focus-visible {
+  outline: 2px solid var(--text);
+}
+
+.opened {
+  position: relative;
+  min-height: 192px;
+  margin-top: 10px;
+}
+
+.purpose {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.left {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.request,
+.seen dl {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.request > div,
+.seen dl > div {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--ph-ttfb) 18%, var(--panel));
+}
+
+.request dt,
+.seen dt {
+  color: var(--muted);
+}
+
+.request dd,
+.seen dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 13px/1.6 var(--mono);
+}
+
+.seen {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 26px;
+  padding-top: 8px;
+}
+
+.seen p {
+  margin: 0;
+  font-size: 15px;
+}
+
+.seen dl > div {
+  background: color-mix(in srgb, var(--ph-dns) 18%, var(--panel));
+}
+
+/* ---------- 3. the way ---------- */
+
+.net {
+  position: relative;
+  height: 158px;
+}
+
+.net svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.net line {
+  stroke: var(--line-2);
+  stroke-width: 2px;
+  stroke-dasharray: 6 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.net line[data-on] {
+  stroke: var(--ph-connect);
+}
+
+.net line[data-on][data-kind="back"] {
+  stroke: var(--ph-ttfb);
+}
+
+.node {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 62px;
+  height: 46px;
+  padding: 0;
+  border: 1px solid var(--edge);
+  background: var(--panel);
+  color: var(--text);
+  line-height: 1.25;
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+}
+
+.node b {
+  font: 600 14px/1.3 var(--display);
+}
+
+.node small {
+  min-height: 15px;
+  color: var(--muted);
+  font: 12px/15px var(--mono);
+}
+
+.node[data-on] small {
+  color: var(--text);
+}
+
+.node:hover {
+  border-color: var(--text);
+}
+
+.endNode {
+  width: 68px;
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--night);
+}
+
+.node[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.node[data-dead] {
+  border-color: var(--alert);
+  box-shadow: inset 0 -5px 0 var(--alert);
+}
+
+.mover {
+  position: absolute;
+  top: var(--y1);
+  left: var(--x1);
+  z-index: 2;
+  width: 30px;
+  height: 14px;
+  margin: -7px 0 0 -15px;
+  background: repeating-linear-gradient(90deg, var(--ph-connect) 0 6px, transparent 6px 8px), var(--panel);
+  animation: hop 800ms var(--e-move) both;
+}
+
+.mover[data-kind="back"] {
+  background: repeating-linear-gradient(90deg, var(--ph-ttfb) 0 6px, transparent 6px 8px), var(--panel);
+}
+
+.mover[data-kind="drop"] {
+  background: var(--hatch), var(--panel);
+  box-shadow: inset 0 0 0 1px var(--alert);
+}
+
+@keyframes hop {
+  from {
+    top: var(--y0);
+    left: var(--x0);
+  }
+}
+
+.wayText {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 20px;
+  min-height: 68px;
+  margin-top: 8px;
+}
+
+.wayText p {
+  flex: 1;
+  max-width: 62ch;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.wayText > div {
+  flex: none;
+}
+
+.distance {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 20px;
+  margin-top: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.routes {
+  display: flex;
+  gap: 6px;
+}
+
+.floor {
+  margin: 0;
+  font-size: 14px;
+  text-align: right;
+}
+
+.floor b {
+  font: 15px var(--mono);
+}
+
+.ruler,
+.meaning {
+  grid-column: 1 / -1;
+}
+
+.ruler {
+  position: relative;
+  height: 32px;
+}
+
+.scale {
+  position: absolute;
+  inset: 5px 0;
+  background: repeating-linear-gradient(90deg, var(--cell-off) 0 6px, transparent 6px 8px);
+}
+
+.scale i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: repeating-linear-gradient(90deg, var(--ph-connect) 0 6px, transparent 6px 8px);
+}
+
+.scale b {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 3px;
+  background: var(--day);
+}
+
+.ruler input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  appearance: none;
+  background: none;
+  cursor: ew-resize;
+}
+
+.ruler input::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 32px;
+  border: 0;
+  background: var(--accent);
+}
+
+.ruler input::-moz-range-thumb {
+  width: 12px;
+  height: 32px;
+  border: 0;
+  border-radius: 0;
+  background: var(--accent);
+}
+
+.meaning {
+  min-height: 4.4em;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.meaning i {
+  display: inline-block;
+  width: 3px;
+  height: 15px;
+  margin-right: 4px;
+  background: var(--day);
+  vertical-align: -2px;
+}
+
+.meaning b {
+  color: var(--day);
+  font-weight: 500;
+}
+
+/* The layer's purpose stands above the explanation of its field, in the column beside the header. */
+@media (min-width: 761px) {
+  .opened:has([data-compact]) .purpose {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: calc((100% - 22px) / 2.75);
+    line-height: 1.45;
+  }
+
+  .opened.opened [data-compact] > p {
+    padding-top: 50px;
+  }
+}
+
+@media (max-width: 1160px) {
+  .handshake {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .numbers > div {
+    padding: 8px 6px;
+  }
+
+  .numbers dt {
+    font-size: 11px;
+  }
+
+  .numbers dd {
+    font-size: 14px;
+  }
+
+  .numbers [data-none] dd {
+    font-size: 12px;
+  }
+
+  .timed {
+    font-size: 11px;
+  }
+
+  .timed > span {
+    left: 4px;
+  }
+
+  .says {
+    min-height: 9em;
+  }
+
+  .packetBar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .acts button {
+    flex: 1;
+    min-height: 44px;
+    padding: 0 4px;
+  }
+
+  .layer {
+    height: 44px;
+  }
+
+  .layer[data-hidden] {
+    transform: translateY(-47px);
+  }
+
+  .head {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .head b {
+    font-size: 12px;
+  }
+
+  .head small {
+    display: none;
+  }
+
+  .head:has(b:empty) small {
+    display: block;
+    font-size: 11px;
+  }
+
+  .wideOnly {
+    display: none;
+  }
+
+  .head:has(.wideOnly) small {
+    display: block;
+    font-size: 11px;
+  }
+
+  .body {
+    padding-left: 6px;
+    font-size: 12px;
+  }
+
+  .opened {
+    min-height: 348px;
+  }
+
+  .seen {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .net {
+    height: 190px;
+  }
+
+  .node {
+    width: 48px;
+    height: 44px;
+  }
+
+  .node small {
+    font-size: 11px;
+  }
+
+  .endNode {
+    width: 50px;
+    margin-top: 13px;
+  }
+
+  .endNode b {
+    font-size: 12px;
+  }
+
+  .net .endNode[aria-label="Probe"] {
+    margin-left: 10px;
+  }
+
+  .net .endNode[aria-label="Server"] {
+    margin-left: -10px;
+  }
+
+  .wayText {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .wayText p {
+    min-height: 7.5em;
+  }
+
+  .wayText > div {
+    align-self: stretch;
+  }
+
+  .distance {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .routes button {
+    flex: 1;
+    min-height: 44px;
+    padding: 0 4px;
+  }
+
+  .floor {
+    text-align: left;
+  }
+
+  .ruler {
+    height: 44px;
+  }
+
+  .ruler input::-webkit-slider-thumb {
+    height: 44px;
+  }
+
+  .meaning {
+    min-height: 9em;
+  }
+}

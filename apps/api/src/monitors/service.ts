@@ -597,7 +597,7 @@ async function assertWritable(deps: Deps, userId: string, id: string): Promise<v
   if (m.is_demo) throw new HttpError(403, "DEMO_MONITOR_READONLY", "Demo monitors can't be changed");
 }
 
-async function assertOwned(deps: Deps, userId: string, id: string): Promise<void> {
+export async function assertOwned(deps: Deps, userId: string, id: string): Promise<void> {
   const n = await deps.prisma.monitors.count({ where: { id, user_id: userId, deleted_at: null } });
   if (n !== 1) throw notFound();
 }

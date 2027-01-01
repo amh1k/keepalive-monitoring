@@ -1,0 +1,101 @@
+/* Shared by the drawings under "look inside". */
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 16px;
+  margin-bottom: 16px;
+}
+
+.claim {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.tabs {
+  display: inline-flex;
+  border: 1px solid var(--line-2);
+}
+
+.tabs button {
+  min-height: 34px;
+  padding: 0 13px;
+  border: 0;
+  border-left: 1px solid var(--line-2);
+  background: none;
+  color: var(--muted);
+  font: 14px var(--sans);
+  cursor: pointer;
+}
+
+.tabs button:first-child {
+  border-left: 0;
+}
+
+.tabs button:hover {
+  color: var(--text);
+}
+
+.tabs button[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--night);
+}
+
+/* The drawing beside what explains it. */
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 26px;
+  align-items: start;
+}
+
+.explain {
+  min-height: 6.4em;
+  margin: 14px 0 0;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.explain b {
+  font-weight: 500;
+}
+
+.quiet {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.replay {
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: 14px var(--sans);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+@media (max-width: 1160px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .tabs {
+    display: flex;
+    width: 100%;
+  }
+
+  .tabs button {
+    flex: 1;
+    min-height: 44px;
+    padding: 0 6px;
+  }
+}
