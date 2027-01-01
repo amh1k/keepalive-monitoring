@@ -152,6 +152,7 @@ describeDb("the MCP server", () => {
         id: r.monitor, name: "Shop", type: "HTTP", target: "https://shop.example.com/health?…", status: "DOWN",
         statusSince: expect.stringMatching(/^\d{4}-.*Z$/), lastCheckAt: expect.stringMatching(/:00\.000Z$/),
         regions: [{ region: "fra", ok: false, ms: null }, { region: "iad", ok: true, ms: 120 }],
+        availability30d: { percent: 20, dataCovers: expect.any(String) },
         openIncident: { id: r.open, status: "OPEN", openedAt: expect.stringMatching(/Z$/), errorClass: "HTTP_5XX", summary: "Frankfurt gets 503" },
       },
       expect.objectContaining({ id: r.heartbeat, type: "HEARTBEAT", target: null, status: "PENDING", lastCheckAt: null, regions: [], openIncident: null }),
@@ -168,10 +169,12 @@ describeDb("the MCP server", () => {
     const s = await member();
     const r = await fill(s, "Shop");
     const secret = await readToken(s);
-    const { monitor, latest, recentRounds } = await ok(secret, "get_monitor", { monitorId: r.monitor, rounds: 3 });
+    const { monitor, availability, latest, recentRounds } = await ok(secret, "get_monitor", { monitorId: r.monitor, rounds: 3 });
     expect(monitor).toMatchObject({
       status: "DOWN", intervalS: 60, failureThreshold: 2, recoveryThreshold: 2, expectStatus: [[200, 399]], services: ["api"], tags: ["prod"], heartbeat: null,
     });
+    expect(availability.map((a: { period: string }) => a.period)).toEqual(["24h", "7d", "30d", "90d"]);
+    expect(availability[3]).toMatchObject({ percent: 20, roundsWithoutResult: 0, incidents: 2, incidentMs: expect.any(Number) });
     expect(latest.map((c: { region: string }) => c.region)).toEqual(["fra", "iad"]);
     expect(latest[0]).toMatchObject({ ok: false, statusCode: 503, errorClass: "HTTP_5XX", totalMs: 90 });
     // The site's text: one line, cut, without what a person can't see.

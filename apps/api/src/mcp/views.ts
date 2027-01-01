@@ -5,7 +5,9 @@ import { z } from "zod";
 import type { DeployView } from "../deploys/service.js";
 import type { IncidentDetail, IncidentView, TimelineEvent } from "../incidents/views.js";
 import type { checks, getMonitor, HistoryRound, listMonitors, listRounds } from "../monitors/service.js";
+import type { Availability } from "../monitors/uptime.js";
 import { errorText, link, text } from "./text.js";
+import { availability30d, toAvailability30d } from "./uptime.js";
 
 /** Why an alert failed, without the text: that can name the receiving host. */
 export const alertError = (error: string | null): string | null =>
@@ -29,6 +31,7 @@ const statusOf = (m: { pausedAt: Date | null; state: { verdict: string } | null 
 export const monitorSummary = z.object({
   id: z.string(), name: z.string(), type: z.string(), target: maybe.string, status: z.enum(STATUSES), statusSince: maybe.time,
   lastCheckAt: maybe.time.describe("The newest judged round, ISO 8601, UTC. null: none in the last 2 days"),
+  availability30d,
   regions: z.array(z.object({ region: z.string(), ok: z.boolean(), ms: maybe.number })),
   openIncident: z.object({ id: z.string(), status: z.string(), openedAt: time, errorClass: maybe.string, summary: maybe.string }).nullable(),
 });
@@ -36,13 +39,14 @@ export const monitorSummary = z.object({
 type ListedMonitor = Awaited<ReturnType<typeof listMonitors>>[number];
 
 export function toMonitorSummary(
-  m: ListedMonitor, last: HistoryRound | undefined, open: IncidentView | undefined,
+  m: ListedMonitor, last: HistoryRound | undefined, open: IncidentView | undefined, uptime: Availability | undefined,
 ): z.infer<typeof monitorSummary> {
   const regions = Object.entries((m.state?.regionStatus ?? {}) as Record<string, { ok?: unknown; ms?: unknown }>);
   return {
     id: m.id, name: text(m.name, 100), type: m.type, target: link(m.target, 300), status: statusOf(m),
     statusSince: iso(m.pausedAt ?? m.state?.verdictSince), lastCheckAt: iso(last?.scheduledAt),
     regions: regions.map(([region, r]) => ({ region, ok: r.ok === true, ms: num(r.ms) })),
+    availability30d: toAvailability30d(uptime),
     openIncident: open
       ? { id: open.id, status: open.status, openedAt: open.openedAt, errorClass: word(open.errorClass), summary: text(open.summary, 500) }
       : null,

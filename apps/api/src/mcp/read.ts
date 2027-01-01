@@ -7,9 +7,11 @@ import { listDeploys } from "../deploys/service.js";
 import { getIncident, listIncidents } from "../incidents/service.js";
 import { HttpError } from "../lib/errors.js";
 import { checks, getMonitor, history, listMonitors, listRounds, loadServices, userTexts } from "../monitors/service.js";
+import { getUptime, listUptime } from "../monitors/uptime.js";
 import { sees, type Visible } from "../monitors/visible.js";
 import * as p from "./plain.js";
 import { type AddTool, READS } from "./tool.js";
+import { availability, toAvailability } from "./uptime.js";
 import * as v from "./views.js";
 
 /** More than an account can have today. */
@@ -23,13 +25,13 @@ const limit = z.number().int().min(1).max(50).default(20).describe("At most this
 const byMonitor = z.uuid().optional().describe("Only of this monitor: its id from list_monitors");
 const status = z.enum(v.STATUSES).optional().describe("Only monitors with this status. PENDING has no judged check yet.");
 
-const listMonitorsText = "Lists the user's monitors with their status, the last check, the newest answer of each region and the open incident, if there is one. ";
+const listMonitorsText = "Lists the user's monitors with their status, the last check, the newest answer of each region, the availability of the last 30 days and the open incident, if there is one. ";
 const TOOLS = {
   listMonitors: { name: "list_monitors", title: "List monitors", annotations: READS },
   getMonitor: {
     name: "get_monitor", title: "Get one monitor", annotations: READS,
     description: "Returns one monitor: its settings and thresholds, the newest result of each region in the last 24 hours with the time of every phase, "
-      + "and the last rounds with each region's answer. A round is one check from all regions.",
+      + "and the last rounds with each region's answer, and its availability over 24 hours, 7, 30 and 90 days. A round is one check from all regions.",
     input: z.strictObject({
       monitorId: z.uuid().describe("The id from list_monitors"),
       rounds: z.number().int().min(1).max(30).default(10).describe("How many of the last rounds"),
@@ -59,12 +61,13 @@ export function assertVisible(visible: Visible, monitorId: string): void {
 }
 
 async function loadList(deps: Deps, userId: string, visible: Visible) {
-  const [monitors, last, open] = await Promise.all([
+  const [monitors, last, open, uptime] = await Promise.all([
     listMonitors(deps, userId, visible), history(deps, userId, 1),
     listIncidents(deps, userId, { monitors: visible, status: "open", limit: OPEN_LIMIT }),
+    listUptime(deps, userId, visible),
   ]);
   const incidents = new Map(open.map((i) => [i.monitorId, i]));
-  return monitors.map((m) => ({ m, last: last[m.id]?.at(-1), open: incidents.get(m.id) }));
+  return monitors.map((m) => ({ m, last: last[m.id]?.at(-1), open: incidents.get(m.id), uptime: uptime[m.id] }));
 }
 
 const firstPage = <T>(all: T[]) => ({ monitors: all.slice(0, MONITOR_LIMIT), total: all.length, truncated: all.length > MONITOR_LIMIT });
@@ -72,15 +75,15 @@ const firstPage = <T>(all: T[]) => ({ monitors: all.slice(0, MONITOR_LIMIT), tot
 async function loadMonitor(deps: Deps, userId: string, visible: Visible, monitorId: string, rounds: number) {
   assertVisible(visible, monitorId);
   const m = await getMonitor(deps, userId, monitorId);
-  const closed = await listRounds(deps, userId, monitorId, rounds);
+  const [closed, uptime] = await Promise.all([listRounds(deps, userId, monitorId, rounds), getUptime(deps, userId, monitorId)]);
   // A cron job's rounds have no regions.
-  if (m.type === "HEARTBEAT") return { m, closed, results: [], since: new Date(0) };
+  if (m.type === "HEARTBEAT") return { m, closed, results: [], since: new Date(0), uptime };
   // The checks of these rounds and no more: back to the oldest of them. A minute more, for the database's clock.
   const now = Date.now();
   const oldest = closed.at(-1)?.scheduledAt;
   const minutes = oldest instanceof Date ? Math.min(Math.ceil((now - oldest.getTime()) / 60_000), ANSWERS_MINUTES) + 1 : 0;
   const results = minutes > 0 ? await checks(deps, userId, monitorId, minutes) : [];
-  return { m, closed, results, since: new Date(now - ANSWERS_MINUTES * 60_000) };
+  return { m, closed, results, since: new Date(now - ANSWERS_MINUTES * 60_000), uptime };
 }
 
 /** One more than asked for, to know whether there are more. */
@@ -92,15 +95,15 @@ export function fullTools(tool: AddTool, deps: Deps, userId: string, visible: Vi
     ...TOOLS.listMonitors, description: `${listMonitorsText}Use status DOWN to find what is down now and why.`, input: z.strictObject({ status }),
     output: z.object({ monitors: z.array(v.monitorSummary), total: z.number(), truncated: z.boolean() }),
   }, async (q) => {
-    const all = (await loadList(deps, userId, visible)).map(({ m, last, open }) => v.toMonitorSummary(m, last, open));
+    const all = (await loadList(deps, userId, visible)).map(({ m, last, open, uptime }) => v.toMonitorSummary(m, last, open, uptime));
     return firstPage(all.filter((m) => q.status === undefined || m.status === q.status));
   });
 
   tool({
-    ...TOOLS.getMonitor, output: z.object({ monitor: v.monitorDetail, latest: z.array(v.regionResult), recentRounds: z.array(v.round) }),
+    ...TOOLS.getMonitor, output: z.object({ monitor: v.monitorDetail, availability, latest: z.array(v.regionResult), recentRounds: z.array(v.round) }),
   }, async (q) => {
-    const { m, closed, results, since } = await loadMonitor(deps, userId, visible, q.monitorId, q.rounds);
-    return { monitor: v.toMonitorDetail(m), latest: m.latest.map((r) => v.toRegionResult(r, m.target)), recentRounds: v.toRounds(closed, results, since) };
+    const { m, closed, results, since, uptime } = await loadMonitor(deps, userId, visible, q.monitorId, q.rounds);
+    return { monitor: v.toMonitorDetail(m), availability: toAvailability(uptime), latest: m.latest.map((r) => v.toRegionResult(r, m.target)), recentRounds: v.toRounds(closed, results, since) };
   });
 
   tool({
@@ -134,16 +137,16 @@ export function plainTools(tool: AddTool, deps: Deps, userId: string, visible: V
     const rows = await loadList(deps, userId, visible);
     const texts = await userTexts(deps, userId, q.find);
     const all = rows.filter(({ m }) => q.find === undefined || texts.get(m.id)?.found)
-      .map(({ m, last, open }) => p.toMonitorSummary(m, texts.get(m.id), last, open));
+      .map(({ m, last, open, uptime }) => p.toMonitorSummary(m, texts.get(m.id), last, open, uptime));
     return firstPage(all.filter((m) => q.status === undefined || m.status === q.status));
   });
 
   tool({
-    ...TOOLS.getMonitor, output: z.object({ monitor: p.monitorDetail, latest: z.array(p.regionResult), recentRounds: z.array(p.round) }),
+    ...TOOLS.getMonitor, output: z.object({ monitor: p.monitorDetail, availability, latest: z.array(p.regionResult), recentRounds: z.array(p.round) }),
   }, async (q) => {
-    const { m, closed, results, since } = await loadMonitor(deps, userId, visible, q.monitorId, q.rounds);
+    const { m, closed, results, since, uptime } = await loadMonitor(deps, userId, visible, q.monitorId, q.rounds);
     const texts = await userTexts(deps, userId);
-    return { monitor: p.toMonitorDetail(m, texts.get(m.id)), latest: p.toRegionResults(m.latest), recentRounds: p.toRounds(closed, results, since) };
+    return { monitor: p.toMonitorDetail(m, texts.get(m.id)), availability: toAvailability(uptime), latest: p.toRegionResults(m.latest), recentRounds: p.toRounds(closed, results, since) };
   });
 
   tool({
